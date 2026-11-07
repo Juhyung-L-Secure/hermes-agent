@@ -80,7 +80,6 @@ def _texts(items):
 
 
 class ResearchContext:
-    """Own required guidance and native history for one live Scout conversation."""
 
     def __init__(self):
         self._role = _role()
