@@ -56,6 +56,18 @@ Exit `0` means complete valid links for selected scope. Exit `1` includes schema
 
 Embedded checker, SC_001 through SC_006, and one-off migration helper retired. [History index](history.md#historical-proof-limits) gives immutable ID-mapping recovery. Historical JSON receipts and daily logs retain original evidence.
 
+## Research guidance lifecycle
+
+Foreground research loads the short `skills/browser-research/ROLE.md`, complete browser-research skill and complete action reference before resolving the model provider. The role stays frozen in native system instructions. The guide and reference occupy one existing user text carrier in the outgoing conversation context. Ordinary calls and retries keep that placement and those bytes stable.
+
+`scout_runtime.research_context.ResearchContext` owns this live conversation. Its `turn(text)` passes the actual user text unchanged to the native loop and retains the returned native history for later turns. User amendments, cancellation and replacement remain actual user messages. Scout does not reconstruct old requests as fresh commands. Native history stays free of the projected guide, and no durable mission resume engine is added.
+
+An adopted native compaction refreshes the complete guide and reference together before the next inference. Duplicate notices and rolled-back rotation leave the current contribution intact. A failed refresh keeps the last complete pair, logs the error and uses existing bounded partial reporting. Malformed-action feedback separately includes the current last-good full reference and specific validation error. An unsupported or missing carrier stops inference instead of sending a request without guidance.
+
+Current native Chat Completions and Codex Responses delivery are covered with offline HTTP transports and the real native loop and compressor. With provider-native compaction disabled, the current Codex adapter discards persisted provider checkpoints while retaining local history. An enabled provider checkpoint is explicitly unsupported and stops Scout inference. Other provider formats and process resume are not promised. The native rough preflight estimate precedes Scout projection. Actual provider usage and native context-overflow recovery remain unchanged.
+
+The browsing guide normally favors Google query fields and observed links. Direct navigation remains available for supplied URLs and revisits. Security-warning departure, research strategy and source assessment are instructions for the model, not new action guards or guarantees of compliance.
+
 ## Current proof and open work
 
 BT_003 manual live status smoke passed on 2026-09-10 after separate operator login, with two API calls and one verified status result/explanation. [Sanitized receipt](../../stuff/bootstrap-live-verification.json) remains manual `otherCoverage`. Required automatic live-test layer remains uncovered.

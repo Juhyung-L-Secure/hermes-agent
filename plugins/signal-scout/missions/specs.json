@@ -413,7 +413,73 @@
         "unit",
         "e2e"
       ],
-      "coverage": [],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_research_context.py",
+          "test": "test_MI_037_fixed_carrier_retries_amendments_and_notice_cleanup"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_research_context.py",
+          "test": "test_MI_037_refresh_failure_keeps_context_and_charges_report_reserve"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_research_context.py",
+          "test": "test_MI_037_unprojectable_context_never_reaches_provider"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_research_context.py",
+          "test": "test_MI_037_exact_owned_text_in_real_user_message_is_preserved"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_research_context.py",
+          "test": "test_MI_037_unbound_and_other_native_sessions_keep_original_request"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_research_context.py",
+          "test": "test_MI_037_BR_006_corrective_reference_reads_last_good_snapshot"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_research_context.py",
+          "test": "test_MI_037_missing_role_prevents_provider_resolution"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_MI_037_native_mid_tool_compaction_keeps_complete_context"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_MI_037_native_transport_retry_replays_same_context_and_new_turn"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_MI_037_BR_006_native_file_refresh_and_last_good_report"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_MI_037_native_persistence_failure_refreshes_only_adopted_live_context"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_MI_037_native_context_overflow_recovery_keeps_full_guidance"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_MI_037_actual_codex_checkpoint_conversion_or_explicit_failure"
+        }
+      ],
       "otherCoverage": [],
       "blocker": ""
     }

@@ -276,7 +276,7 @@
       "id": "BR_006",
       "subfeature": "action-format-guidance",
       "title": "Startup action reference and corrective format feedback",
-      "contract": "Research startup includes the complete trusted browser-action Markdown reference in the main model's initial context before its first inference. The reference covers every supported browser_scout action, exact argument fields and types, reference and tab-ID syntax, optional activity and illustrative requests consistent with the actual validator; examples never substitute for references observed in the current browser. Missing, unreadable or empty required guidance prevents inference rather than silently omitting it. A rejection by Scout's request-format validation returns execution_started false, a specific code-owned validation explanation identifying the failing field or request rule without echoing submitted values, and the same complete reference contents through the ordinary browser_scout tool result. Hermes's next ordinary model call receives that feedback with its existing conversation history, including when an earlier copy of the reference is no longer retained. No extra correction model call, automatic request rewriting, direct replay, forced retry loop, new retry ceiling, toolset swap or mid-conversation system-prompt mutation is introduced. A subsequent model proposal independently passes normal validation, permissions and ordinary current-target checks. Blocked configured permissions, stale-target rejections and technical failures retain their existing behavior and do not masquerade as request-format errors. Existing outcome fields, native tool-content warning boundaries, no-payload-echo rules, browser isolation, download protections and fatal stop obligations remain intact. Supplying corrective context does not guarantee that a live model will choose a valid next request or complete the mission.",
+      "contract": "Research startup includes the complete trusted browser-action Markdown reference in the main model's initial context before its first inference. The reference covers every supported browser_scout action, exact argument fields and types, reference and tab-ID syntax, optional activity and illustrative requests consistent with the actual validator; examples never substitute for references observed in the current browser. Missing, unreadable or empty required guidance prevents inference rather than silently omitting it. A rejection by Scout's request-format validation returns execution_started false, a specific code-owned validation explanation identifying the failing field or request rule without echoing submitted values, and the current complete last-good reference contents through the ordinary browser_scout tool result. Hermes's next ordinary model call receives that feedback with its existing conversation history, including when an earlier copy of the reference is no longer retained. No extra correction model call, automatic request rewriting, direct replay, forced retry loop, new retry ceiling, toolset swap or mid-conversation system-prompt mutation is introduced. A subsequent model proposal independently passes normal validation, permissions and ordinary current-target checks. Blocked configured permissions, stale-target rejections and technical failures retain their existing behavior and do not masquerade as request-format errors. Existing outcome fields, native tool-content warning boundaries, no-payload-echo rules, browser isolation, download protections and fatal stop obligations remain intact. Supplying corrective context does not guarantee that a live model will choose a valid next request or complete the mission. Live research uses MI_037 to synchronize corrective feedback with the last complete reference snapshot refreshed at adopted native compaction. Deliberate corrective copies remain distinct from the ordinary guidance contribution.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -336,6 +336,16 @@
           "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_recovery_replacement.py",
           "test": "test_AG_010_SR_005_owned_replacement_continues_native_conversation"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_research_context.py",
+          "test": "test_MI_037_BR_006_corrective_reference_reads_last_good_snapshot"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_MI_037_BR_006_native_file_refresh_and_last_good_report"
         }
       ],
       "otherCoverage": [],
