@@ -54,9 +54,10 @@ def test_MI_032_full_native_skill_preload_and_disabled_failure(native_plugin, mo
 
     prompt, loaded, missing = build_preloaded_skills_prompt(["signal-scout:browser-research"])
     assert loaded == ["signal-scout:browser-research"] and missing == []
-    assert prompt.count("Start with Google search unless user supplies URL.") == 1
-    assert "Follow links actually observed. Don’t invent deep URLs." in prompt
-    assert "## Verification" in prompt
+    from hermes_cli.plugins import get_plugin_manager
+    owner = get_plugin_manager()._plugins['signal-scout'].module.research_context.ResearchContext()
+    assert owner._good.guide == prompt
+    assert owner.action_reference == native_plugin.load_action_reference()
     monkeypatch.setattr(skill_utils, "get_disabled_skill_names", lambda: {"signal-scout:browser-research"})
     runner = importlib.import_module("plugins.signal-scout.missions.__main__")
     import hermes_cli.runtime_provider
@@ -121,8 +122,14 @@ def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(na
             reference_path.unlink()
         def interrupt(self, **kwargs):
             pytest.fail("Format rejection stopped mission")
-        def run_conversation(self, text):
+        def run_conversation(self, text, *, system_message, conversation_history):
+            from hermes_cli.middleware import run_llm_execution_middleware
             captured["text"] = text
+            captured['role'] = system_message
+            assert conversation_history is None
+            run_llm_execution_middleware({'messages': [{'role': 'system', 'content': system_message},
+                {'role': 'user', 'content': text}]}, lambda value: captured.setdefault('request', value),
+                session_id=self.session_id, api_request_id='startup')
             captured["feedback"] = json.loads(dispatch({"action":"click","args":{}}))
             return {"completed":True,"final_response":"Fixture answer."}
         def close(self):
@@ -131,9 +138,11 @@ def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(na
     with console_module.MissionConsole(config, stream=io.StringIO()) as console:
         outcome = runner.research(mission.MissionRequest("Research fixture rice."), config, console)
     assert outcome == {"completed":True,"final_response":"Fixture answer."}
-    assert captured["text"].count(guide) == 1
-    assert "Start with Google search unless user supplies URL." in captured["text"]
-    assert captured["text"].endswith("Research mission:\nResearch fixture rice.")
+    assert captured['text'] == 'Research fixture rice.'
+    assert captured['request']['messages'][1]['content'].count(guide) == 1
+    assert captured['request']['messages'][1]['content'].endswith('Research fixture rice.')
+    assert captured['request']['messages'][0]['content'] == captured['role']
+    assert guide not in captured['role']
     assert captured["feedback"] == {**result,"data":{**result["data"],"action_reference":guide}}
     assert captured["closed"] and gate.closed
     assert captured["options"]["enabled_toolsets"] == ["signal_scout_browser"]

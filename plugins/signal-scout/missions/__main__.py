@@ -15,19 +15,15 @@ from ..scout_runtime.runtime_logging import configure_logging
 
 
 def research(request, config, console):
-    from agent.skill_commands import build_preloaded_skills_prompt
     from hermes_cli.plugins import discover_plugins, get_plugin_manager
     from hermes_cli.runtime_provider import resolve_runtime_provider
     from run_agent import AIAgent
     from ..scout_runtime.browser.owner import Browser
 
     discover_plugins()
-    guidance, _, missing = build_preloaded_skills_prompt(["signal-scout:browser-research"])
-    if missing or not guidance.strip():
-        raise RuntimeError("Scout browser-research skill unavailable or disabled.")
     plugin = get_plugin_manager()._plugins["signal-scout"].module
     adapter = plugin.browser_tools
-    action_reference = adapter.load_action_reference()
+    research = plugin.research_context.ResearchContext()
     provider, model = config["model"]["provider"], config["model"]["default"]
     runtime = resolve_runtime_provider(requested=provider, target_model=model)
     control = MissionControl(request, config["scout_mission"])
@@ -45,11 +41,10 @@ def research(request, config, console):
         console.progress("Scout mission started. Model %s. Research skill loaded.", model)
         with Browser(config) as browser:
             session = browser.session()
-            with adapter.bind_browser(session, on_fatal=partial(agent.interrupt, hard_cancel=True),
-                                      action_reference=action_reference, control=control), \
-                 plugin.model_requests.bind_model_requests(agent, max_attempts=config["agent"]["api_max_retries"], control=control):
-                result = agent.run_conversation(guidance + "\n\nBrowser action reference:\n" + action_reference
-                                              + "\n\nResearch mission:\n" + request.text)
+            with research.bind(agent, max_attempts=config["agent"]["api_max_retries"], control=control), \
+                 adapter.bind_browser(session, on_fatal=partial(agent.interrupt, hard_cancel=True),
+                                      action_reference=lambda: research.action_reference, control=control):
+                result = research.turn(request.text)
                 return control.finish(result)
     except KeyboardInterrupt:
         agent.interrupt(hard_cancel=True)

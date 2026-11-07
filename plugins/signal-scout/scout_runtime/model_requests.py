@@ -12,9 +12,9 @@ logger = logging.getLogger(__name__)
 @dataclass(eq=False)
 class _Binding:
     agent: object
-    session_id: str
     max_attempts: int
     control: object = None
+    prepare: object = None
     attempts: dict[str, int] = field(default_factory=dict)
     active: bool = True
     stopped: bool = False
@@ -35,9 +35,9 @@ _request_attempt = ContextVar('scout_model_request_attempt', default=None)
 
 
 @contextmanager
-def bind_model_requests(agent, *, max_attempts, control=None):
+def bind_model_requests(agent, *, max_attempts, control=None, prepare=None):
     global _binding
-    binding = _Binding(agent, agent.session_id, max_attempts, control)
+    binding = _Binding(agent, max_attempts, control, prepare)
     with _binding_lock:
         if _binding is not None:
             raise RuntimeError('A Scout model request budget is already bound.')
@@ -54,12 +54,12 @@ def bind_model_requests(agent, *, max_attempts, control=None):
             _request_attempt.set(None)
 
 
-def _execute(*, request, next_call, session_id='', api_request_id='', **_):
+def _execute(*, request, next_call, session_id='', api_request_id='', **context):
     _request_attempt.set(None)
     with _binding_lock:
         binding = _binding
         matched = (binding is not None and binding.active
-                   and session_id == binding.session_id and bool(api_request_id))
+                   and session_id == binding.agent.session_id and bool(api_request_id))
         if matched:
             number = binding.attempts.get(api_request_id, 0) + 1
             binding.attempts[api_request_id] = number
@@ -67,6 +67,11 @@ def _execute(*, request, next_call, session_id='', api_request_id='', **_):
     if not matched:
         return next_call(request)
     _request_attempt.set(attempt)
+    if binding.prepare is not None:
+        request = binding.prepare(request, session_id=session_id,
+                                  api_request_id=api_request_id, **context)
+        if request is None:
+            return None
     if binding.control is not None and not binding.control.before_model_request(api_request_id):
         binding.agent.interrupt(hard_cancel=True)
         return None

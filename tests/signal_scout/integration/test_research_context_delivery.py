@@ -1,0 +1,374 @@
+from contextlib import contextmanager
+from copy import deepcopy
+import importlib
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import httpx
+import pytest
+import yaml
+
+from tests.signal_scout.support.model import FakeSession
+
+
+@contextmanager
+def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_place=True,
+                    on_compress=None, browser_result=None, native_compaction=False, database_fault=None):
+    config = yaml.safe_load((Path(__file__).resolve().parents[3] / 'docker/signal-scout/config.yaml').read_text())
+    config['model']['context_length'] = 64000
+    config['model']['provider'] = 'openai-codex' if mode == 'codex_responses' else 'openrouter'
+    config['compression'].update(threshold_tokens=60000, threshold=0.95, protect_first_n=1,
+                                 protect_last_n=2, in_place=in_place, codex_responses_native=native_compaction)
+    config['scout_mission']['research_model_requests'] = 60
+    home = tmp_path / 'native-home'
+    home.mkdir()
+    (home / 'config.yaml').write_text(yaml.safe_dump(config))
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    from run_agent import AIAgent, OpenAI
+    from hermes_state import SessionDB
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+
+    wires, summaries, events = [], [], []
+
+    def send(request):
+        body = json.loads(request.content)
+        wires.append(deepcopy(body))
+        call = plan(len(wires), body)
+        if isinstance(call, httpx.Response):
+            call.request = request
+            return call
+        if mode == 'codex_responses':
+            if isinstance(call, list):
+                output = call
+            elif isinstance(call, dict):
+                output = [{'type': 'function_call', 'id': 'fc_' + str(len(wires)),
+                           'call_id': 'call_' + str(len(wires)), 'name': 'browser_scout',
+                           'arguments': json.dumps(call), 'status': 'completed'}]
+            else:
+                output = [{'type': 'message', 'id': 'msg_' + str(len(wires)), 'role': 'assistant',
+                           'status': 'completed', 'content': [{'type': 'output_text', 'text': call, 'annotations': []}]}]
+            tokens = len(json.dumps(body)) // 4
+            response = {'id': 'resp_' + str(len(wires)), 'model': body['model'], 'status': 'completed',
+                        'output': output, 'usage': {'input_tokens': tokens, 'output_tokens': 10, 'total_tokens': tokens + 10}}
+            payload = ''.join('data: ' + json.dumps(event) + '\n\n' for event in [
+                *({'type': 'response.output_item.done', 'output_index': index, 'item': item}
+                  for index, item in enumerate(output)),
+                {'type': 'response.completed', 'response': response}])
+            return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=payload, request=request)
+        message = {'role': 'assistant', 'content': None if isinstance(call, dict) else call}
+        if isinstance(call, dict):
+            message['tool_calls'] = [{'id': 'call_' + str(len(wires)), 'type': 'function',
+                                     'function': {'name': 'browser_scout', 'arguments': json.dumps(call)}}]
+        if body.get('stream'):
+            delta = deepcopy(message)
+            for index, tool in enumerate(delta.get('tool_calls', [])):
+                tool['index'] = index
+            chunk = {'id': 'chat_' + str(len(wires)), 'object': 'chat.completion.chunk',
+                     'created': 1, 'model': body['model'], 'choices': [{'index': 0, 'delta': delta,
+                         'finish_reason': 'tool_calls' if isinstance(call, dict) else 'stop'}]}
+            tokens = len(json.dumps(body)) // 4
+            usage = {**chunk, 'choices': [], 'usage': {'prompt_tokens': tokens, 'completion_tokens': 10,
+                                                      'total_tokens': tokens + 10}}
+            payload = 'data: ' + json.dumps(chunk) + '\n\ndata: ' + json.dumps(usage) + '\n\ndata: [DONE]\n\n'
+            return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=payload, request=request)
+        return httpx.Response(200, json={'id': 'chat_' + str(len(wires)), 'object': 'chat.completion',
+            'created': 1, 'model': body['model'], 'choices': [{'index': 0, 'message': message,
+                'finish_reason': 'tool_calls' if isinstance(call, dict) else 'stop'}],
+            'usage': {'prompt_tokens': 1000, 'completion_tokens': 10, 'total_tokens': 1010}}, request=request)
+
+    def client(*args, **kwargs):
+        kwargs['max_retries'] = 0
+        kwargs['http_client'] = httpx.Client(transport=httpx.MockTransport(send))
+        return OpenAI(*args, **kwargs)
+
+    def summarize(**kwargs):
+        summaries.append(deepcopy(kwargs))
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=
+            '## Historical user task\nThe user requested research.\n## Completed Actions\nBrowsed prior sources.\n'
+            '## Active State\nContinue following the latest actual user message.'), finish_reason='stop')])
+
+    def event(name, data):
+        events.append((name, deepcopy(data)))
+        if name == 'session:compress' and on_compress is not None:
+            on_compress(data, len(wires))
+
+    with patch('run_agent.OpenAI', side_effect=client), \
+         patch('agent.agent_init.fetch_model_metadata', return_value={}), \
+         patch('agent.model_metadata.fetch_model_metadata', return_value={}), \
+         patch('agent.context_compressor.call_llm', side_effect=summarize), \
+         patch('agent.conversation_loop.jittered_backoff', return_value=0):
+        discover_plugins()
+        plugin = get_plugin_manager()._plugins['signal-scout'].module
+        research = plugin.research_context.ResearchContext()
+        db = SessionDB(home / 'state.db')
+        if database_fault:
+            def fail_write(*_args, **_kwargs):
+                raise OSError('Controlled compaction persistence failure.')
+            monkeypatch.setattr(db, 'archive_and_compact' if in_place else 'publish_compression_child', fail_write)
+        provider = 'openai-codex' if mode == 'codex_responses' else 'openrouter'
+        agent = AIAgent(api_key='e30.eyJleHAiOjQxMDI0NDQ4MDB9.offline',
+            base_url='https://chatgpt.com/backend-api/codex' if mode == 'codex_responses' else 'https://openrouter.ai/api/v1',
+            provider=provider, requested_provider=provider, api_mode=mode, model='gpt-5.6-luna',
+            enabled_toolsets=['signal_scout_browser'], max_iterations=35, fallback_model=[], quiet_mode=True,
+            save_trajectories=False, skip_context_files=True, skip_memory=True, skip_background_review=True,
+            event_callback=event, session_db=db)
+        mission = plugin.research_context.__package__ + '.mission'
+        control = importlib.import_module(mission).MissionControl(
+            importlib.import_module(mission).MissionRequest('Research native sources.'), config['scout_mission'])
+
+        class Browser(FakeSession):
+            def request(self, proposal, **_):
+                self.requests.append(deepcopy(proposal))
+                if browser_result is not None:
+                    return browser_result(proposal)
+                return {'status': 'success', 'reason': None, 'execution_started': True,
+                        'data': {'snapshot': str(len(self.requests)) + ' source observation ' * 1400, 'target_id': 'tab-a'}}
+
+        browser = Browser()
+        try:
+            with research.bind(agent, max_attempts=6, control=control), \
+                 plugin.browser_tools.bind_browser(browser, on_fatal=lambda: agent.interrupt(hard_cancel=True),
+                                                   action_reference=lambda: research.action_reference, control=control):
+                yield research, agent, wires, events, summaries, control
+        finally:
+            agent.close()
+            db.close()
+
+
+def content(request, mode):
+    return request['input' if mode == 'codex_responses' else 'messages']
+
+
+@pytest.mark.parametrize('mode', ['codex_responses', 'chat_completions'])
+@pytest.mark.parametrize('in_place', [True, False])
+def test_MI_037_native_mid_tool_compaction_keeps_complete_context(tmp_path, monkeypatch, mode, in_place):
+    def plan(index, _body):
+        return {'action': 'navigate', 'args': {'url': 'https://example.test/' + str(index)}} if index <= 26 else 'Native research complete.'
+
+    with native_research(tmp_path, monkeypatch, plan, mode=mode, in_place=in_place) as (research, agent, wires, events, summaries, control):
+        initial_session = agent.session_id
+        result = research.turn('Research native sources.')
+        assert result['completed'] is True and result['final_response'] == 'Native research complete.'
+        compressed = [data for name, data in events if name == 'session:compress']
+        assert len(compressed) >= 2, (len(wires), len(summaries), agent.context_compressor.compression_count)
+        assert all(event['in_place'] is in_place for event in compressed)
+        assert (agent.session_id == initial_session) is in_place
+        assert summaries
+        guide = research._good.guide
+        reference = research.action_reference
+        for request in wires:
+            assert_tool_pairs(request, mode)
+            assert request['tools'] == wires[0]['tools']
+            assert sum(value.count(guide) for role, _, value in research_texts(request, mode) if role == 'user') == 1
+            assert sum(value.count(reference) for _, _, value in research_texts(request, mode)) == 1
+            system = request.get('instructions', '') or request['messages'][0]['content']
+            assert research.role in system and guide not in system and reference not in system
+        assert content(wires[1], mode)[:len(content(wires[0], mode))] == content(wires[0], mode)
+        assert all(research._good.guide not in str(message.get('content')) for message in result['messages'])
+        assert all(mode == 'research' for mode in control.requests.values())
+        before = deepcopy(content(wires[-1], mode))
+        for text in ['Cancel research. Summarize findings already collected.', 'Replace that task. Explain browser caching.']:
+            followup = research.turn(text)
+            assert followup['completed'] is True and followup['final_response'] == 'Native research complete.'
+            users = [value for role, _, value in research_texts(wires[-1], mode) if role == 'user']
+            assert users[-1] == text
+            assert followup['messages'][-2]['content'] == text
+            assert sum(value.count(guide) for value in users) == 1
+        assert content(wires[-1], mode)[:len(before)] == before
+        assert agent.context_compressor.last_prompt_tokens == len(json.dumps(wires[-1])) // 4
+
+
+def research_texts(request, mode):
+    for item in content(request, mode):
+        value = item.get('content')
+        if isinstance(value, str):
+            yield item.get('role'), None, value
+        elif isinstance(value, list):
+            for part in value:
+                if isinstance(part.get('text'), str):
+                    yield item.get('role'), part.get('type'), part['text']
+
+
+def assert_tool_pairs(request, mode):
+    pending = set()
+    for item in content(request, mode):
+        if mode == 'codex_responses':
+            assert item.get('role') in {None, 'user', 'assistant'}
+            if item.get('type') == 'function_call':
+                pending.add(item['call_id'])
+            elif item.get('type') == 'function_call_output':
+                assert item['call_id'] in pending
+                pending.remove(item['call_id'])
+        else:
+            assert item['role'] in {'system', 'developer', 'user', 'assistant', 'tool'}
+            for call in item.get('tool_calls', []):
+                pending.add(call['id'])
+            if item['role'] == 'tool':
+                assert item['tool_call_id'] in pending
+                pending.remove(item['tool_call_id'])
+    assert pending == set()
+
+
+@pytest.mark.parametrize('mode', ['codex_responses', 'chat_completions'])
+def test_MI_037_native_transport_retry_replays_same_context_and_new_turn(tmp_path, monkeypatch, mode):
+    def plan(index, _body):
+        if index == 1:
+            raise httpx.ConnectError('Controlled native context retry.')
+        return 'Retry retained complete context.'
+    with native_research(tmp_path, monkeypatch, plan, mode=mode) as (research, _agent, wires, _events, _summaries, control):
+        result = research.turn('Preserve exact user content through retry.')
+        assert result['completed'] is True and result['final_response'] == 'Retry retained complete context.'
+        assert len(wires) == 2 and wires[0] == wires[1]
+        assert len(control.requests) == 1
+        following = research.turn('Cancel that task. Discuss caching.')
+        assert following['completed'] is True and following['final_response'] == 'Retry retained complete context.'
+        assert len(wires) == 3 and len(control.requests) == 2
+        assert content(wires[-1], mode)[:len(content(wires[0], mode))] == content(wires[0], mode)
+        users = [text for role, _, text in research_texts(wires[-1], mode) if role == 'user']
+        assert users[-1] == 'Cancel that task. Discuss caching.'
+        assert sum(text.count(research.action_reference) for text in users) == 1
+
+
+@pytest.mark.parametrize('fail_refresh', [False, True])
+def test_MI_037_BR_006_native_file_refresh_and_last_good_report(tmp_path, monkeypatch, caplog, fail_refresh):
+    root = Path(__file__).resolve().parents[3] / 'plugins/signal-scout'
+    paths = {'guide': root / 'skills/browser-research/SKILL.md', 'role': root / 'skills/browser-research/ROLE.md',
+             'reference': root / 'browser_tools/action-reference.md'}
+    original = Path.read_text
+    assets = {name: original(path) for name, path in paths.items()}
+    reads, boundaries = [], []
+    generation = 0
+    def read(path, *args, **kwargs):
+        for name, source in paths.items():
+            if path == source:
+                reads.append((name, generation))
+                if name == 'reference' and generation and fail_refresh:
+                    raise PermissionError('Controlled reference refresh failure.')
+                return assets[name] + '\nSource snapshot ' + str(generation) + '.\n'
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'read_text', read)
+    def compressed(_data, position):
+        nonlocal generation
+        generation += 1
+        boundaries.append(position)
+    def plan(index, _body):
+        if index <= 7:
+            return {'action': 'navigate', 'args': {'url': 'https://example.test/' + str(index)}}
+        if fail_refresh:
+            return 'Available findings only.'
+        return {'action': 'click', 'args': {}} if index == 8 else 'Refreshed source report.'
+    def browser_result(proposal):
+        if proposal['action'] == 'click':
+            return {'status': 'rejected', 'reason': 'args.ref is required.', 'execution_started': False,
+                    'data': {'error': {'kind': 'request_format', 'code': 'args_fields', 'field': 'args'}}}
+        return {'status': 'success', 'reason': None, 'execution_started': True,
+                'data': {'snapshot': ' source observation ' * 1400, 'target_id': 'tab-a'}}
+    with native_research(tmp_path, monkeypatch, plan, on_compress=compressed, browser_result=browser_result) as (
+            research, _agent, wires, _events, summaries, control):
+        initial_guide, initial_reference, role = research._good.guide, research.action_reference, research.role
+        result = research.turn('Research native sources.')
+        assert result['completed'] is True and len(boundaries) == 1 and summaries
+        assert [value for value in reads if value[0] == 'role'] == [('role', 0)]
+        assert all(wire['instructions'] == wires[0]['instructions'] for wire in wires)
+        assert role in wires[-1]['instructions']
+        assert [value for value in reads if value[0] == 'reference'] == [('reference', 0), ('reference', 1)]
+        users = [text for kind, _, text in research_texts(wires[-1], 'codex_responses') if kind == 'user']
+        if fail_refresh:
+            assert research.action_reference == initial_reference and research._good.guide == initial_guide
+            assert sum(text.count(initial_reference) for text in users) == 1
+            assert sum(text.count(initial_guide) for text in users) == 1
+            assert list(control.requests.values())[-1] == 'report_only'
+            finished = control.finish(result)
+            assert finished['scout_incomplete'] is True and 'guidance refresh failed' in finished['final_response']
+            assert 'Controlled reference refresh failure.' in caplog.text
+        else:
+            assert research.action_reference == assets['reference'] + '\nSource snapshot 1.\n'
+            assert sum(text.count(research.action_reference) for text in users) == 1
+            assert sum(text.count(research._good.guide) for text in users) == 1
+            assert all(initial_guide not in text and initial_reference not in text for text in users)
+            tool = [item for item in wires[-1]['input'] if item.get('type') == 'function_call_output'][-1]['output']
+            data = json.loads(tool.split('\n\n', 1)[1].rsplit('\n</untrusted_tool_result>', 1)[0])
+            assert data == {'status': 'rejected', 'reason': 'args.ref is required.', 'execution_started': False,
+                            'data': {'error': {'kind': 'request_format', 'code': 'args_fields', 'field': 'args'},
+                                     'action_reference': research.action_reference}}
+            assert control.mode == 'research'
+
+
+@pytest.mark.parametrize('in_place', [True, False])
+def test_MI_037_native_persistence_failure_refreshes_only_adopted_live_context(tmp_path, monkeypatch, in_place):
+    def plan(index, _body):
+        return {'action': 'navigate', 'args': {'url': 'https://example.test/' + str(index)}} if index <= 7 else 'Persistence warning retained context.'
+    with native_research(tmp_path, monkeypatch, plan, in_place=in_place, database_fault=True) as (
+            research, agent, wires, events, summaries, control):
+        native_load = importlib.import_module(research.__module__)._guidance
+        loads = []
+        def load():
+            loads.append('refresh')
+            return native_load()
+        monkeypatch.setattr(importlib.import_module(research.__module__), '_guidance', load)
+        initial_session = agent.session_id
+        result = research.turn('Research native sources.')
+        assert result['completed'] is True and result['final_response'] == 'Persistence warning retained context.'
+        notices = [data for name, data in events if name == 'session:compress']
+        assert notices and summaries and agent.session_id == initial_session
+        assert all(notice['old_session_id'] == '' and notice['in_place'] is in_place for notice in notices)
+        assert loads == (['refresh'] if in_place else [])
+        assert len(wires) == 8 and len(control.requests) == 8 and control.mode == 'research'
+        for wire in wires:
+            users = [text for role, _, text in research_texts(wire, 'codex_responses') if role == 'user']
+            assert sum(text.count(research.action_reference) for text in users) == 1
+        if not in_place:
+            assert content(wires[-1], 'codex_responses')[:len(content(wires[0], 'codex_responses'))] == content(wires[0], 'codex_responses')
+
+
+def test_MI_037_native_context_overflow_recovery_keeps_full_guidance(tmp_path, monkeypatch):
+    def plan(index, _body):
+        if index <= 4:
+            return {'action': 'navigate', 'args': {'url': 'https://example.test/' + str(index)}}
+        if index == 5:
+            return httpx.Response(400, json={'error': {'message': 'Maximum context length exceeded.',
+                'type': 'invalid_request_error', 'code': 'context_length_exceeded'}})
+        return 'Native overflow recovered.'
+    with native_research(tmp_path, monkeypatch, plan) as (research, agent, wires, events, summaries, control):
+        result = research.turn('Research native sources.')
+        assert result['completed'] is True and result['final_response'] == 'Native overflow recovered.'
+        assert len(wires) == 6 and len(control.requests) == 5
+        assert summaries and any(name == 'session:compress' for name, _ in events)
+        for wire in wires:
+            users = [text for role, _, text in research_texts(wire, 'codex_responses') if role == 'user']
+            assert sum(text.count(research.action_reference) for text in users) == 1
+        assert control.mode == 'research'
+        assert agent.context_compressor.last_prompt_tokens == len(json.dumps(wires[-1])) // 4
+
+
+@pytest.mark.parametrize('native_compaction', [False, True])
+def test_MI_037_actual_codex_checkpoint_conversion_or_explicit_failure(tmp_path, monkeypatch, native_compaction):
+    def plan(index, _body):
+        if index == 1:
+            return [{'type': 'compaction', 'id': 'cp_test', 'encrypted_content': 'opaque-checkpoint'},
+                    {'type': 'message', 'id': 'msg_checkpoint', 'role': 'assistant', 'status': 'completed',
+                     'content': [{'type': 'output_text', 'text': 'Checkpoint received.', 'annotations': []}]}]
+        return 'Native checkpoint gate preserved context.'
+    with native_research(tmp_path, monkeypatch, plan, native_compaction=native_compaction) as (
+            research, agent, wires, _events, _summaries, control):
+        first = research.turn('Preserve actual user across native checkpoint.')
+        assert first['completed'] is True and first['final_response'] == 'Checkpoint received.'
+        assert any(item.get('type') == 'compaction' for message in first['messages']
+                   for item in message.get('codex_reasoning_items', []))
+        following = research.turn('Cancel prior task. Explain caching.')
+        if native_compaction:
+            assert following['completed'] is False and len(wires) == 1
+            assert control.finish(following)['scout_incomplete'] is True
+            assert 'provider-native compaction checkpoints' in control.reason
+        else:
+            assert agent.codex_responses_native_compaction is False
+            assert following['completed'] is True and following['final_response'] == 'Native checkpoint gate preserved context.'
+            assert len(wires) == 2 and 'context_management' not in wires[-1]
+            assert not any(item.get('type') == 'compaction' for item in wires[-1]['input'])
+            assert content(wires[-1], 'codex_responses')[:len(content(wires[0], 'codex_responses'))] == content(wires[0], 'codex_responses')
+            users = [text for role, _, text in research_texts(wires[-1], 'codex_responses') if role == 'user']
+            assert users[-1] == 'Cancel prior task. Explain caching.'
+            assert sum(text.count(research.action_reference) for text in users) == 1

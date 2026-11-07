@@ -2,6 +2,7 @@
 from ..scout_runtime.actions import ACTION_FIELDS
 
 import base64
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -53,7 +54,7 @@ _SCHEMA = {
 class _Binding:
     session: object
     on_fatal: object
-    action_reference: str
+    action_reference: Callable[[], str]
     active: bool = True
     stopped: bool = False
     sequence: int = 0
@@ -109,8 +110,8 @@ def load_action_reference():
     """Load the complete required reference before starting a research run."""
     try:
         reference = Path(__file__).with_name("action-reference.md").read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
-        raise RuntimeError("Scout browser action reference unavailable or empty.") from None
+    except (OSError, UnicodeError) as error:
+        raise RuntimeError("Scout browser action reference unavailable or empty.") from error
     if not reference.strip():
         raise RuntimeError("Scout browser action reference unavailable or empty.")
     return reference
@@ -124,12 +125,13 @@ def bind_browser(session, *, on_fatal, action_reference, control=None):
     signal_scout_browser toolset (plus status if explicitly wanted), and binds
     its AIAgent.interrupt(hard_cancel=True) callback. Scope exit closes this
     session; the enclosing BrowserRun owner still removes the owned container.
-    The caller loads the full action reference once before inference. Scope exit
+    The caller supplies loaded reference text or its live snapshot getter. Scope exit
     revokes delayed requests; late results cannot invoke the captured callback.
     Binding overlap fails explicitly.
     """
     global _binding
-    binding = _Binding(session, on_fatal, action_reference, control=control)
+    reference = action_reference if callable(action_reference) else lambda: action_reference
+    binding = _Binding(session, on_fatal, reference, control=control)
     with _binding_lock:
         if _binding is not None:
             raise RuntimeError("A Scout browser run is already bound.")
@@ -211,7 +213,7 @@ def _handle(args, **_context):
         if not binding.active or binding.sequence != sequence or invocation is not None and invocation.revoked:
             return _unavailable('incomplete', 'Browser request authority revoked.', started=result['execution_started'])
     if result["data"].get("error", {}).get("kind") == "request_format":
-        result = {**result, "data": {**result["data"], "action_reference": binding.action_reference}}
+        result = {**result, "data": {**result["data"], "action_reference": binding.action_reference()}}
     if binding.control is not None:
         result = binding.control.accept(result)
     if result["status"] == "fatal":

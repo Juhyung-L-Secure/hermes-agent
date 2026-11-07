@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from . import browser_tools
-from .scout_runtime import model_requests
+from .scout_runtime import model_requests, research_context
 
 
 def register(ctx):

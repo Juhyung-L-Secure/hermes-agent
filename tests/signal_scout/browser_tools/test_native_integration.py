@@ -73,11 +73,15 @@ def plan(index,kwargs):
     assert index==1,'Startup made an extra main-model request'
     initial=[m['content'] for m in kwargs['messages'] if m['role']=='user']
     assert len(initial)==1 and initial[0].count(action_reference)==1
-    assert 'Start with Google search unless user supplies URL.' in initial[0]
-    assert initial[0].endswith('Research mission:\nResearch controlled startup rice.')
+    from agent.skill_commands import build_preloaded_skills_prompt
+    guide,_,missing=build_preloaded_skills_prompt(['signal-scout:browser-research'])
+    assert not missing and initial[0].count(guide)==1
+    assert initial[0].endswith('Research controlled startup rice.')
+    assert action_reference not in kwargs['messages'][0]['content']
+    assert guide not in kwargs['messages'][0]['content']
     assert [item['function']['name'] for item in kwargs['tools']]==['browser_scout']
     assert get_plugin_manager()._plugins['signal-scout'].module.browser_tools is adapter
-    assert adapter._binding.action_reference is loaded[0]
+    assert adapter._binding.action_reference() is loaded[0]
     return response()
 loaded=[]
 native_load=adapter.load_action_reference
