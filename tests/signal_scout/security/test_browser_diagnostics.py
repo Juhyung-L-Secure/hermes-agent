@@ -90,7 +90,7 @@ def test_SR_022_navigation_native_error_and_exact_download_success(caplog, resul
 
 
 @pytest.mark.parametrize('phase', ['inspection','execution','observation','explicit_snapshot'])
-def test_SR_022_actual_gate_phases_preserve_result_and_terminal_closure(boundary, monkeypatch, caplog, phase):
+def test_SR_022_actual_gate_phases_preserve_result_and_browser_availability(boundary, monkeypatch, caplog, phase):
     error = RuntimeError('original phase exception')
     def fail(*_, **__):
         raise error
@@ -212,7 +212,7 @@ def test_SR_022_expected_rejections_keep_healthy_gate_without_error(boundary, ca
         assert 'protocol_code=-32000' in caplog.text
 
 
-def test_SR_022_post_started_stale_retains_native_detail_and_fatal_closure(boundary, monkeypatch, caplog):
+def test_SR_022_post_started_stale_retains_native_detail_and_browser_availability(boundary, monkeypatch, caplog):
     cdp, _ = transport([{'id':1,'error':{'code':-32000,'message':'No node with given id found'}}])
     def execute(action, args, invoke):
         return invoke(lambda: cdp.command('DOM.resolveNode'))

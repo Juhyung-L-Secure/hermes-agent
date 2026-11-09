@@ -117,7 +117,7 @@ def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_p
             event_callback=event, session_db=db)
         mission = plugin.research_context.__package__ + '.mission'
         control = importlib.import_module(mission).MissionControl(
-            importlib.import_module(mission).MissionRequest('Research native sources.'), config['scout_mission'])
+            config['scout_mission'])
 
         class Browser(FakeSession):
             def request(self, proposal, **_):

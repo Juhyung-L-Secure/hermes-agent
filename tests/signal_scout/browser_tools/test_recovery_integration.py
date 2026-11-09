@@ -23,7 +23,8 @@ with Browser(config) as browser:
         receive=self.connection.recv
         def recv(**kwargs):
             raw=receive(**kwargs);row=json.loads(raw)
-            if self.facts.get('method')=='Runtime.evaluate' and self.effect_replies and failing[0] and row.get('id')==self.sequence:
+            facts=self.authority.facts()
+            if facts.commands[-1].method=='Runtime.evaluate' and any(ticket.acknowledged for ticket in facts.mutations) and failing[0] and row.get('id')==self.sequence:
                 failing[0]=False;time.sleep(.35)
             return raw
         self.connection.recv=recv
@@ -145,7 +146,7 @@ with Browser(config) as browser:
             return native_send(raw)
         def recv(**kwargs):
             raw=native_recv(**kwargs);row=json.loads(raw)
-            if self.facts.get('method')=='Page.navigate' and row.get('id')==self.sequence and armed[0]:
+            if self.authority.facts().commands[-1].method=='Page.navigate' and row.get('id')==self.sequence and armed[0]:
                 armed[0]=False;time.sleep(.35)
             return raw
         self.connection.send=send;self.connection.recv=recv
@@ -419,7 +420,7 @@ def test_BR_003_AG_005_AG_006_MI_035_native_completed_close_allows_final_answer(
         stack.browser_probe(SETUP + FAKE_MAIN + r'''
 mission=importlib.import_module('plugins.signal-scout.scout_runtime.mission')
 plugin=get_plugin_manager()._plugins['signal-scout'].module
-state=mission.MissionControl(mission.MissionRequest('Retain completed findings.'),config['scout_mission'])
+state=mission.MissionControl(config['scout_mission'])
 with Browser(config) as browser:
     gate=browser.session()
     stops=[]

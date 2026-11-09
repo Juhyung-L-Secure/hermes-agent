@@ -17,6 +17,7 @@ CONFIG = Path(__file__).resolve().parents[3] / 'docker/signal-scout/config.yaml'
                                           ('connection', 2), ('authentication', 1)])
 def test_BT_005_native_model_retry_preserves_completed_action(native_plugin, tmp_path, failure, count):
     config = yaml.safe_load(CONFIG.read_text())
+    config['agent']['api_max_retries'] = 2
     (tmp_path / 'config.yaml').write_text(yaml.safe_dump(config))
     namespace = {'json': json}
     exec(FAKE_MAIN, namespace)

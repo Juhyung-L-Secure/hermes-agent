@@ -106,18 +106,13 @@ def parse_settings(contents):
             raise ValueError
         if set(proxy) != {"dns_timeout", "connect_timeout", "idle_timeout"}:
             raise ValueError
-        if (type(browser["use_real_profile"]) is not bool
-                or type(browser["auto_local_for_private_urls"]) is not bool
-                or browser != {"cloud_provider": "local", "engine": "chrome", "use_real_profile": False,
-                       "mode": browser["mode"],
-                       "auto_local_for_private_urls": False, "command_timeout": browser["command_timeout"],
-                       "navigation_retries": browser["navigation_retries"],
-                       "request_timeout": browser["request_timeout"],
-                       "capture_timeout": browser["capture_timeout"],
-                       "observation_timeout": browser["observation_timeout"],
-                       "interaction_observation_timeout": browser["interaction_observation_timeout"],
-                       "viewport": viewport, "action_permissions": permissions,
-                       "scroll_pixels": browser["scroll_pixels"]}):
+        if (set(browser) != {"cloud_provider", "engine", "use_real_profile", "mode",
+                            "auto_local_for_private_urls", "command_timeout", "navigation_retries",
+                            "request_timeout", "capture_timeout", "observation_timeout",
+                            "interaction_observation_timeout", "viewport", "action_permissions", "scroll_pixels"}
+                or browser["cloud_provider"] != "local" or browser["engine"] != "chrome"
+                or browser["use_real_profile"] is not False
+                or browser["auto_local_for_private_urls"] is not False):
             raise ValueError
         for key in ("request_timeout", "capture_timeout"):
             value = browser[key]

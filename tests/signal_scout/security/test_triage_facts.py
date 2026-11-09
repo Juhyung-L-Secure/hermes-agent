@@ -50,7 +50,7 @@ def test_AG_006_AE_006_revoke_freezes_admitted_send_without_waiting_for_io():
     thread.start()
     try:
         assert parked.wait(5)
-        authority.revoke('worker_timeout')
+        authority.revoke()
         sealed = authority.facts()
         assert sealed.commands[0].sent is False
         assert sealed.unresolved_input is True
@@ -72,27 +72,26 @@ def test_AG_006_root_revocation_excludes_existing_child_admission():
     child = lifetime.RequestAuthority('child', parent=parent)
     first = child.admit(1, 'Input.insertText', facts.Intent.MUTATE)
     child.record(first, sent=True, response_valid=True, acknowledged=True)
-    parent.revoke('worker_timeout')
+    parent.revoke()
     with pytest.raises(lifetime.RequestRevoked):
         child.admit(2, 'Input.insertText', facts.Intent.MUTATE)
     assert child.facts().commands[0].acknowledged is True
     assert len(child.facts().commands) == 1
-    assert child.reason == 'parent_abandoned'
 
 
-def test_AG_006_AE_006_secondary_ownership_and_generation_freeze_with_primary_facts():
-    authority = lifetime.RequestAuthority('one', generation=7)
+def test_AG_006_AE_006_secondary_ownership_freezes_with_primary_facts():
+    authority = lifetime.RequestAuthority('one')
     ticket = authority.admit(1, 'Input.insertText', facts.Intent.MUTATE)
     authority.record(ticket, sent=True, response_valid=True, acknowledged=True)
     authority.action_acknowledged = True
     original = authority.failure('command_timeout')
     authority.note('ownership')
     capture = authority.admit(2, 'Runtime.evaluate', facts.Intent.READ)
-    authority.revoke('worker_timeout')
+    authority.revoke()
     sealed = authority.snapshot()
     authority.note('late_fault')
     authority.record(capture, sent=True)
-    assert sealed.generation == 7 and sealed.kind == 'command_timeout'
+    assert sealed.kind == 'command_timeout'
     assert sealed.secondary == ('ownership',)
     assert sealed.effects == original
     assert [command.method for command in sealed.effects.commands] == ['Input.insertText']

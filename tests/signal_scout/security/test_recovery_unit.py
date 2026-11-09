@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 def test_AG_006_command_timeout_keeps_browser_available(boundary, monkeypatch):
     gate = boundary.session
-    gate._cdp = SimpleNamespace(facts={}, effect_sent=0, effect_replies=0, effect_acknowledged=False, capture_deadline=None)
+    gate._cdp = SimpleNamespace(capture_deadline=None)
     def delayed(*_):
         raise TimeoutError('controlled missing command reply')
     monkeypatch.setattr(gate, '_execute', delayed)
@@ -25,11 +25,11 @@ def test_AG_006_revoked_notice_cannot_change_after_worker_resumes():
     authority.phase = 'execution'
     intent = importlib.import_module('plugins.signal-scout.scout_runtime.browser.facts').Intent
     ticket = authority.admit(1, 'Input.dispatchMouseEvent', intent.PRESS)
-    authority.revoke('worker_timeout')
+    authority.revoke()
     before = authority.feedback()
     authority.phase = 'cleanup'
     authority.record(ticket, sent=True)
-    authority.revoke('later_failure')
+    authority.revoke()
     assert authority.feedback() == before
     assert before['data']['failure']['phase'] == 'execution'
     assert before['data']['failure']['command']['sent'] is False
@@ -161,7 +161,6 @@ def test_AG_006_first_half_acknowledgment_does_not_certify_compound_action(bound
     assert len(sent) == 1
     assert sum(ticket.sent for ticket in cdp.authority.facts().commands) == 1
     assert sum(ticket.acknowledged for ticket in cdp.authority.facts().commands) == 1
-    assert cdp.effect_acknowledged is False
     assert result['status'] == 'incomplete'
     assert result['data']['failure']['kind'] == 'control_lost'
     assert result['data']['failure']['action_acknowledged'] is False

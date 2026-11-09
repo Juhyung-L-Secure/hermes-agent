@@ -13,7 +13,7 @@ def control(**overrides):
               'finalization_model_requests': 2, 'finalization_seconds': 10,
               'max_consecutive_failures': 2}
     policy.update(overrides)
-    return mission.MissionControl(mission.MissionRequest('Research fixture.'), policy, clock=lambda: 0)
+    return mission.MissionControl(policy, clock=lambda: 0)
 
 
 def test_MI_032_MI_035_logical_reserve_preserves_request_prefix_and_tools():
@@ -188,7 +188,7 @@ def test_MI_035_real_native_hanging_report_provider_obeys_remaining_reserve(nati
     scope = {'json': json}
     exec(FAKE_MAIN, scope)
     policy = control(finalization_seconds=.2).policy
-    state = mission.MissionControl(mission.MissionRequest('Inspect fixture.'), policy)
+    state = mission.MissionControl(policy)
     gate = FakeSession()
     release, entered, returned = threading.Event(), threading.Event(), threading.Event()
     def plan(index, kwargs):

@@ -1,14 +1,7 @@
 
 from tests.signal_scout.support.browser import docker, IMPORT
 
-from pathlib import Path
-
 import pytest
-
-PUBLIC4 = '11.203.247.2'
-PUBLIC6 = '2606:4700:ffff:fffe::2'
-NETWORK = 'signal-scout-protection-fixture'
-BASE = '/tmp/scout-network-fixture'
 
 
 def test_SR_001_native_chromium_sandbox_and_anonymous_identity(fixture_web):
@@ -16,7 +9,6 @@ def test_SR_001_native_chromium_sandbox_and_anonymous_identity(fixture_web):
 
 
 def test_SR_001_unavailable_namespace_sandbox_prevents_start(scout_stack, tmp_path):
-    compose = ['docker', 'compose', '-f', str(Path(__file__).resolve().parents[3] / 'docker/signal-scout/compose.yaml')]
     override = tmp_path / 'default-seccomp.yaml'
     override.write_text('services:\n  browser:\n    security_opt: !override [no-new-privileges:true]\n')
     run = scout_stack.browser_run(compose_files=(*scout_stack.browser_compose_files, override))

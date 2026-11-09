@@ -189,9 +189,9 @@ class RecoveryServer:
                         break
                 response = operation.response or _response('failed', self.browser.generation,
                                                             reason='attempt_expired')
-        except (ValueError, TypeError, AttributeError, OverflowError, json.JSONDecodeError):
+        except (ValueError, TypeError, AttributeError, OverflowError):
             pass
-        except (OSError, EOFError, TimeoutError):
+        except (OSError, EOFError):
             response = _response('rejected', self.browser.generation, reason='expired_or_closed')
         finally:
             try:

@@ -55,7 +55,7 @@ def test_BR_003_AG_006_nonworker_revoker_remains_owned_after_worker_done(boundar
         assert old.done.is_set()
         def abandon():
             try:
-                gate._requests.abandon(parent_tid=caller.ident, reason='native_outer_timeout')
+                gate._requests.abandon(parent_tid=caller.ident)
             except Exception as error:
                 errors.append(error)
         abandoner = threading.Thread(target=abandon)
@@ -112,7 +112,7 @@ def test_AG_006_AG_010_repair_clock_waits_for_overlapping_revokers(boundary, mon
     child.done.set()
     def revoke(token):
         try:
-            token.revoke('deadline')
+            token.revoke()
         except Exception as error:
             errors.append(error)
     own = threading.Thread(target=lambda: revoke(child))
@@ -196,7 +196,7 @@ def test_BR_003_AG_006_abandon_registers_revoker_before_releasing_active_owner(b
         manager.lock = PauseAfterOwnerSelection()
         def abandon():
             try:
-                manager.abandon(parent_tid=caller.ident, reason='native_outer_timeout')
+                manager.abandon(parent_tid=caller.ident)
             except Exception as error:
                 errors.append(error)
         abandoner = threading.Thread(target=abandon)
@@ -313,7 +313,7 @@ def test_BR_003_BR_004_AG_006_MI_035_final_detach_owns_late_revoker(boundary, na
         old = manager.active
         def abandon():
             try:
-                manager.abandon(parent_tid=caller.ident, reason='native_outer_timeout')
+                manager.abandon(parent_tid=caller.ident)
             except Exception as error:
                 errors.append(error)
         abandoner = threading.Thread(target=abandon)
@@ -342,7 +342,7 @@ def test_BR_003_BR_004_AG_006_MI_035_final_detach_owns_late_revoker(boundary, na
             scope = {'json': json}
             exec(FAKE_MAIN, scope)
             mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
-            state = mission.MissionControl(mission.MissionRequest('Report available findings.'), {
+            state = mission.MissionControl({
                 'research_model_requests': 10, 'research_seconds': 100, 'finalization_model_requests': 2,
                 'finalization_seconds': 10, 'max_consecutive_failures': 5})
             state.require_report('Research allowance reached.')
@@ -379,7 +379,7 @@ def test_AG_006_AG_010_retired_bootstrap_cleanup_preserves_new_generation(bounda
         if abort_fails:
             raise OSError('Retired bootstrap transport close failed')
     gate._cdp = SimpleNamespace(abort=abort)
-    def restart(self, private, authority, failed):
+    def restart(self, private, authority):
         private._browser.endpoint, private._browser.generation = 'ws://new-owned-browser', 2
         private._refs, private._selected = {'fresh': 'fresh-node'}, 'owned-page'
         return private._result('incomplete', data={'recovery': {'kind': 'restarted', 'generation': 2}})
@@ -455,7 +455,7 @@ def test_BR_003_BR_004_AG_006_AG_010_MI_035_generation_capture_is_atomic_with_ad
             replacement_ready.set()
             assert publish.wait(10)
         return result
-    def restart(self, private, authority, failed):
+    def restart(self, private, authority):
         private._browser.endpoint, private._browser.generation = 'ws://generation-two', 2
         return private._result('incomplete', data={'recovery': {'kind': 'restarted', 'generation': 2}})
     def accept(replacement):
@@ -513,7 +513,7 @@ def test_BR_003_BR_004_AG_006_AG_010_MI_035_generation_capture_is_atomic_with_ad
         scope = {'json': json}
         exec(FAKE_MAIN, scope)
         mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
-        state = mission.MissionControl(mission.MissionRequest('Report earlier findings.'), {
+        state = mission.MissionControl({
             'research_model_requests': 10, 'research_seconds': 100, 'finalization_model_requests': 2,
             'finalization_seconds': 10, 'max_consecutive_failures': 5})
         state.require_report('Research allowance reached.')

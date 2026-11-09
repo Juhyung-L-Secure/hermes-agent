@@ -107,8 +107,7 @@ def test_AG_005_AG_006_SR_010_only_completed_download_enforcement_keeps_gate_hea
         return '- heading "Fresh selected observation"'
     boundary.session._inspect_snapshot = snapshot
     boundary.session._navigation_retries = 0
-    boundary.session._cdp = SimpleNamespace(facts={}, effect_sent=0, effect_replies=0,
-        effect_acknowledged=False, capture_deadline=None)
+    boundary.session._cdp = SimpleNamespace(capture_deadline=None)
     boundary.browser.verify_control = lambda: None
     def navigation(action, root, effect, invoke, *, baseline):
         assert baseline == cdp_module._DocumentKey('owned','root','old',1)
@@ -268,8 +267,7 @@ def test_AG_009_startup_without_reviewer_settings_executes_and_keeps_default_den
     monkeypatch.setenv('BROWSER_CDP_URL', browser.endpoint)
     session = session_module.BrowserSession(browser)
     session._tabs = lambda: [{'target_id': 'owned-page'}]
-    session._cdp = SimpleNamespace(facts={}, effect_sent=0, effect_replies=0,
-        effect_acknowledged=False, capture_deadline=None)
+    session._cdp = SimpleNamespace(capture_deadline=None)
     browser._session = session
     session._bind('owned-page')
     browser.verify_control = lambda: None

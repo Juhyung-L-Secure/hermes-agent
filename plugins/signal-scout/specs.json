@@ -7,7 +7,7 @@
       "id": "IN_001",
       "subfeature": "integration",
       "title": "Hermes extension boundary",
-      "contract": "Signal Scout runtime code is confined to the self-contained plugins/signal-scout directory. It registers one model tool, one operator CLI command, three lifecycle hooks, and one explicit plugin skill through PluginContext. Installing, disabling, or removing Signal Scout requires no Signal Scout-specific change to a Hermes core file.",
+      "contract": "Signal Scout runtime code is confined to the self-contained plugins/signal-scout directory. It registers one model tool, one operator CLI command, and one explicit plugin skill through supported PluginContext APIs, with lifecycle integration through supported hooks and middleware. Installing, disabling, or removing Signal Scout requires no Signal Scout-specific change to a Hermes core file.",
       "requiredCoverage": [
         "e2e"
       ],
@@ -42,7 +42,7 @@
       "id": "BT_002",
       "subfeature": "bootstrap",
       "title": "Isolated Docker bootstrap",
-      "contract": "Exactly four Compose services remain: scout, browser, firewall and proxy. Bounded non-root Scout container has read-only root, no capabilities, no host mounts except the explicit read-only operating-config file under BT_006, no published ports, and dedicated auth/log storage. Hermes has its own network namespace with direct outbound and DNS connectivity, no Scout-specific firewall or proxy environment configuration, and no Scout-enforced host/LAN isolation. Chromium runs in separate disposable browser container with no Hermes runtime or credential/persistent mounts, owned by trusted host lifecycle. Browser shares only firewall's network namespace; proxy has its own. Browser firewall permits proxy/replies, Hermes-to-browser private relay, and narrow browser-local launcher/relay-to-Chromium CDP control only. No viewer bridge, viewer TCP listener or published viewer port remains; explicit headed display access is a local socket under SR_012. Browser direct/bypass IPv4/IPv6, host/LAN and DNS traffic fail. Proxy admits only configured browser source address and public HTTP:80 or opaque HTTPS CONNECT:443, rejecting Hermes/other clients, private destinations, unsupported schemes, embedded credentials, DNS failures and other ports. TLS remains verified end-to-end without decryption. SR_019 owns redirects/rebinding/background behavior; SR_002 owns control isolation; SR_004/S005 own container/lifetime boundary. No mission/research security completion.",
+      "contract": "Exactly four Compose services remain: scout, browser, firewall and proxy. Bounded non-root Scout container has read-only root, no capabilities, no host mounts except the explicit read-only operating-config file under BT_006, no published ports, and dedicated auth/log storage. Hermes has its own network namespace with direct outbound and DNS connectivity, no Scout-specific firewall or proxy environment configuration, and no Scout-enforced host/LAN isolation. Chromium runs in separate disposable browser container with no Hermes runtime or credential/persistent mounts, owned by trusted host lifecycle. Browser shares only firewall's network namespace; proxy has its own. Browser firewall permits proxy/replies, Hermes-to-browser private relay, and narrow browser-local launcher/relay-to-Chromium CDP control only. No viewer bridge, viewer TCP listener or published viewer port remains; explicit headed display access is a local socket under SR_012. Browser direct/bypass IPv4/IPv6, host/LAN and DNS traffic fail. Proxy admits only configured browser source address and public HTTP:80 or opaque HTTPS CONNECT:443, rejecting Hermes/other clients, private destinations, unsupported schemes, embedded credentials, DNS failures and other ports. TLS remains verified end-to-end without decryption. SR_019 owns redirects/rebinding/background behavior; SR_002 owns control isolation; SR_004/SR_005 own container/lifetime boundary. No mission/research security completion.",
       "requiredCoverage": [
         "e2e"
       ],
@@ -85,7 +85,7 @@
       "id": "BT_004",
       "subfeature": "bootstrap",
       "title": "File-owned operating settings",
-      "contract": "Host-supplied docker/signal-scout/config.yaml owns Hermes/browser/proxy/logging settings plus network topology and lifecycle bounds. Defaults: INFO, 5 MiB/file, three backups, browser command60s, proxy DNS/connect/idle5/10/60s, browser startup20s, local-control connect2s, shutdown5s and deterministic smoke120s. Required browser.action_permissions supplies closed implemented action vocabulary with explicit blocked/allowed modes; required positive integer scroll_pixels starts500. AG_001/AG_004/AG_007 own propagation, unsupported-action rejection and absent-permission denial. No reviewer configuration or policy file is required. These bounds are consumed, not supervisor retries or future mission budgets; bootstrap model/low reasoning remain unchanged. Each process parses raw operating settings at its entrypoint and trusted internal callers consume those parsed values directly. Startup uses the declared Compose topology without a second topology, mount, settings-digest or internal setup validation pass. Native Compose includes keep resources in per-service YAML: browser2,000,000,000-byte RAM/equal memory+swap/no CPU quota/PID512/bounded tmpfs, Hermes1g/1CPU, helpers256m/.5CPU. Supplied settings validate with sanitized failures; unknown switches, invalid types/ranges, real-profile/cloud/arbitrary-CDP overrides or sandbox/TLS/network relaxation fail. Config-only edits apply through read-only startup configuration without rebuilding images; BT_006 owns frozen run propagation and consistency. Code/dependency/browser changes still require builds. No hot reload, alternate-default generator or protection-disable switch.",
+      "contract": "Host-supplied docker/signal-scout/config.yaml owns Hermes/browser/proxy/logging settings plus network topology and lifecycle bounds. Defaults: INFO, 5 MiB/file, three backups, browser command60s, proxy DNS/connect/idle5/10/60s, browser startup20s, local-control connect2s, shutdown5s and deterministic smoke120s. Required browser.action_permissions supplies closed implemented action vocabulary with explicit blocked/allowed modes; required positive integer scroll_pixels starts500. AG_001/AG_004/AG_007 own propagation, unsupported-action rejection and absent-permission denial. No reviewer configuration or policy file is required. These bounds are consumed, not supervisor retries or future mission budgets; bootstrap model/low reasoning remain unchanged. Each process parses raw operating settings at its entrypoint and trusted internal callers consume those parsed values directly. Startup uses the declared Compose topology without a second topology, mount, settings-digest or internal setup validation pass. Each service receives its configured resource limits: browser2,000,000,000-byte RAM/equal memory+swap/no CPU quota/PID512/bounded tmpfs, Hermes1g/1CPU, helpers256m/.5CPU. Supplied settings validate with sanitized failures; unknown switches, invalid types/ranges, real-profile/cloud/arbitrary-CDP overrides or sandbox/TLS/network relaxation fail. Config-only edits apply through read-only startup configuration without rebuilding images; BT_006 owns frozen run propagation and consistency. Code/dependency/browser changes still require builds. No hot reload, alternate-default generator or protection-disable switch.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -104,7 +104,7 @@
         {
           "layer": "unit",
           "file": "tests/signal_scout/integration/test_settings.py",
-          "test": "test_BT_004_defaults_and_supplied_file_settings"
+          "test": "test_BT_004_supplied_file_settings_round_trip"
         },
         {
           "layer": "unit",
@@ -119,7 +119,7 @@
         {
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_settings.py",
-          "test": "test_BT_004_image_owned_configuration_matches_runtime"
+          "test": "test_BT_004_direct_compose_consumes_supplied_settings"
         },
         {
           "layer": "e2e",
@@ -193,7 +193,7 @@
       "id": "BT_005",
       "subfeature": "model-reliability",
       "title": "Native main-model request retry",
-      "contract": "Scout configures Hermes's existing application-level model-request attempt budget through agent.api_max_retries, initially 2 total attempts, allowing one ordinary retry rather than the former single attempt. Transient ReadError/Broken pipe and connection failures use native retry classification and backoff. The pending request retains existing conversation, completed tool results, tool schema and system prompt; retry does not restart a mission, replay a completed browser action or bypass its gate. Exhausted ordinary attempts return model failure, while non-retryable authentication errors retain native fail-fast behavior. Native SDK and separate primary-transport recovery paths remain unchanged, so this is not a strict universal wire-request cap. Browser navigation recovery remains separate from native main-model retries; no auxiliary safety reviewer remains. Tests exercise native Hermes dispatch and real owned Chromium with external model transport doubled; no live provider availability or complete research-mission guarantee is claimed.",
+      "contract": "Scout configures Hermes's existing application-level model-request attempt budget through agent.api_max_retries; MI_036 owns the current mission default. Transient ReadError/Broken pipe and connection failures use native retry classification and backoff. The pending request retains existing conversation, completed tool results, tool schema and system prompt; retry does not restart a mission, replay a completed browser action or bypass its gate. Exhausted ordinary attempts return model failure, while non-retryable authentication errors retain native fail-fast behavior. Native SDK and separate primary-transport recovery paths remain unchanged, so this is not a strict universal wire-request cap. Browser navigation recovery remains separate from native main-model retries; no auxiliary safety reviewer remains. Verification exercises native Hermes dispatch and real owned Chromium without live model calls; it does not establish live provider availability or complete research-mission behavior.",
       "requiredCoverage": [
         "unit",
         "e2e"

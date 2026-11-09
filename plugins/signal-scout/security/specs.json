@@ -105,7 +105,7 @@
       "id": "SR_013",
       "subfeature": "browser-modes",
       "title": "Trusted native interaction and ordinary Scout actions",
-      "contract": "A trusted operator can watch and interact with the actual headed Chromium window through native WSLg. Scout actions continue through the same ordinary run-owned browser executor without independent review. Manual page changes may stale an observed original reference, which must reject before the proposed effect. Repeatable controlled-page checks distinguish real native-window visibility and input from direct CDP action execution. Closing the actual Chromium window is browser closure and follows existing browser-loss and owned-cleanup behavior; there is no separate viewer whose closure leaves the browser alive. No human-input interception, replacement selection, automatic action replay or new tab-closure, crash or recovery policy is introduced.",
+      "contract": "A trusted operator can watch and interact with the actual headed Chromium window through native WSLg. Scout actions continue through the same ordinary run-owned browser executor without independent review. Manual page changes may stale an observed original reference, which must reject before the proposed effect. Verification exercises actual native-window visibility and input; direct CDP action execution alone does not establish those capabilities. Closing the actual Chromium window is browser closure and follows existing browser-loss and owned-cleanup behavior; there is no separate viewer whose closure leaves the browser alive. No human-input interception, replacement selection, automatic action replay or new tab-closure, crash or recovery policy is introduced.",
       "requiredCoverage": [
         "e2e"
       ],
@@ -288,7 +288,7 @@
       "id": "SR_003",
       "subfeature": "browser-security",
       "title": "Persistent best-effort protection event logs",
-      "contract": "Scout Python events reuse native Hermes logging. Native Hermes diagnostics preserve logger names, formatted messages, session context and exception details under Hermes native secret redaction instead of being replaced by generic event classes. Native diagnostics can retain URLs and error context; there is no blanket promise that all sensitive or webpage content is removed. Proxy and browser firewall emit fixed operational/rejection events to distinct proxy.log and firewall.log files in existing dedicated log volume. Renamed firewall appends to existing firewall.log, which can contain historical Hermes-firewall events; historical browser-firewall.log files and backups remain untouched. No migration or wiping occurs. Defaults are 5 MiB/file and three backups including native errors; validated configuration controls size/backups/verbosity. Scout protection events retain timestamp, level, component and allowlisted event class. Scout event producers do not interpolate raw browser/CDP arguments/results, screenshots, bodies, cookies, credentials, secret configuration or provider exceptions. Open/write/rotation failures attempt fixed diagnostics without stopping browsing or weakening enforcement; no acknowledgment/universal monitor. Logs survive ordinary replacement while volume remains, not tamper-proof/disaster recovery. Browser has no persistent log mount and Scout Docker output is not retained. Browser diagnostics use bounded output collection by the trusted host under SR_023 and owned container-state capture under SR_024, without giving the browser access to shared logs or authentication. Mission audit/report remains incomplete.",
+      "contract": "Scout Python events reuse native Hermes logging. Native Hermes diagnostics preserve logger names, formatted messages, session context and exception details under Hermes native secret redaction instead of being replaced by generic event classes. Native diagnostics can retain URLs and error context; there is no blanket promise that all sensitive or webpage content is removed. Proxy and browser firewall emit fixed operational/rejection events to distinct proxy.log and firewall.log files in existing dedicated log volume. Firewall events append to existing firewall.log; its existing contents and historical browser-firewall.log files and backups remain preserved. No migration or wiping occurs. Defaults are 5 MiB/file and three backups including native errors; validated configuration controls size/backups/verbosity. Scout protection events retain timestamp, level, component and allowlisted event class. Scout event producers do not interpolate raw browser/CDP arguments/results, screenshots, bodies, cookies, credentials, secret configuration or provider exceptions. Open/write/rotation failures attempt fixed diagnostics without stopping browsing or weakening enforcement; no acknowledgment/universal monitor. Logs survive ordinary replacement while volume remains, not tamper-proof/disaster recovery. Browser has no persistent log mount and Scout Docker output is not retained. Browser diagnostics use bounded output collection by the trusted host under SR_023 and owned container-state capture under SR_024, without giving the browser access to shared logs or authentication. Mission audit/report remains incomplete.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -455,7 +455,7 @@
       "id": "SR_006",
       "subfeature": "browser-security",
       "title": "Persistent native browser download denial",
-      "contract": "Pinned Chrome for Testing loads root-owned/read-only /etc/opt/chrome_for_testing/policies/managed/scout.json with mandatory DownloadRestrictions: 3. The launcher supplies the installed policy without a startup policy-page readback. Native policy persists after bounded startup CDP closes, without a download override or policy-only run-lived connection. Real attachment, redirected attachment and generated-blob attempts in initial/new tabs and separate popups emit attempted-download and canceled-progress events and save no file after startup disconnect. Controlled transient policy-free images prove real attachment/redirect downloads enter native progress, then native UI cancels before payload. Ordinary HTML, image, audio and video loading remains available. Native policy blocks ordinary webpage downloads, not Save Page or print-to-PDF. No allow toggle, custom download filter or download destination is introduced. Sole fresh anonymous default context remains supported; arbitrary trusted CDP remains trusted outside the model-facing gate under AG_001–AG_007.",
+      "contract": "Pinned Chrome for Testing loads root-owned/read-only /etc/opt/chrome_for_testing/policies/managed/scout.json with mandatory DownloadRestrictions: 3. The launcher supplies the installed policy without a startup policy-page readback. Native policy persists after bounded startup CDP closes, without a download override or policy-only run-lived connection. Real attachment, redirected attachment and generated-blob attempts in initial/new tabs and separate popups emit attempted-download and canceled-progress events and save no file after startup disconnect. Positive-control verification must show equivalent real attachment/redirect downloads enter native progress without managed denial, with native cancellation before payload transfer. Ordinary HTML, image, audio and video loading remains available. Native policy blocks ordinary webpage downloads, not Save Page or print-to-PDF. No allow toggle, custom download filter or download destination is introduced. Sole fresh anonymous default context remains supported; arbitrary trusted CDP remains trusted outside the model-facing gate under AG_001–AG_007.",
       "requiredCoverage": [
         "e2e"
       ],
@@ -553,7 +553,7 @@
       "id": "SR_010",
       "subfeature": "browser-security",
       "title": "Startup safeguard failures and owned cleanup",
-      "contract": "Actual Chromium child, control-connection or main-window setting failure prevents readiness and cleans the exact owned browser through the existing lifecycle. Validated control_connect_timeout bounds startup CDP opening, commands and closing. The launcher closes its startup CDP connection after setting main-window contents and publishes readiness without re-reading the supplied download policy, viewport or initial context declarations. Managed native policy remains effective after that connection closes, without a policy-only run-lived connection, keepalive or disconnect watcher. A canceled download is successful enforcement and leaves a healthy browser usable. Ordinary driver transport loss, child exit and fatal cleanup remain unchanged; no reconnect, replacement or watchdog is added. Owned cleanup retains helper state, auth/log volumes and actual ownership checks.",
+      "contract": "Actual Chromium child, control-connection or main-window setting failure prevents readiness and cleans the exact owned browser through the existing lifecycle. Validated control_connect_timeout bounds startup CDP opening, commands and closing. The launcher closes its startup CDP connection after setting main-window contents and publishes readiness without re-reading the supplied download policy, viewport or initial context declarations. Managed native policy remains effective after that connection closes, without a policy-only run-lived connection, keepalive or disconnect watcher. A canceled download is successful enforcement and leaves a healthy browser usable. Later driver transport loss, child exit and fatal cleanup follow SR_005/AG_010; startup safeguards introduce no additional reconnect, replacement or watchdog policy. Owned cleanup retains helper state, auth/log volumes and actual ownership checks.",
       "requiredCoverage": [
         "e2e"
       ],
@@ -645,7 +645,7 @@
         {
           "layer": "unit",
           "file": "tests/signal_scout/security/test_browser_diagnostics.py",
-          "test": "test_SR_022_actual_gate_phases_preserve_result_and_terminal_closure"
+          "test": "test_SR_022_actual_gate_phases_preserve_result_and_browser_availability"
         },
         {
           "layer": "unit",
@@ -675,7 +675,7 @@
         {
           "layer": "unit",
           "file": "tests/signal_scout/security/test_browser_diagnostics.py",
-          "test": "test_SR_022_post_started_stale_retains_native_detail_and_fatal_closure"
+          "test": "test_SR_022_post_started_stale_retains_native_detail_and_browser_availability"
         },
         {
           "layer": "unit",
@@ -690,7 +690,7 @@
         {
           "layer": "e2e",
           "file": "tests/signal_scout/security/test_actions_browser.py",
-          "test": "test_AG_005_AG_006_required_failure_terminal_started_and_owned_cleanup"
+          "test": "test_AG_005_AG_006_required_failure_preserves_started_state_and_owned_cleanup"
         }
       ],
       "otherCoverage": [],

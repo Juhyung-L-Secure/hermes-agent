@@ -1,12 +1,9 @@
 from tests.signal_scout.support.diagnostics import isolated
 import json
-from pathlib import Path
 import subprocess
 import textwrap
 
 import pytest
-
-ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_SR_003_native_diagnostics_redact_rotate_and_honor_settings(tmp_path):
@@ -260,8 +257,8 @@ def test_SR_003_scout_attached_output_is_not_retained_in_docker_logs(scout_stack
     assert attached['readiness']['status'] == 'ready'
     log = scout_stack.exec_proxy("from pathlib import Path; print(Path('/var/log/scout/agent.log').read_text())")
     assert 'event=started' in log and '"readiness"' not in log
-    result = subprocess.run(['docker', 'compose', '-f', str(ROOT / 'docker/signal-scout/compose.yaml'),
-                             'run', '--rm', '--no-deps', '-T', 'scout', 'secret-argument-poison'],
+    result = subprocess.run(scout_stack.compose_command +
+                            ['run', '--rm', '--no-deps', '-T', 'scout', 'secret-argument-poison'],
                             text=True, capture_output=True, timeout=30)
     assert result.returncode == 2
     assert 'Invalid Scout command.' in result.stderr
@@ -272,27 +269,37 @@ def test_SR_003_helper_rotation_uses_supplied_file_limits(scout_stack):
     for component in ('proxy', 'firewall'):
         result = json.loads(scout_stack.exec_proxy(f"""
             import json, logging, yaml
+            from functools import partial
             from pathlib import Path
+            from tempfile import TemporaryDirectory
             from scout_runtime.settings import load_settings
             from scout_runtime.runtime_logging import configure_logging, event
             import scout_runtime.runtime_logging as runtime
-            import tempfile
-            directory = Path(tempfile.mkdtemp(prefix='scout-log-rotation-'))
-            # Exercise real file rotation on isolated test logs, retaining history.
-            runtime.Path = lambda _: directory
-            config = load_settings()
-            config['logging'] = {{'level':'INFO', 'max_size_mb':1, 'backup_count':2}}
-            path = Path('/tmp/scout-log-settings.yaml')
-            path.write_text(yaml.safe_dump(config))
-            config = load_settings(path)
-            configure_logging({component!r}, config)
-            for _ in range(45000):
-                event({component!r}, 'started')
-            logging.shutdown()
-            print(json.dumps({{p.name: p.stat().st_size for p in directory.glob('{component}.log*')}}))
-            path.unlink()
-            import shutil
-            shutil.rmtree(directory)
+            with TemporaryDirectory(prefix='scout-log-rotation-') as temporary:
+                directory = Path(temporary)
+                runtime._rotating_handler = partial(runtime._rotating_handler, directory=directory)
+                config = load_settings()
+                config['logging'] = {{'level':'INFO', 'max_size_mb':1, 'backup_count':2}}
+                path = directory / 'settings.yaml'
+                path.write_text(yaml.safe_dump(config))
+                config = load_settings(path)
+                try:
+                    configure_logging({component!r}, config)
+                    handler, = [handler for handler in logging.getLogger().handlers
+                                if isinstance(handler, runtime.RotatingFileHandler)]
+                    assert handler.maxBytes == 1024 ** 2 and handler.backupCount == 2
+                    log = Path(handler.baseFilename)
+                    log.with_name(log.name + '.2').write_text('oldest-backup-marker')
+                    for _ in range(3):
+                        with log.open('ab') as stream:
+                            stream.write(b' ' * (handler.maxBytes - 1 - log.stat().st_size))
+                        event({component!r}, 'started')
+                finally:
+                    logging.shutdown()
+                files = list(directory.glob('{component}.log*'))
+                assert all('oldest-backup-marker' not in path.read_text() for path in files)
+                assert 'event=started' in log.read_text()
+                print(json.dumps({{path.name: path.stat().st_size for path in files}}))
         """))
         assert set(result) == {component + suffix for suffix in ('.log', '.log.1', '.log.2')}
         assert all(0 < size <= 1024 ** 2 for size in result.values())

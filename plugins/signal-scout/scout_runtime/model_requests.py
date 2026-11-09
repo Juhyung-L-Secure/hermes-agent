@@ -16,7 +16,6 @@ class _Binding:
     control: object = None
     prepare: object = None
     attempts: dict[str, int] = field(default_factory=dict)
-    active: bool = True
     stopped: bool = False
 
 
@@ -46,7 +45,6 @@ def bind_model_requests(agent, *, max_attempts, control=None, prepare=None):
         yield
     finally:
         with _binding_lock:
-            binding.active = False
             if _binding is binding:
                 _binding = None
         attempt = _request_attempt.get()
@@ -58,7 +56,7 @@ def _execute(*, request, next_call, session_id='', api_request_id='', **context)
     _request_attempt.set(None)
     with _binding_lock:
         binding = _binding
-        matched = (binding is not None and binding.active
+        matched = (binding is not None
                    and session_id == binding.agent.session_id and bool(api_request_id))
         if matched:
             number = binding.attempts.get(api_request_id, 0) + 1
@@ -104,7 +102,7 @@ def _on_error(*, session_id='', api_request_id='', retryable=None, **_):
     binding = attempt.binding
     exhausted = False
     with _binding_lock:
-        if (_binding is binding and binding.active and not binding.stopped
+        if (_binding is binding and not binding.stopped
                 and attempt.number >= binding.max_attempts):
             binding.stopped = True
             binding.agent.interrupt(hard_cancel=True)

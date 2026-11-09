@@ -57,7 +57,7 @@ def context(native_plugin, monkeypatch):
     monkeypatch.setattr(module, '_role', lambda: 'Frozen Scout role.')
     monkeypatch.setattr(module, '_guidance', load)
     mission = importlib.import_module(module.__package__ + '.mission')
-    control = mission.MissionControl(mission.MissionRequest('Initial research.'), {
+    control = mission.MissionControl({
         'research_seconds': 1000, 'research_model_requests': 20, 'finalization_seconds': 10,
         'finalization_model_requests': 1, 'max_consecutive_failures': 5})
     return module, Agent(), control, reads

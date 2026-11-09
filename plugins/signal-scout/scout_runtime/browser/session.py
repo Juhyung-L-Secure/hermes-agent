@@ -164,7 +164,7 @@ class BrowserSession:
 
     def abandon(self, parent_tid, reason):
         if self._requests is not None:
-            self._requests.abandon(parent_tid=parent_tid, reason=reason)
+            self._requests.abandon(parent_tid=parent_tid)
 
     def containment_failed(self):
         return self._requests is not None and self._requests.containment_failed()
@@ -368,7 +368,7 @@ class BrowserSession:
         elif action == "snapshot":
             return {"snapshot": invoke(lambda: self._run(lambda: self._snapshot(tab, scan))), "target_id": tab}
         elif action == "screenshot":
-            screenshot, _ = invoke(lambda: self._capture(root))
+            screenshot = invoke(lambda: self._capture(root))
             return {"screenshot": {"bytes": screenshot, "mime_type": "image/png"}, "target_id": tab,
                     **({"inspection": scan.summary()} if scan.omitted else {})}
         elif action == "get_images":
@@ -1008,7 +1008,7 @@ class BrowserSession:
         if (screenshot[:8] != b"\x89PNG\r\n\x1a\n" or struct.unpack(">II", screenshot[16:24]) != (
                 round(viewport["width"] * viewport["scale"]), round(viewport["height"] * viewport["scale"]))):
             raise BrowserFailure("Required viewport capture failed.")
-        return screenshot, viewport
+        return screenshot
 
 
     def _disconnect(self):

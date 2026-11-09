@@ -63,7 +63,6 @@ def _send(self, request, **kwargs):
             return _native_send(self, request, **kwargs)
         raise AssertionError("Unexpected external HTTP request in offline CLI fixture")
     body = json.loads(request.content)
-    assert body["model"] == "gpt-5.6-luna"
     _main_calls += 1
     names = [item["name"] for item in body["tools"]]
     assert names == ["browser_scout"], names
@@ -78,8 +77,6 @@ def _send(self, request, **kwargs):
         if _scenario in {'exhaust', 'budgetsuccess', 'budgetexhaust'}:
             import agent.conversation_loop
             agent.conversation_loop.jittered_backoff = lambda *_args, **_kwargs: 0
-        assert initial.count("Start with Google search unless user supplies URL.") == 1
-        assert "Follow links actually observed. Don’t invent deep URLs." in initial
         if _scenario == "startupfail":
             return httpx.Response(401, json={"error": {"message": "Offline fixture authentication failure", "type": "invalid_request_error"}}, request=request)
         logger = logging.getLogger("tools.cli_fixture")

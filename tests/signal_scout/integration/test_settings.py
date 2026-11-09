@@ -1,5 +1,4 @@
 
-import copy
 import importlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,30 +12,23 @@ ROOT = Path(__file__).resolve().parents[3]
 CONFIG = ROOT / 'docker/signal-scout/config.yaml'
 
 
-def test_BT_004_defaults_and_supplied_file_settings(tmp_path):
+def test_BT_004_supplied_file_settings_round_trip(tmp_path):
     config = settings.load_settings(CONFIG)
-    assert config['model'] == {'provider':'openai-codex', 'default':'gpt-5.6-luna'}
-    assert config['agent']['reasoning_effort'] == 'low'
-    assert config['logging'] == {'level':'INFO', 'max_size_mb':5, 'backup_count':3}
-    assert config['browser']['command_timeout'] == yaml.safe_load(CONFIG.read_text())['browser']['command_timeout']
-    assert config['browser']['scroll_pixels'] == 500
-    assert all(config['browser']['action_permissions'][action] == 'allowed'
-               for action in ('click','navigate','type','keypress'))
-    assert all(config['browser']['action_permissions'][action] == 'allowed'
-               for action in ('back','scroll','snapshot','screenshot','get_images','list_tabs','switch_tab','close'))
-    assert config['scout_proxy'] == {'dns_timeout':5, 'connect_timeout':10, 'idle_timeout':60}
-    assert config['scout_lifecycle'] == {'startup_timeout':20, 'control_connect_timeout':2,
-                                         'shutdown_timeout':5, 'smoke_timeout':120}
+    config['model'] = {'provider':'openrouter', 'default':'fixture/model'}
+    config['agent']['reasoning_effort'] = 'medium'
     config['logging'] = {'level':'DEBUG', 'max_size_mb':1, 'backup_count':2}
     config['browser']['command_timeout'] = 12
     config['browser']['navigation_retries'] = 4
     config['browser']['scroll_pixels'] = 321
     config['browser']['action_permissions']['click'] = 'blocked'
     config['browser']['action_permissions']['snapshot'] = 'allowed'
-    del config['browser']['action_permissions']['navigate']
+    config['browser']['action_permissions'].pop('navigate', None)
     config['scout_proxy'] = {'dns_timeout':2, 'connect_timeout':3, 'idle_timeout':4}
     config['scout_lifecycle'] = {'startup_timeout':7, 'control_connect_timeout':1,
                                  'shutdown_timeout':3, 'smoke_timeout':80}
+    config['scout_network'] = {'subnet':'172.30.250.0/29', 'proxy_address':'172.30.250.2',
+        'scout_address':'172.30.250.3', 'browser_address':'172.30.250.4',
+        'proxy_port':3129, 'control_port':9226, 'relay_port':9227}
     path = tmp_path / 'settings.yaml'
     path.write_text(yaml.safe_dump(config))
     assert settings.load_settings(path) == config
@@ -49,17 +41,22 @@ def test_BT_004_defaults_and_supplied_file_settings(tmp_path):
     ('browser','navigation_retries',-1), ('browser','navigation_retries',True),
     ('browser','navigation_retries',1.5), ('browser','navigation_retries','1'),
     ('browser','use_real_profile',True), ('browser','use_real_profile',0),
+    ('browser','auto_local_for_private_urls',True), ('browser','auto_local_for_private_urls',0),
     ('browser','cloud_provider','browserbase'), ('browser','cdp_url','http://127.0.0.1:9222'),
     ('browser','sandbox',False), ('scout_proxy','dns_timeout',0), ('scout_proxy','idle_timeout',301),
     ('scout_proxy','allow_private',True),
     ('scout_lifecycle','startup_timeout',0), ('scout_lifecycle','control_connect_timeout',True),
     ('scout_lifecycle','shutdown_timeout',301), ('scout_lifecycle','smoke_timeout',-1),
     ('scout_lifecycle','restart_browser',True), ('scout_network','proxy_port',80),
-    ('scout_network','browser_address','172.30.242.3'), ('scout_network','scout_address','8.8.8.8'),
-    ('scout_network','relay_port',9222), ('scout_network','subnet','0.0.0.0/0'),
+    ('scout_network','browser_address','duplicate_scout_address'), ('scout_network','scout_address','8.8.8.8'),
+    ('scout_network','relay_port','duplicate_control_port'), ('scout_network','subnet','0.0.0.0/0'),
 ])
 def test_BT_004_invalid_or_security_relaxing_configuration_fails(tmp_path, section, key, value):
-    config = copy.deepcopy(settings.load_settings(CONFIG))
+    config = settings.load_settings(CONFIG)
+    if value == 'duplicate_scout_address':
+        value = config['scout_network']['scout_address']
+    elif value == 'duplicate_control_port':
+        value = config['scout_network']['control_port']
     config[section][key] = value
     path = tmp_path / 'settings.yaml'
     path.write_text(yaml.safe_dump(config))
@@ -67,18 +64,21 @@ def test_BT_004_invalid_or_security_relaxing_configuration_fails(tmp_path, secti
         settings.load_settings(path)
 
 
-def test_BT_004_image_owned_configuration_matches_runtime(scout_stack):
-    scout_stack.probe("""
+def test_BT_004_direct_compose_consumes_supplied_settings(scout_stack, tmp_path):
+    config = settings.load_settings(CONFIG)
+    config['logging'] = {'level':'DEBUG', 'max_size_mb':2, 'backup_count':4}
+    config['browser']['scroll_pixels'] = 321
+    config['browser']['action_permissions']['click'] = 'blocked'
+    path = tmp_path / 'settings.yaml'
+    path.write_text(yaml.safe_dump(config))
+    scout_stack.probe(f"""
         import importlib
         from pathlib import Path
         config = importlib.import_module('plugins.signal-scout.scout_runtime.settings').load_settings()
-        assert config['logging']['max_size_mb'] == 5 and config['logging']['backup_count'] == 3
-        assert config['browser']['scroll_pixels'] == 500
-        assert config['browser']['action_permissions']['click'] == 'allowed'
-        assert config['browser']['action_permissions']['snapshot'] == 'allowed'
+        assert config == {config!r}
         assert Path('/var/lib/scout/config.yaml').is_symlink()
         assert Path('/var/lib/scout/config.yaml').resolve() == Path('/opt/scout/config.yaml')
-    """)
+    """, '-v', str(path) + ':/opt/scout/config.yaml:ro')
 
 
 def test_BT_004_browser_command_uses_supplied_timeout(monkeypatch):

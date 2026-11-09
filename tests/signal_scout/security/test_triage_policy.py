@@ -96,8 +96,7 @@ def test_BR_003_AG_005_AG_006_MI_035_closed_owner_publishes_no_operations(bounda
         denied = gate.request({'action': 'snapshot', 'args': {}})
         assert denied['status'] == 'fatal' and denied['reason'] == 'Browser binding is closing or closed.'
         assert calls == ['close'] and boundary.effects == []
-        control = mission_module.MissionControl(mission_module.MissionRequest('Keep verified findings.'),
-                                                boundary.browser.settings['scout_mission'])
+        control = mission_module.MissionControl(boundary.browser.settings['scout_mission'])
         control.accept(result)
         finished = control.finish({'completed': True, 'final_response': 'A verified finding.'})
         assert mission_module.MissionOutcome.from_native(finished) == (
@@ -305,7 +304,7 @@ def test_BR_003_AG_006_late_retired_generation_fault_cannot_disable_current_brow
     monkeypatch.setattr(session_module.BrowserSession, '_connect', connect)
     manager = gate._requests = lifetime.BrowserRequests(gate)
     retired = lifetime.RequestAuthority('retired', generation=1)
-    retired.revoke('worker_timeout')
+    retired.revoke()
     boundary.browser.generation = 2
     retired.contained = False
     retired.done.set()
@@ -327,7 +326,7 @@ def test_AG_006_AG_010_child_abort_failure_cannot_publish_reconnected_ready(boun
     root = lifetime.RequestAuthority('root', generation=1)
     child = lifetime.RequestAuthority('child', parent=root)
     child.transport = SimpleNamespace(abort=lambda: (_ for _ in ()).throw(OSError('Abort failed')))
-    child.revoke('repair_timeout')
+    child.revoke()
     manager.active = root
     result = manager._finish(boundary.session, root, {'status': 'incomplete', 'reason': 'Reconnected.',
         'execution_started': True, 'data': {'recovery': {'kind': 'reconnected'}}})
@@ -363,7 +362,7 @@ def test_BR_003_AG_006_outer_abandonment_fences_before_old_request_returns(bound
     caller.start()
     try:
         assert parked.wait(5)
-        gate._requests.abandon(parent_tid=caller.ident, reason='native_outer_timeout')
+        gate._requests.abandon(parent_tid=caller.ident)
         denied = gate.request({'action': 'keypress', 'args': {'key': 'Enter'}})
         assert denied['status'] == 'rejected'
         assert denied['data']['triage']['browser_use'] == 'unavailable'
@@ -386,7 +385,7 @@ def test_BR_003_AG_006_outer_abandonment_fences_before_old_request_returns(bound
 
 def test_BR_003_AG_005_MI_032_machinery_read_timeout_advances_mission_failure_limit(boundary, monkeypatch):
     mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
-    state = mission.MissionControl(mission.MissionRequest('Inspect fixture.'), {
+    state = mission.MissionControl({
         'research_model_requests': 10, 'research_seconds': 100, 'max_consecutive_failures': 2,
         'finalization_model_requests': 2, 'finalization_seconds': 10})
     gate = boundary.session
@@ -442,13 +441,13 @@ def test_AE_006_AG_005_neutral_missing_reply_preserves_uncertainty_without_disab
     result = triage.decide(triage.RequestFacts('command_timeout', missing), triage.BrowserUse.READY)
     assert result.browser_use == 'ready' and result.operational_failure is True
     assert missing.public()['remote_effects'] == 'unknown'
-    authority.revoke('worker_timeout')
+    authority.revoke()
     expired = triage.decide(authority.snapshot(), triage.BrowserUse.READY)
     assert expired.browser_use == 'ready' and expired.mission == 'continue'
     assert authority.feedback()['data']['capture']['state'] == 'unavailable'
     down = lifetime.RequestAuthority('partial')
     down.admit(1, 'Input.dispatchMouseEvent', facts.Intent.PRESS)
-    down.revoke('worker_timeout')
+    down.revoke()
     assert triage.decide(down.snapshot(), triage.BrowserUse.READY).browser_use == 'unavailable'
 
 
@@ -462,7 +461,7 @@ def test_AG_006_AG_010_repair_time_charged_before_abandoned_worker_finishes(boun
     manager._begin_repair(child)
     now[0] = 3
     assert manager._remaining_repair() == 2
-    child.revoke('worker_timeout')
+    child.revoke()
     assert not child.done.is_set()
     assert manager._remaining_repair() == 2
     now[0] = 4
@@ -473,7 +472,7 @@ def test_AG_006_AG_010_repair_time_charged_before_abandoned_worker_finishes(boun
     manager._owner_budget({'budget': {'remaining_replacements': 0, 'pending': False}}, root)
     manager._owner_budget({'budget': {'remaining_replacements': 2, 'pending': False}}, root)
     assert manager.replacements_remaining == 0
-    root.revoke('outer_timeout')
+    root.revoke()
     with pytest.raises(lifetime.RequestRevoked):
         manager._owner_budget({'budget': {'remaining_replacements': 1, 'pending': True}}, root)
     assert manager.remote_pending is False
@@ -557,7 +556,7 @@ def test_BR_004_AG_006_AG_010_MI_035_late_child_gates_all_admission(boundary, na
             scope = {'json': json}
             exec(FAKE_MAIN, scope)
             mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
-            state = mission.MissionControl(mission.MissionRequest('Report available findings.'), {
+            state = mission.MissionControl({
                 'research_model_requests': 10, 'research_seconds': 100,
                 'finalization_model_requests': 2, 'finalization_seconds': 10, 'max_consecutive_failures': 5})
             state.require_report('Research allowance reached.')

@@ -43,7 +43,7 @@ async def connect_public(host, port, settings):
     try:
         answers = await asyncio.wait_for(loop.getaddrinfo(host, port, type=socket.SOCK_STREAM),
                                          settings["dns_timeout"])
-    except (OSError, TimeoutError, UnicodeError):
+    except (OSError, UnicodeError):
         raise Denied("dns_failed") from None
     if not answers or any(not public_address(answer[4][0]) for answer in answers):
         raise Denied("private_destination")
@@ -135,7 +135,7 @@ async def serve_client(reader, writer, settings, network):
         # A 403 document would make a forbidden main navigation appear successful.
         writer.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
                                                   struct.pack("ii", 1, 0))
-    except (OSError, TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+    except (OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
         event("proxy", "connection_failed", "WARNING")
     finally:
         for task in tasks:

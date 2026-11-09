@@ -79,7 +79,7 @@ def test_AG_006_AG_010_revoke_closes_actual_rpc_and_blocks_host_publish(owner_ch
     thread.start()
     try:
         assert parked.wait(2)
-        authority.revoke('worker_timeout')
+        authority.revoke()
         assert finished.wait(2), 'RPC did not unblock when authority was revoked'
         release.set()
         assert not published
@@ -91,7 +91,7 @@ def test_AG_006_AG_010_revoke_closes_actual_rpc_and_blocks_host_publish(owner_ch
 
 def test_AG_006_socket_registered_after_revocation_cannot_send():
     authority = lifetime.RequestAuthority('expired')
-    authority.revoke('expired')
+    authority.revoke()
     left, right = socket.socketpair()
     try:
         with pytest.raises(lifetime.RequestRevoked):

@@ -27,10 +27,10 @@ class MissionOutcome(IntEnum):
 
 
 class MissionControl:
-    def __init__(self, request, policy, *, clock=None):
+    def __init__(self, policy, *, clock=None):
         import time
 
-        self.request, self.policy = request, policy
+        self.policy = policy
         self.clock = clock or time.monotonic
         self.started = self.clock()
         self.mode = 'research'

@@ -2,8 +2,6 @@
 FAKE_MAIN = r'''
 from contextlib import contextmanager
 from copy import deepcopy
-import sys
-import traceback
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from run_agent import AIAgent
@@ -42,18 +40,35 @@ def offline_main(plan):
         requests.append(deepcopy(kwargs))
         try:
             return plan(len(requests),kwargs)
-        except AssertionError:
+        except AssertionError as error:
             if first_assertion is None:
-                first_assertion=(len(requests),traceback.format_exc())
-            print(f'OFFLINE_PLAN_ASSERTION request={first_assertion[0]}\n{first_assertion[1]}',
-                file=sys.stderr,flush=True)
+                first_assertion=(error,error.__traceback__)
             raise
+
+    def unexpected_auxiliary(*args,**kwargs):
+        nonlocal first_assertion
+        try:
+            raise AssertionError('Unexpected auxiliary model')
+        except AssertionError as error:
+            if first_assertion is None:
+                first_assertion=(error,error.__traceback__)
+            raise
+
     client.chat.completions.create.side_effect=create
-    with patch('run_agent.OpenAI',return_value=client), \
-         patch('agent.agent_init.fetch_model_metadata',return_value={}), \
-         patch('agent.model_metadata.fetch_model_metadata',return_value={}), \
-         patch('agent.auxiliary_client.resolve_provider_client',side_effect=AssertionError('Unexpected auxiliary model')):
-        yield client,requests
+    body_error=None
+    try:
+        with patch('run_agent.OpenAI',return_value=client), \
+             patch('agent.agent_init.fetch_model_metadata',return_value={}), \
+             patch('agent.model_metadata.fetch_model_metadata',return_value={}), \
+             patch('agent.auxiliary_client.resolve_provider_client',side_effect=unexpected_auxiliary):
+            yield client,requests
+    except BaseException as error:
+        body_error=error
+        raise
+    finally:
+        if first_assertion is not None and first_assertion[0] is not body_error:
+            error,traceback=first_assertion
+            raise error.with_traceback(traceback) from body_error
 
 @contextmanager
 def fake_main(plan, *, iterations=6):

@@ -328,7 +328,7 @@ with Browser(config) as browser:
 
 
 @pytest.mark.parametrize('phase', ['inspection','dispatch','observation'])
-def test_AG_005_AG_006_required_failure_terminal_started_and_owned_cleanup(fixture_web, phase):
+def test_AG_005_AG_006_required_failure_preserves_started_state_and_owned_cleanup(fixture_web, phase):
     """AE_006 SR_022"""
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:

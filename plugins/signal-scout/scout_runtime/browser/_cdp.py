@@ -9,7 +9,7 @@ import time
 
 from websockets.sync.client import connect
 
-from .facts import Intent, command_intent
+from .facts import command_intent
 
 
 logger = logging.getLogger(__name__)
@@ -165,22 +165,6 @@ class _CDP:
                                   close_timeout=timeout, ping_interval=None, max_size=None)
         if authority is not None:
             authority.attach(self)
-
-    @property
-    def facts(self):
-        authority = self.authority or getattr(self, '_local_authority', None)
-        commands = authority.facts().commands if authority is not None else ()
-        return commands[-1].public() if commands else {}
-
-    @property
-    def effect_replies(self):
-        authority = self.authority or getattr(self, '_local_authority', None)
-        return sum(ticket.acknowledged for ticket in authority.facts().mutations) if authority is not None else 0
-
-    @property
-    def effect_acknowledged(self):
-        authority = self.authority or getattr(self, '_local_authority', None)
-        return authority.facts().action_acknowledged if authority is not None else False
 
     def _log(self, level, message, *args, **kwargs):
         try:

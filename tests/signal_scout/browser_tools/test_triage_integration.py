@@ -18,7 +18,7 @@ with Browser(config) as browser:
         if method=='DOM.getContentQuads':
             return native_command(self,'Scout.previouslyUnseenInspection',{},session,**kwargs)
         return native_command(self,method,params,session,**kwargs)
-    state=mission.MissionControl(mission.MissionRequest('Inspect fixture.'),config['scout_mission'])
+    state=mission.MissionControl(config['scout_mission'])
     def plan(index,kwargs):
         if index==1:
             return response([tool({'action':'click','args':{'ref':ref}},call_id='unseen')],content='')
@@ -115,7 +115,7 @@ def test_BR_004_MI_032_MI_035_native_middleware_cap_never_dispatches_denied_prov
 mission=importlib.import_module('plugins.signal-scout.scout_runtime.mission')
 plugin=get_plugin_manager()._plugins['signal-scout'].module
 config['scout_mission'].update(research_model_requests=1,finalization_model_requests=1)
-state=mission.MissionControl(mission.MissionRequest('Inspect fixture.'),config['scout_mission'])
+state=mission.MissionControl(config['scout_mission'])
 with Browser(config) as browser:
     tab=open_fixture(browser);gate=browser.session(target_id=tab)
     def plan(index,kwargs):
@@ -185,7 +185,7 @@ def test_AG_005_MI_032_MI_035_native_failure_cap_reports_effective_permission_im
 mission=importlib.import_module('plugins.signal-scout.scout_runtime.mission')
 plugin=get_plugin_manager()._plugins['signal-scout'].module
 config['scout_mission']['max_consecutive_failures']=1
-state=mission.MissionControl(mission.MissionRequest('Inspect fixture.'),config['scout_mission'])
+state=mission.MissionControl(config['scout_mission'])
 with Browser(config) as browser:
     tab=open_fixture(browser);gate=browser.session(target_id=tab)
     native_execute=g.BrowserSession._execute

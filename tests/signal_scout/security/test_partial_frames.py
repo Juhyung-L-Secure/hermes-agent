@@ -134,7 +134,7 @@ def _target_checks(adapter):
 
 @pytest.mark.parametrize('root,fault', [(True, None), (False, {'code': -32602, 'message': 'Unknown parameter'}),
     (False, 'timeout')])
-def test_AE_006_AE_007_unknown_root_and_transport_failure_remain_fatal(root, fault):
+def test_AE_006_AE_007_unknown_root_and_transport_failure_leave_browser_available(root, fault):
     browser, adapter, peer = _adapter()
     peer.gone.add('root' if root else 'child')
     peer.fault = TimeoutError('control timeout') if fault == 'timeout' else session_module._ProtocolError(fault) if fault else None
@@ -239,7 +239,7 @@ def test_AE_007_pending_remote_roots_distinguish_excluded_descendants_and_unknow
     assert adapter._frames('tab').summary() == expected
 
 
-def test_AE_006_AE_007_known_frame_error_from_required_png_capture_remains_fatal():
+def test_AE_006_AE_007_required_png_frame_error_leaves_browser_available():
     browser, adapter, _ = _adapter()
     adapter._evaluate = lambda *_, **__: {'value': {'width': 1280, 'height': 720, 'scale': 1}}
     def failed_capture(*_):
@@ -254,7 +254,7 @@ def test_AE_006_AE_007_known_frame_error_from_required_png_capture_remains_fatal
 def test_AE_007_nontext_observations_disclose_partial_inspection(boundary, action):
     browser, adapter, peer = _adapter(boundary.browser)
     peer.gone.add('child')
-    adapter._capture = lambda _: (b'fresh-viewport', {'width': 1280, 'height': 720, 'scale': 1})
+    adapter._capture = lambda _: b'fresh-viewport'
     native_evaluate = adapter._evaluate
     def evaluate(frame, expression, **kwargs):
         if 'document.images' in expression:

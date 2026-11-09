@@ -111,9 +111,7 @@ def stop_browser_writer(run, timeout):
             if time.monotonic() >= deadline:
                 return False
             time.sleep(0.01)
-    except ProcessLookupError:
-        pass
-    except FileNotFoundError:
+    except (ProcessLookupError, FileNotFoundError):
         pass
     path.unlink(missing_ok=True)
     return True

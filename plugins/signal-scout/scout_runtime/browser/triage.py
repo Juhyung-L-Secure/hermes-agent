@@ -18,7 +18,6 @@ class RequestFacts:
     effects: EffectFacts
     secondary: tuple[str, ...] = ()
     contained: bool = True
-    generation: int = 0
     restored: bool = False
     restart_available: bool = True
     closed: bool = False

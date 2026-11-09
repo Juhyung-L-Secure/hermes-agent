@@ -26,7 +26,7 @@ def research(request, config, console):
     research = plugin.research_context.ResearchContext()
     provider, model = config["model"]["provider"], config["model"]["default"]
     runtime = resolve_runtime_provider(requested=provider, target_model=model)
-    control = MissionControl(request, config["scout_mission"])
+    control = MissionControl(config["scout_mission"])
     agent = AIAgent(model=model, provider=provider, requested_provider=provider,
         api_mode=runtime["api_mode"], base_url=runtime["base_url"], api_key=runtime["api_key"],
         credential_pool=runtime.get("credential_pool"), enabled_toolsets=["signal_scout_browser"],

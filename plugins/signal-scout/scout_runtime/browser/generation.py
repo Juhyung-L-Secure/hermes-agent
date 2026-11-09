@@ -12,7 +12,6 @@ class GenerationHelper:
         self.task, self.endpoint = task, endpoint
         self.retired = threading.Event()
         self.finished = threading.Event()
-        self.supervisor = None
 
     def start(self):
         threading.Thread(target=self._start, daemon=True, name='scout-generation-helper').start()
@@ -23,7 +22,7 @@ class GenerationHelper:
         try:
             if not self.retired.is_set():
                 policy, timeout = _get_dialog_policy_config()
-                self.supervisor = SUPERVISOR_REGISTRY.get_or_start(
+                SUPERVISOR_REGISTRY.get_or_start(
                     self.task, self.endpoint, dialog_policy=policy, dialog_timeout_s=timeout)
                 if self.retired.is_set():
                     SUPERVISOR_REGISTRY.stop(self.task)

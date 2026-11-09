@@ -3,35 +3,15 @@
 import json
 import socket
 import subprocess
-import textwrap
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
-COMPOSE = ["docker", "compose", "-f", str(ROOT / "docker/signal-scout/compose.yaml")]
 
 
-def compose(*args):
-    """Run only the bootstrap project and fail with bounded diagnostic output."""
-    result = subprocess.run(COMPOSE + list(args), text=True, capture_output=True, timeout=60)
-    assert result.returncode == 0, result.stderr[-4000:]
-    return result.stdout.strip()
-
-
-def probe(code):
-    """Execute a probe with precisely Scout's runtime isolation settings."""
-    return compose("run", "--rm", "--no-deps", "-T", "--entrypoint", "python", "scout",
-                   "-c", textwrap.dedent(code))
-
-
-@pytest.fixture(scope="module", autouse=True)
-def boundary(scout_stack):
-    """Use serialized shared helpers and restore the caller's prior state."""
-
-
-def test_BT_002_container_identity_mounts_resources_and_native_status():
-    container = compose("run", "--rm", "--no-deps", "-d", "--entrypoint", "sleep", "scout", "45")
+def test_BT_002_container_identity_mounts_resources_and_native_status(scout_stack):
+    container = scout_stack.compose("run", "--rm", "--no-deps", "-d", "--entrypoint", "sleep", "scout", "45")
     try:
         info = json.loads(subprocess.check_output(["docker", "inspect", container]))[0]
         host = info["HostConfig"]
@@ -57,9 +37,9 @@ def test_BT_002_container_identity_mounts_resources_and_native_status():
         assert all(m['Type'] in {'volume', 'tmpfs', 'bind'} for m in info['Mounts'])
     finally:
         subprocess.run(["docker", "stop", "-t", "1", container], check=True, capture_output=True)
-    result = json.loads(compose("run", "--rm", "--no-deps", "-T", "scout", "status"))
+    result = json.loads(scout_stack.compose("run", "--rm", "--no-deps", "-T", "scout", "status"))
     assert result["plugin"] == "signal-scout" and result["readiness"]["status"] == "ready"
-    probe("""
+    scout_stack.probe("""
         import errno, os, sqlite3
         from pathlib import Path
         assert os.getuid() == 10000
@@ -81,11 +61,11 @@ def test_BT_002_container_identity_mounts_resources_and_native_status():
     """)
 
 
-def test_BT_002_hermes_direct_network_and_bootstrap_environment():
+def test_BT_002_hermes_direct_network_and_bootstrap_environment(scout_stack):
     with socket.socket() as server:
         server.bind(("172.30.242.1", 0))
         server.listen()
-        output = probe(f"""
+        output = scout_stack.probe(f"""
             import os, runpy, socket, sys
             import httpx
             assert not any(key in os.environ for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
@@ -117,7 +97,7 @@ def test_BT_002_browser_direct_egress_host_lan_ipv6_and_dns_are_blocked(scout_st
         with socket.create_connection(server.getsockname(), timeout=1):
             conn, _ = server.accept()
             conn.close()
-        probe(f"import socket; socket.create_connection(('172.30.242.1',{port}),timeout=2).close(); socket.create_connection(('1.1.1.1',443),timeout=5).close()")
+        scout_stack.probe(f"import socket; socket.create_connection(('172.30.242.1',{port}),timeout=2).close(); socket.create_connection(('1.1.1.1',443),timeout=5).close()")
         connection, _ = server.accept()
         connection.close()
         scout_stack.exec_firewall(f"""
@@ -181,7 +161,7 @@ def test_BT_002_proxy_denies_private_hosts_ports_and_protocols(scout_stack):
 
 
 def test_BT_002_proxy_accepts_browser_only(scout_stack):
-    probe(r"""
+    scout_stack.probe(r"""
         import socket
         with socket.create_connection(('172.30.242.2',3128),timeout=2) as client:
             client.sendall(b'GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n')
@@ -200,9 +180,9 @@ def test_BT_002_proxy_accepts_browser_only(scout_stack):
     """)
 
 
-def test_BT_002_hermes_direct_endpoints_keep_verified_tls():
+def test_BT_002_hermes_direct_endpoints_keep_verified_tls(scout_stack):
     # No login or model generation here: two verified TLS handshakes.
-    probe("""
+    scout_stack.probe("""
         import socket, ssl
         for host in ['auth.openai.com', 'chatgpt.com']:
             with socket.create_connection((host, 443), timeout=15) as sock:
@@ -211,8 +191,8 @@ def test_BT_002_hermes_direct_endpoints_keep_verified_tls():
     """)
 
 
-def test_BT_003_missing_auth_fails_without_provider_fallback():
-    probe("""
+def test_BT_003_missing_auth_fails_without_provider_fallback(scout_stack):
+    scout_stack.probe("""
         import os, tempfile
         os.environ['HERMES_HOME'] = tempfile.mkdtemp(prefix='scout-no-auth-')
         from hermes_cli.auth import AuthError
