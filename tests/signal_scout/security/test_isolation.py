@@ -4,6 +4,7 @@ import json
 import os
 import re
 from pathlib import Path
+import selectors
 import socket
 import subprocess
 import sys
@@ -299,26 +300,32 @@ with Browser(config) as browser:
     assert subprocess.run(['docker', 'inspect', identity], capture_output=True).returncode != 0
 
 
-def test_SR_005_unavailable_relay_cleans_new_child_only(scout_stack):
+def test_SR_005_unavailable_relay_cleans_new_child_only(scout_stack, monkeypatch):
     """SR_023 SR_024"""
     from tests.signal_scout.support.diagnostics import saved_run
-    scout_stack.compose('exec', '-T', '-d', '-u', '10000', 'firewall', 'python3', '-c', """
-import os,socket,time
-from pathlib import Path
+    run = scout_stack.browser_run()
+    start_helpers = run.start_helpers
+    relay = None
+    def start():
+        nonlocal relay
+        start_helpers()
+        network = run.config['scout_network']
+        code = fr"""
+import socket,sys
 with socket.socket() as fixture:
     fixture.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    fixture.bind(('172.30.242.4',9223)); fixture.listen()
-    Path('/tmp/relay-fixture.pid').write_text(str(os.getpid()))
-    time.sleep(60)
-""")
+    fixture.bind({(network['browser_address'], network['relay_port'])!r}); fixture.listen()
+    print('ready', flush=True)
+    assert sys.stdin.readline() == 'close\n'
+"""
+        relay = subprocess.Popen(run.compose + ['exec', '-T', '-u', '10000', 'firewall', 'python3', '-c', code],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        with selectors.DefaultSelector() as selector:
+            selector.register(relay.stdout, selectors.EVENT_READ)
+            assert selector.select(timeout=10), 'Relay fixture did not start'
+            assert relay.stdout.readline() == 'ready\n', 'Relay fixture did not bind'
+    monkeypatch.setattr(run, 'start_helpers', start)
     try:
-        for _ in range(50):
-            if scout_stack.compose('exec', '-T', 'firewall', 'python3', '-c', "from pathlib import Path; print(Path('/tmp/relay-fixture.pid').exists())") == 'True':
-                break
-            time.sleep(0.1)
-        else:
-            pytest.fail('Relay fixture did not start')
-        run = scout_stack.browser_run()
         with pytest.raises(RuntimeError, match='Browser startup failed'):
             with run:
                 pytest.fail('Unavailable relay accepted')
@@ -326,9 +333,18 @@ with socket.socket() as fixture:
         saved = saved_run(scout_stack, run.run)
         assert 'event=launcher_error' in saved and 'address already in use' in saved.lower()
         assert 'event=child_exit' in saved and 'phase=pre_stop' in saved and 'phase=after_stop_attempt' in saved
-        scout_stack.probe("import socket; s=socket.create_connection(('172.30.242.4',9223),timeout=2); s.close()")
+        assert relay.poll() is None
+        network = run.config['scout_network']
+        scout_stack.probe(f"import socket; s=socket.create_connection({(network['browser_address'], network['relay_port'])!r},timeout=2); s.close()")
     finally:
-        scout_stack.compose('exec', '-T', '-u', '10000', 'firewall', 'python3', '-c', "import os,signal; from pathlib import Path; p=Path('/tmp/relay-fixture.pid'); os.kill(int(p.read_text()),signal.SIGTERM); p.unlink()")
+        if relay is not None:
+            try:
+                _, error = relay.communicate(input='close\n', timeout=10)
+            except subprocess.TimeoutExpired:
+                relay.kill()
+                relay.communicate(timeout=10)
+                raise
+            assert relay.returncode == 0, error[-4000:]
 
 
 def test_SR_004_BT_004_changed_compose_limits_reach_real_containers(scout_stack, tmp_path):

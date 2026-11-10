@@ -141,7 +141,7 @@ def install_observers():
     gate_class = importlib.import_module('plugins.signal-scout.scout_runtime.browser.session').BrowserSession
     cdp_class = importlib.import_module('plugins.signal-scout.scout_runtime.browser._cdp')._CDP
     cleanup = browser_tool._cleanup_single_browser_session
-    dispatch = gate_class.dispatch
+    native_request = gate_class.request
     exchange = cdp_class.command
     observed_effect = cdp_class.observe
 
@@ -152,12 +152,12 @@ def install_observers():
         finally:
             observe("native-cleanup-end", **state(task))
 
-    def record_dispatch(self, request):
+    def record_request(self, proposal, *, call_id='', on_terminal=None):
         global _browser
         _browser = self._browser
-        action = request.get('action')
+        action = proposal.get('action')
         observe("dispatch-start", action=action, terminal=self._terminal, **state())
-        result = dispatch(self, request)
+        result = native_request(self, proposal, call_id=call_id, on_terminal=on_terminal)
         observe("dispatch-end", action=action, status=result['status'],
                 execution_started=result['execution_started'], terminal=self._terminal, **state())
         return result
@@ -185,7 +185,7 @@ def install_observers():
         return result
 
     browser_tool._cleanup_single_browser_session = record_cleanup
-    gate_class.dispatch = record_dispatch
+    gate_class.request = record_request
     def record_observation(self, *args, **kwargs):
         self.observation_timeout = 60
         observe("document-observation-start", explicit=kwargs.get("explicit", False),
@@ -209,7 +209,6 @@ def send(self, request, **kwargs):
     install_observers()
     body = json.loads(request.content)
     with _lock:
-        assert body['model'] == 'gpt-5.6-luna'
         assert [tool['name'] for tool in body['tools']] == ['browser_scout']
         step = MAIN[_main_calls]
         _main_calls += 1

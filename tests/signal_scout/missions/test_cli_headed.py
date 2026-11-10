@@ -1,12 +1,8 @@
-import fcntl
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
 import sys
-import tempfile
-import time
 import uuid
 
 import pytest
@@ -18,49 +14,48 @@ from tests.signal_scout.support.native_window import NativeWindow
 
 
 @pytest.fixture(scope="module")
-def headed_cli(cli_images, tmp_path_factory, native_display):
+def headed_cli(scout_stack, cli_images, tmp_path_factory, native_display):
     directory = tmp_path_factory.mktemp("scout-cli-headed")
-    original = lifecycle.BrowserRun()
-    with (Path(tempfile.gettempdir()) / "signal-scout-tests.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        running = set(lifecycle.checked(original.compose + ["ps", "--services", "--status", "running"]).splitlines())
-        assert lifecycle.checked(["docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=" + original.project,
-            "--filter", "label=com.docker.compose.service=browser"]) == ""
-        config = lifecycle.settings.load_settings(lifecycle.CONFIG)
-        config["browser"]["mode"] = "headed"
-        config["logging"]["level"] = "ERROR"
-        path = directory / "config.yaml"
-        path.write_text(yaml.safe_dump(config))
-        model = lifecycle.BrowserRun((lifecycle.COMPOSE, cli_images)).model
-        auth = next(item["source"] for item in model["services"]["scout"]["volumes"] if item["target"] == "/var/lib/scout")
-        prefix = "scout-cli-headed-" + uuid.uuid4().hex
-        logs = prefix + "-logs"
-        try:
-            override = directory / "headed.yaml"
-            override.write_text("configs:\n  scout-operating:\n    file: " + str(path) + "\nservices:\n  scout:\n    volumes: !override\n"
-                "      - " + auth + ":/var/lib/scout\n      - " + logs + ":/var/lib/scout/logs\n"
-                "  proxy:\n    volumes: !override\n      - " + logs + ":/var/log/scout\n"
-                "  firewall:\n    volumes: !override\n      - " + logs + ":/var/log/scout\n"
-                "volumes:\n  " + logs + ": {}\n")
-            files = (lifecycle.COMPOSE, cli_images, override)
-            configured = lifecycle.BrowserRun(files, path)
-            lifecycle.checked(configured.compose + ['up', '-d', '--wait', '--no-build', '--pull', 'never', '--force-recreate', 'proxy', 'firewall'])
-            command = [sys.executable, str(CLI), "--config", str(path)]
-            for file in files:
-                command += ["--compose-file", str(file)]
-            yield configured, command
-        finally:
-            lifecycle.checked(original.compose + ['up', '-d', '--wait', '--no-build', '--pull', 'never', '--force-recreate', 'proxy', 'firewall'])
-            for service in ("firewall", "proxy"):
-                if service not in running:
-                    info = original.inspect_helper(service)
-                    if info is not None and info["State"]["Running"]:
-                        lifecycle.checked(["docker", "stop", "-t", "5", info["Id"]])
-            volume = "signal-scout-bootstrap_" + logs
-            existing = lifecycle.checked(["docker", "volume", "ls", "-q", "--filter", "name=^" + volume + "$"])
-            if existing:
-                assert existing == volume
-                lifecycle.checked(["docker", "volume", "rm", volume])
+    original = scout_stack.browser_run()
+    running = set(lifecycle.checked(original.compose + ["ps", "--services", "--status", "running"]).splitlines())
+    assert lifecycle.checked(["docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=" + original.project,
+        "--filter", "label=com.docker.compose.service=browser"]) == ""
+    config = lifecycle.settings.load_settings(scout_stack.browser_config_path)
+    config["browser"]["mode"] = "headed"
+    config["logging"]["level"] = "ERROR"
+    path = directory / "config.yaml"
+    path.write_text(yaml.safe_dump(config))
+    files = (*scout_stack.browser_compose_files, cli_images)
+    model = scout_stack.browser_run(compose_files=files).model
+    auth = next(item["source"] for item in model["services"]["scout"]["volumes"] if item["target"] == "/var/lib/scout")
+    prefix = "scout-cli-headed-" + uuid.uuid4().hex
+    logs = prefix + "-logs"
+    try:
+        override = directory / "headed.yaml"
+        override.write_text("configs:\n  scout-operating:\n    file: " + str(path) + "\nservices:\n  scout:\n    volumes: !override\n"
+            "      - " + auth + ":/var/lib/scout\n      - " + logs + ":/var/lib/scout/logs\n"
+            "  proxy:\n    volumes: !override\n      - " + logs + ":/var/log/scout\n"
+            "  firewall:\n    volumes: !override\n      - " + logs + ":/var/log/scout\n"
+            "volumes:\n  " + logs + ": {}\n")
+        files = (*files, override)
+        configured = scout_stack.browser_run(compose_files=files, config_path=path)
+        lifecycle.checked(configured.compose + ['up', '-d', '--wait', '--no-build', '--pull', 'never', '--force-recreate', 'proxy', 'firewall'])
+        command = [sys.executable, str(CLI), "--config", str(path)]
+        for file in files:
+            command += ["--compose-file", str(file)]
+        yield configured, command
+    finally:
+        lifecycle.checked(original.compose + ['up', '-d', '--wait', '--no-build', '--pull', 'never', '--force-recreate', 'proxy', 'firewall'])
+        for service in ("firewall", "proxy"):
+            if service not in running:
+                info = original.inspect_helper(service)
+                if info is not None and info["State"]["Running"]:
+                    lifecycle.checked(["docker", "stop", "-t", "5", info["Id"]])
+        volume = "signal-scout-bootstrap_" + logs
+        existing = lifecycle.checked(["docker", "volume", "ls", "-q", "--filter", "name=^" + volume + "$"])
+        if existing:
+            assert existing == volume
+            lifecycle.checked(["docker", "volume", "rm", volume])
 
 
 def test_MI_032_MI_033_MI_034_MI_035_actual_native_headed_error_logs_and_rotation(headed_cli, tmp_path):

@@ -186,12 +186,12 @@ finally:
 def test_SR_023_SR_024_diagnostic_inspection_failure_keeps_actual_browser_outcome_and_cleanup(scout_stack, monkeypatch, capfd):
     with scout_stack.browser_run() as run:
         run_id, identity = run.run, run.container
-        original = run.inspect_owned
-        def inspect(*, timeout=60):
+        original = run.inspect_container
+        def inspect(identifier, *, timeout=60):
             if timeout == run.config['scout_lifecycle']['control_connect_timeout']:
                 raise RuntimeError('fixture diagnostic inspection unavailable')
-            return original(timeout=timeout)
-        monkeypatch.setattr(run, 'inspect_owned', inspect)
+            return original(identifier, timeout=timeout)
+        monkeypatch.setattr(run, 'inspect_container', inspect)
         scout_stack.browser_probe("""
 import importlib
 Browser=importlib.import_module('plugins.signal-scout.scout_runtime.browser.owner').Browser

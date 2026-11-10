@@ -21,13 +21,13 @@ from tests.signal_scout.support.native_window import NativeWindow
 @contextmanager
 def configured_mode(stack, directory, mode):
     directory.mkdir()
-    config = settings.load_settings(lifecycle.CONFIG)
+    config = settings.load_settings(stack.browser_config_path)
     config['browser']['mode'] = mode
     path = directory / 'config.yaml'
     path.write_text(yaml.safe_dump(config))
     override = directory / 'images.yaml'
     override.write_text(yaml.safe_dump({'configs': {'scout-operating': {'file': str(path)}}}))
-    yield lifecycle.BrowserRun(compose_files=(*stack.browser_compose_files, override), config_path=path)
+    yield stack.browser_run(compose_files=(*stack.browser_compose_files, override), config_path=path)
 
 
 def probe(run, code, timeout=90):
@@ -42,7 +42,7 @@ def headed_web(scout_stack, tmp_path_factory, native_display):
     with configured_mode(scout_stack,directory,'headed') as configured:
         previous = (scout_stack.compose_command,scout_stack.browser_compose_files,scout_stack.browser_config_path)
         scout_stack.compose_command = configured.compose
-        scout_stack.browser_compose_files = (lifecycle.COMPOSE,directory/'images.yaml')
+        scout_stack.browser_compose_files = (*previous[1],directory/'images.yaml')
         scout_stack.browser_config_path = directory/'config.yaml'
         generator = fixture_web.__wrapped__(scout_stack,tmp_path_factory)
         try:

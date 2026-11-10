@@ -24,7 +24,7 @@ def inactivity_stack(cli_stack, cli_images, tmp_path_factory):
     source = Path(__file__).parents[1] / 'support/inactivity_fixture.py'
     shutil.copyfile(source, directory / 'sitecustomize.py')
     shutil.copyfile(source.with_name('inference_fixture.py'), directory / 'inference_helpers.py')
-    base = lifecycle.BrowserRun((lifecycle.COMPOSE, cli_images)).model['services']['scout']['image']
+    base = stack.browser_run(compose_files=(*stack.browser_compose_files, cli_images)).model['services']['scout']['image']
     (directory / 'Dockerfile').write_text('FROM ' + base + '\n'
         'COPY --chown=10000:10000 sitecustomize.py inference_helpers.py /opt/fixture/\n')
     lifecycle.checked(['docker', 'build', '-q', '-t', image, str(directory)], timeout=120)

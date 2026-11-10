@@ -53,8 +53,8 @@ def test_SR_003_native_diagnostics_redact_rotate_and_honor_settings(tmp_path):
         for _ in range(3):
             for handler in handlers:
                 path = Path(handler.baseFilename)
-                with path.open('ab') as stream:
-                    stream.write(b' ' * (handler.maxBytes - 1 - path.stat().st_size))
+                handler.stream.write(' ' * (handler.maxBytes - 1 - path.stat().st_size))
+                handler.flush()
             runtime.event('scout', 'started', 'WARNING')
             hermes_logging.flush_log_queue()
         runtime.event('scout', 'connection_allowed', 'DEBUG')
@@ -291,8 +291,8 @@ def test_SR_003_helper_rotation_uses_supplied_file_limits(scout_stack):
                     log = Path(handler.baseFilename)
                     log.with_name(log.name + '.2').write_text('oldest-backup-marker')
                     for _ in range(3):
-                        with log.open('ab') as stream:
-                            stream.write(b' ' * (handler.maxBytes - 1 - log.stat().st_size))
+                        handler.stream.write(' ' * (handler.maxBytes - 1 - log.stat().st_size))
+                        handler.flush()
                         event({component!r}, 'started')
                 finally:
                     logging.shutdown()

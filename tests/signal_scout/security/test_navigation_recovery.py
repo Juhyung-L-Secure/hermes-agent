@@ -416,7 +416,7 @@ def test_AG_008_long_replay_instrumentation_installs_against_current_private_api
     native_command=cdp_module._CDP.command;native_observe=cdp_module._CDP.observe
     monkeypatch.setattr(cdp_module._CDP,'command',native_command)
     monkeypatch.setattr(cdp_module._CDP,'observe',native_observe)
-    monkeypatch.setattr(session_module.BrowserSession,'dispatch',session_module.BrowserSession.dispatch)
+    monkeypatch.setattr(session_module.BrowserSession,'request',session_module.BrowserSession.request)
     replay.install_observers()
     cdp,_=transport([reply(loaderId='current'),load()])
     assert navigation(cdp).value=='ready' and cdp.observation_timeout==60

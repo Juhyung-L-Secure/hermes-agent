@@ -1,9 +1,11 @@
 
 import importlib
 import json
+import os
 import selectors
 import subprocess
 import time
+from contextlib import ExitStack
 from unittest.mock import Mock
 
 import pytest
@@ -25,27 +27,44 @@ def test_SR_005_create_then_start_failure_removes_only_attempted_owner(scout_sta
     override = tmp_path / 'cannot-start.yaml'
     # Without Docker's init trampoline, absent executable fails OCI start itself.
     override.write_text(yaml.safe_dump({'services': {'browser': {'init': False, 'entrypoint': ['/missing-start-fixture']}}}))
-    run = scout_stack.browser_run(compose_files=(lifecycle.COMPOSE, override))
+    run = scout_stack.browser_run(compose_files=(*scout_stack.browser_compose_files, override))
     foreign_name = run.project + ('-browser-active' if foreign_collision else '-foreign-start-fixture')
     foreign = docker('create', '--name', foreign_name, '--label', lifecycle.RUN_LABEL + '=foreign',
                      '--label', 'com.docker.compose.project=scout-failure-foreign',
-                     '--entrypoint', '/bin/true', 'signal-scout-bootstrap-browser:local')
+                     '--entrypoint', '/bin/true', scout_stack.image('browser'))
+    cleanup = ExitStack()
+    cleanup.callback(docker, 'rm', foreign)
+    create = run._create_browser
+    creation_rejected = False
+    def observe_create(name, *, timeout=lifecycle.DOCKER_COMMAND_TIMEOUT):
+        nonlocal creation_rejected
+        try:
+            return create(name, timeout=timeout)
+        except RuntimeError as error:
+            creation_rejected = str(error) == 'Scout container operation failed.'
+            raise
+    monkeypatch.setattr(run, '_create_browser', observe_create)
     observed = []
     inspect = run.inspect_owned
-    def observe_owned():
-        info = inspect()
+    def observe_owned(*, timeout=lifecycle.DOCKER_COMMAND_TIMEOUT):
+        info = inspect(timeout=timeout)
         observed.append(info)
         return info
     monkeypatch.setattr(run, 'inspect_owned', observe_owned)
     try:
-        with pytest.raises(RuntimeError, match='Scout container operation failed'):
+        error = 'Browser creation completion remains unknown' if foreign_collision else 'Scout container operation failed'
+        with pytest.raises(RuntimeError, match=error):
             with run:
                 pytest.fail('Invalid executable started')
         assert json.loads(docker('inspect', foreign))[0]['State']['Status'] == 'created'
-        assert run.container is None and run.lock is None
         if foreign_collision:
-            assert observed == []
+            assert run.creation_pending and run.lock is not None and observed == []
+            with pytest.raises(RuntimeError, match='Browser creation completion remains unknown'):
+                run.close()
+            assert run.creation_pending and run.lock is not None
+            assert json.loads(docker('inspect', foreign))[0]['State']['Status'] == 'created'
         else:
+            assert run.container is None and run.lock is None
             assert observed and observed[0]['State']['Status'] == 'created'
             assert observed[0]['State']['Error']
             assert observed[0]['Config']['Labels'][lifecycle.RUN_LABEL] == run.run
@@ -55,12 +74,18 @@ def test_SR_005_create_then_start_failure_removes_only_attempted_owner(scout_sta
             assert '"Status": "created"' in saved and 'missing-start-fixture' in saved
             assert 'event=child_start' not in saved and 'event=child_exit' not in saved
     finally:
-        attempted = docker('ps', '-aq', '--no-trunc', '--filter', 'label=' + lifecycle.RUN_LABEL + '=' + run.run)
-        if attempted:
-            info = json.loads(docker('inspect', attempted))[0]
-            assert info['Config']['Labels'][lifecycle.RUN_LABEL] == run.run
-            docker('rm', '-f', info['Id'])
-        docker('rm', foreign)
+        with cleanup:
+            attempted = docker('ps', '-aq', '--no-trunc', '--filter', 'label=' + lifecycle.RUN_LABEL + '=' + run.run)
+            if attempted:
+                info = run.inspect_container(attempted)
+                docker('rm', '-f', info['Id'])
+            if run.creation_pending:
+                assert foreign_collision and creation_rejected
+                info = json.loads(docker('inspect', foreign))[0]
+                assert info['Name'] == '/' + foreign_name and info['State']['Status'] == 'created'
+                cleanup.callback(os.close, run.lock)
+                cleanup.callback(run._config_override.unlink, missing_ok=True)
+                cleanup.callback(run._diagnostics.close)
 
 
 @pytest.mark.parametrize('error,terminal', [
@@ -71,11 +96,8 @@ def test_SR_005_create_then_start_failure_removes_only_attempted_owner(scout_sta
 ])
 def test_SR_005_driver_transport_failure_is_terminal_with_healthy_discovery(monkeypatch, error, terminal):
     from tools import browser_tool
-    browser = browser_module.Browser.__new__(browser_module.Browser)
-    browser.task, browser.endpoint, browser.failed = 'transport-unit', 'owned-endpoint', False
-    browser.settings = {'browser': {'command_timeout': 30}}
-    monkeypatch.setenv('BROWSER_CDP_URL', browser.endpoint)
-    monkeypatch.setattr(browser_tool, '_find_agent_browser', lambda: '/usr/local/bin/agent-browser')
+    monkeypatch.setenv('BROWSER_CDP_URL', 'owned-endpoint')
+    browser = browser_module.Browser({'browser': {'command_timeout': 30}})
     monkeypatch.setattr(browser, 'verify_control', lambda: None)
     calls = []
     def command(*args, **kwargs):
