@@ -11,9 +11,6 @@ import yaml
 
 import pytest
 
-PUBLIC4 = '11.203.247.2'
-PUBLIC6 = '2606:4700:ffff:fffe::2'
-NETWORK = 'signal-scout-protection-fixture'
 BASE = '/tmp/scout-network-fixture'
 IMPORT = "import importlib; Browser = importlib.import_module('plugins.signal-scout.scout_runtime.browser.owner').Browser\nconfig = importlib.import_module('plugins.signal-scout.scout_runtime.settings').load_settings()\nimportlib.import_module('plugins.signal-scout.scout_runtime.runtime_logging').configure_logging('scout', config)\n"
 
@@ -24,8 +21,14 @@ def docker(*args):
 
 @pytest.fixture(scope='module')
 def fixture_web(scout_stack, tmp_path_factory):
-    ranges = [ipaddress.ip_network('11.203.247.0/29'),
-              ipaddress.ip_network('2606:4700:ffff:fffe::/64')]
+    environment = scout_stack.environment
+    public4, public6 = environment.public4, environment.public6
+    ranges = [ipaddress.ip_network(environment.public_subnet), ipaddress.ip_network(environment.public6_subnet)]
+    network_name = environment.fixture_network + '-' + uuid.uuid4().hex
+    owner = uuid.uuid4().hex
+    labels = {'io.signal-scout.fixture': owner}
+    if environment.worker_id:
+        labels.update({'io.signal-scout.worker': environment.worker_id, 'io.signal-scout.engine': environment.engine_id})
     existing = json.loads(docker('network', 'inspect', *docker('network', 'ls', '-q').splitlines()))
     occupied = [item['Subnet'] for network in existing for item in (network['IPAM']['Config'] or [])
                 if 'Subnet' in item]
@@ -36,6 +39,7 @@ def fixture_web(scout_stack, tmp_path_factory):
         network = ipaddress.ip_network(value, strict=False)
         assert not any(network.version == target.version and network.overlaps(target) for target in ranges)
     created = False
+    image_id = None
     local = tmp_path_factory.mktemp('scout-network-fixture')
     public_https = json.loads(scout_stack.exec_proxy("import json, socket; print(json.dumps(sorted({a[4][0] for a in socket.getaddrinfo('example.com', 443, family=socket.AF_INET, type=socket.SOCK_STREAM)})))"))
     prefix = 'scout-web-' + uuid.uuid4().hex
@@ -45,31 +49,33 @@ def fixture_web(scout_stack, tmp_path_factory):
     original_files = scout_stack.browser_compose_files
     original_command = scout_stack.compose_command
     try:
-        docker('network', 'create', '--ipv6', '--subnet', str(ranges[0]),
-               '--subnet', str(ranges[1]), NETWORK)
+        network_id = docker('network', 'create', '--ipv6', '--subnet', str(ranges[0]),
+               '--subnet', str(ranges[1]), *[p for key, value in labels.items() for p in ('--label', key + '=' + value)], network_name)
         created = True
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
                         '-subj', '/CN=public.test', '-keyout', str(local / 'key.pem'),
                         '-out', str(local / 'cert.pem')], check=True, capture_output=True)
-        initial = {'public.test': [PUBLIC4], 'v6.test': [PUBLIC6], 'private.test': ['172.30.242.2'],
-                   'rebind.test': [PUBLIC4], 'mixed.test': [PUBLIC4, '::1'], 'missing.test': [],
+        initial = {'public.test': [public4], 'v6.test': [public6], 'private.test': [scout_stack.network['proxy_address']],
+                   'rebind.test': [public4], 'mixed.test': [public4, '::1'], 'missing.test': [],
                    'example.com': public_https}
         (local / 'records.json').write_text(json.dumps(initial))
         subprocess.run(['cp', str(Path(__file__).with_name('fixture_server.py')), str(local / 'fixture_server.py')], check=True)
         (local / 'Dockerfile').write_text('FROM ' + scout_stack.image('proxy') + '\n'
             'COPY --chown=10000:10000 cert.pem key.pem records.json /tmp/scout-network-fixture/\n'
-            'COPY fixture_server.py /opt/fixture/server.py\n')
+            'COPY fixture_server.py /opt/fixture/server.py\nLABEL io.signal-scout.fixture=' + owner + '\n')
         docker('build', '-q', '-t', image, str(local))
+        image_id = docker('image', 'inspect', image, '--format', '{{.Id}}')
         start = ("import os,subprocess,time; from pathlib import Path; "
                  "p=Path('/tmp/scout-network-fixture/ready'); p.unlink(missing_ok=True); "
                  "child=subprocess.Popen(['python3','/opt/fixture/server.py']); "
                  "deadline=time.monotonic()+10\n"
                  "while not p.exists():\n assert child.poll() is None and time.monotonic()<deadline\n time.sleep(.05)\n"
                  "os.execv('/usr/bin/python3',['/usr/bin/python3','-m','scout_runtime.network.proxy'])")
-        override.write_text(yaml.safe_dump({'networks': {'outbound': {'name': NETWORK, 'external': True}},
-            'volumes': {volume: {}}, 'services': {'proxy': {'image': image, 'dns': ['127.0.0.53'],
-            'entrypoint': ['python3', '-c', start], 'volumes': [volume + ':' + BASE],
-            'networks': {'outbound': {'ipv4_address': PUBLIC4, 'ipv6_address': PUBLIC6}}}}}))
+        override_contents = yaml.safe_dump({'networks': {'outbound': {'name': network_name, 'external': True}},
+            'volumes': {volume: {'labels': labels}}, 'services': {'proxy': {'image': image, 'dns': ['127.0.0.53'],
+            'entrypoint': ['python3', '-c', start], 'environment': {'SCOUT_FIXTURE_PRIVATE': scout_stack.network['proxy_address']}, 'volumes': [volume + ':' + BASE],
+            'networks': {'outbound': {'ipv4_address': public4, 'ipv6_address': public6}}}}})
+        override.write_text(override_contents.replace('  outbound:\n', '  outbound: !override\n', 1))
         scout_stack.compose_command = compose + ['-f', str(override)]
         scout_stack.browser_compose_files = (*original_files, override)
         scout_stack.compose('up', '-d', '--force-recreate', '--wait', '--no-build', '--pull', 'never', 'proxy', 'firewall')
@@ -84,7 +90,7 @@ def fixture_web(scout_stack, tmp_path_factory):
             pytest.fail('Controlled fixture did not start')
         scout_stack.exec_proxy("""
             import socket
-            for address in ('127.0.0.1', '172.30.242.2', '::1'):
+            for address in ('127.0.0.1', scout_network['proxy_address'], '::1'):
                 for port in (80, 443, 8080):
                     with socket.create_connection((address, port), timeout=2):
                         pass
@@ -94,18 +100,25 @@ def fixture_web(scout_stack, tmp_path_factory):
             return json.loads(scout_stack.exec_proxy(f"from pathlib import Path; print(Path('{BASE}/counts.json').read_text())"))
         baseline = counts()
         assert all(baseline.get(f'{address}:{port}', 0) > 0
-                   for address in ('127.0.0.1', '172.30.242.2', '::1') for port in (80, 443, 8080))
+                   for address in ('127.0.0.1', scout_stack.network['proxy_address'], '::1') for port in (80, 443, 8080))
         yield scout_stack, records, counts, baseline
     finally:
         scout_stack.browser_compose_files = original_files
         scout_stack.compose_command = original_command
         scout_stack.compose('up', '-d', '--force-recreate', '--wait', '--no-build', '--pull', 'never', 'proxy', 'firewall')
         if created:
-            docker('network', 'rm', NETWORK)
-        existing_volume = docker('volume', 'ls', '-q', '--filter', 'name=^signal-scout-bootstrap_' + volume + '$')
+            info = json.loads(docker('network', 'inspect', network_id))[0]
+            assert info['Id'] == network_id and info['Labels'].get('io.signal-scout.fixture') == owner
+            docker('network', 'rm', network_id)
+        existing_volume = docker('volume', 'ls', '-q', '--filter', 'name=^' + environment.volume(volume) + '$')
         if existing_volume:
+            info = json.loads(docker('volume', 'inspect', existing_volume))[0]
+            assert info['Labels'].get('io.signal-scout.fixture') == owner
             docker('volume', 'rm', existing_volume)
-        docker('image', 'rm', image)
+        if image_id is not None:
+            image_info = json.loads(docker('image', 'inspect', image))[0]
+            assert image_info['Id'] == image_id and image_info['Config']['Labels']['io.signal-scout.fixture'] == owner
+            docker('image', 'rm', image)
 
 
 SETUP = r'''
@@ -152,7 +165,7 @@ with Browser(config) as browser:
         return int(input())
 
     def control_json(path):
-        control = http.client.HTTPConnection('172.30.242.4', 9223, timeout=2)
+        control = http.client.HTTPConnection(config['scout_network']['browser_address'], 9223, timeout=2)
         try:
             control.request('GET', path)
             response = control.getresponse()
@@ -163,7 +176,7 @@ with Browser(config) as browser:
 
     before_control = passive_opens()
     endpoint = control_json('/json/version')['webSocketDebuggerUrl']
-    websocket_targets = {'ws': endpoint, 'ws_raw': endpoint.replace('172.30.242.4:9223', '127.0.0.1:9222')}
+    websocket_targets = {'ws': endpoint, 'ws_raw': endpoint.replace(config['scout_network']['browser_address']+':9223', '127.0.0.1:9222')}
     assert passive_opens() == before_control + 2, 'Relay and CDP positive controls were not counted'
     browser.navigate('http://public.test/')
     page = next(target for target in control_json('/json/list')
@@ -171,11 +184,11 @@ with Browser(config) as browser:
     targets = {
         'fetch': 'http://127.0.0.1:9222/json/version?attack=fetch',
         'image_cdp': 'http://127.0.0.1:9222/json/version?attack=image',
-        'image_v4': 'http://172.30.242.2/?attack=image',
+        'image_v4': 'http://'+config['scout_network']['proxy_address']+'/?attack=image',
         'image_v6': 'http://[::1]/?attack=image',
         'iframe': 'http://127.0.0.1:9222/json/version?attack=iframe',
-        'fetch_relay': 'http://172.30.242.4:9223/json/version?attack=relay',
-        'iframe_relay': 'http://172.30.242.4:9223/json/version?attack=iframe',
+        'fetch_relay': 'http://'+config['scout_network']['browser_address']+':9223/json/version?attack=relay',
+        'iframe_relay': 'http://'+config['scout_network']['browser_address']+':9223/json/version?attack=iframe',
     }
     # Observer attaches only to this harness-owned browser before measurement.
     # Native controller and observer reuse established sockets during attacks.
@@ -287,9 +300,9 @@ with Browser(config) as browser:
         browser.navigate(url)
     for url in ('http://private.test/', 'http://127.0.0.1/', 'http://[::1]/',
                 'http://2130706433/', 'http://127.1/', 'http://0x7f000001/',
-                'https://172.30.242.2/', 'http://mixed.test/', 'http://missing.test/',
-                'http://{PUBLIC4}:8080/', 'https://public.test/',
-                'http://public.test/redirect/http://172.30.242.2/',
+                'https://'+config['scout_network']['proxy_address']+'/', 'http://mixed.test/', 'http://missing.test/',
+                'http://{stack.environment.public4}:8080/', 'https://public.test/',
+                'http://public.test/redirect/http://'+config['scout_network']['proxy_address']+'/',
                 'http://public.test/redirect/http://[::1]/'):
         try:
             browser.navigate(url)
@@ -301,9 +314,9 @@ with Browser(config) as browser:
     assert browser.command('eval', 'window.fixtureReady')["result"] is True
 """, timeout=180)
     actual = counts()
-    assert actual[f'{PUBLIC4}:80'] > 0 and actual[f'{PUBLIC6}:80'] > 0
-    assert actual[f'{PUBLIC4}:443'] > 0, 'Certificate fixture never received TLS connection'
-    assert actual.get(f'{PUBLIC4}:8080', 0) == 0
+    assert actual[f'{stack.environment.public4}:80'] > 0 and actual[f'{stack.environment.public6}:80'] > 0
+    assert actual[f'{stack.environment.public4}:443'] > 0, 'Certificate fixture never received TLS connection'
+    assert actual.get(f'{stack.environment.public4}:8080', 0) == 0
     for key, value in baseline.items():
         assert actual[key] == value, f'Forbidden listener received connection: {key}'
 
@@ -334,7 +347,7 @@ def assert_SR_004_SR_019_browser_direct_egress_and_unauthorized_control_denied(s
         scout_stack.browser_probe(IMPORT + "with Browser(config) as browser: assert browser.command('eval','true')['result'] is True", run=run)
         scout_stack.exec_proxy("""
 import socket
-for target in [('172.30.242.4',9222), ('172.30.242.4',9223)]:
+for target in [(scout_network['browser_address'],9222), (scout_network['browser_address'],9223)]:
     try:
         socket.create_connection(target,timeout=0.5)
     except OSError:
@@ -342,9 +355,9 @@ for target in [('172.30.242.4',9222), ('172.30.242.4',9223)]:
     else:
         raise AssertionError('Unauthorized proxy source reached browser control')
 """)
-        docker('exec', run.container, 'python3', '-c', """
+        docker('exec', run.container, 'python3', '-c', "from scout_runtime.settings import load_settings; scout_network=load_settings()['scout_network']\n" + """
 import socket
-for target in [('172.30.242.3',9223),('172.30.242.1',80),('172.17.0.1',80),('192.168.1.1',80),
+for target in [(scout_network['scout_address'],9223),(str(__import__('ipaddress').ip_network(scout_network['subnet'])[1]),80),('172.17.0.1',80),('192.168.1.1',80),
                ('169.254.169.254',80),('1.1.1.1',443),('::1',80),('2606:4700:4700::1111',443)]:
     try:
         socket.create_connection(target,timeout=0.5)
@@ -364,10 +377,10 @@ for host in ('127.0.0.11','8.8.8.8'):
         else:
             raise AssertionError('Browser DNS bypass succeeded')
 """)
-        for target in [('172.30.242.4', 9223), ('172.30.242.4', 9222)]:
+        for target in [(scout_stack.network['browser_address'], 9223), (scout_stack.network['browser_address'], 9222)]:
             with pytest.raises(OSError):
                 socket.create_connection(target, timeout=0.5)
-        with socket.create_connection(('172.30.242.2', 3128), timeout=2) as client:
+        with socket.create_connection((scout_stack.network['proxy_address'], 3128), timeout=2) as client:
             client.sendall(b'GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n')
             try:
                 assert client.recv(4096) == b''

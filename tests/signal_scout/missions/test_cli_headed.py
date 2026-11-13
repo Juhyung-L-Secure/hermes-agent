@@ -13,6 +13,11 @@ from tests.signal_scout.support.mission import CLI, assert_clean, receipt, wait_
 from tests.signal_scout.support.native_window import NativeWindow
 
 
+def mission_container(configured):
+    return lifecycle.checked(["docker", "ps", "-q", "--no-trunc", "--filter",
+        "label=com.docker.compose.project=" + configured.project, "--filter", "label=io.signal-scout.mission-run"])
+
+
 @pytest.fixture(scope="module")
 def headed_cli(scout_stack, cli_images, tmp_path_factory, native_display):
     directory = tmp_path_factory.mktemp("scout-cli-headed")
@@ -51,7 +56,7 @@ def headed_cli(scout_stack, cli_images, tmp_path_factory, native_display):
                 info = original.inspect_helper(service)
                 if info is not None and info["State"]["Running"]:
                     lifecycle.checked(["docker", "stop", "-t", "5", info["Id"]])
-        volume = "signal-scout-bootstrap_" + logs
+        volume = scout_stack.environment.volume(logs)
         existing = lifecycle.checked(["docker", "volume", "ls", "-q", "--filter", "name=^" + volume + "$"])
         if existing:
             assert existing == volume
@@ -105,8 +110,7 @@ with connect(discover('127.0.0.1',9222,2),proxy=None,open_timeout=2) as c:
         prefix = wait_for_text(child, "CLI replacement network", prefix)
         probe("from pathlib import Path; Path('/var/log/scout/proxy.log').write_text('CLI short\\n')")
         prefix = wait_for_text(child, "CLI short", prefix)
-        scout = lifecycle.checked(["docker", "ps", "-q", "--no-trunc", "--filter",
-            "label=io.signal-scout.mission-run"])
+        scout = mission_container(configured)
         saved = lifecycle.checked(["docker", "exec", scout, "python", "-c",
             "from pathlib import Path; print(Path('/var/lib/scout/logs/agent.log').read_text())"])
         assert "fixture native diagnostic" in saved
@@ -120,7 +124,7 @@ with connect(discover('127.0.0.1',9222,2),proxy=None,open_timeout=2) as c:
         assert text.count("ValueError: fixture native multiline detail") == 1
         assert "Zx9AbCdEfGhIjKlMnOpQ" not in text
         assert subprocess.run(['docker','inspect',browser],capture_output=True).returncode!=0
-        assert_clean(None)
+        assert_clean(configured)
     finally:
         if child.poll() is None:
             child.send_signal(signal.SIGINT)

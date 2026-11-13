@@ -78,7 +78,15 @@ class BrowserRun:
     apply explicit test/operator configurations; none is a fallback source.
     """
 
-    def __init__(self, compose_files=(COMPOSE,), config_path=CONFIG, *, restore_helpers=False, verbose=False):
+    def __init__(self, compose_files=None, config_path=None, *, environment=None, restore_helpers=False, verbose=False):
+        if environment is not None:
+            if compose_files is not None or config_path is not None:
+                raise ValueError('Choose a Scout environment or explicit Compose/config files.')
+            if environment.worker_id:
+                environment.check_networks()
+            compose_files, config_path = environment.compose_files, environment.config_path
+        else:
+            compose_files, config_path = compose_files or (COMPOSE,), config_path or CONFIG
         self.config_path = Path(config_path).absolute()
         self.compose = ["docker", "compose"]
         for path in compose_files:

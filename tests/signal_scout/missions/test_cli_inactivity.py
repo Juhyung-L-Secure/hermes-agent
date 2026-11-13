@@ -36,9 +36,9 @@ def inactivity_stack(cli_stack, cli_images, tmp_path_factory):
         lifecycle.checked(['docker', 'image', 'rm', image])
 
 
-def owned_state():
+def owned_state(stack):
     identifiers = lifecycle.checked(['docker', 'ps', '-aq', '--no-trunc', '--filter',
-        'label=com.docker.compose.project=signal-scout-bootstrap']).splitlines()
+        'label=com.docker.compose.project=' + stack.project]).splitlines()
     result = []
     for identifier in identifiers:
         inspection = subprocess.run(['docker', 'inspect', identifier], text=True, capture_output=True, timeout=10)
@@ -107,7 +107,7 @@ def test_active_mission_keeps_native_session_through_inactivity_replay(inactivit
                     'cdp-error', 'before-final-response'}]
                 if elapsed >= next_poll or relevant:
                     snapshot = {'elapsed': round(elapsed, 3), 'trigger': [event['event'] for event in relevant],
-                                'containers': owned_state()}
+                                'containers': owned_state(stack)}
                     receipt['container_observations'].append(snapshot)
                     (tmp_path / 'observations.json').write_text(json.dumps(receipt, indent=2))
                     next_poll = elapsed + 10
@@ -134,7 +134,7 @@ def test_active_mission_keeps_native_session_through_inactivity_replay(inactivit
     events = replay_events(text)
     receipt['events'] = events
     receipt['helper_state_after'] = sorted(helper_state(stack))
-    receipt['containers_after_cli'] = owned_state()
+    receipt['containers_after_cli'] = owned_state(stack)
     receipt['fixture_counts_before'] = baseline
     receipt['fixture_counts_after'] = counts()
     (tmp_path / 'observations.json').write_text(json.dumps(receipt, indent=2))

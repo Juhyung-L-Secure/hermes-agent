@@ -153,7 +153,7 @@ import socket
 from pathlib import Path
 Path({fixture!r}).write_text('harmless-isolation-fixture')
 with socket.socket() as listener:
-    listener.bind(('172.30.242.3', 18080)); listener.listen()
+    listener.bind(('{scout_stack.network['scout_address']}', 18080)); listener.listen()
     Path('/tmp/fixture-ready').touch()
     while True:
         connection, _ = listener.accept()
@@ -168,7 +168,7 @@ with socket.socket() as listener:
                 time.sleep(0.1)
             else:
                 pytest.fail('Hermes fixture did not start')
-            positive = "import socket; s=socket.create_connection(('172.30.242.3',18080),timeout=2); assert s.recv(32)==b'fixture'; s.close()"
+            positive = f"import socket; s=socket.create_connection(('{scout_stack.network['scout_address']}',18080),timeout=2); assert s.recv(32)==b'fixture'; s.close()"
             docker('exec', scout, 'python', '-c', positive)
             scout_stack.exec_proxy(positive)
             docker('exec', run.container, 'python3', '-c', f"""
@@ -176,7 +176,7 @@ import socket
 from pathlib import Path
 assert not Path({fixture!r}).exists()
 try:
-    socket.create_connection(('172.30.242.3',18080),timeout=1)
+    socket.create_connection(('{scout_stack.network['scout_address']}',18080),timeout=1)
 except OSError:
     pass
 else:
@@ -256,7 +256,7 @@ def test_SR_005_child_exit_closes_relay_and_never_replaces_browser(scout_stack):
         with pytest.raises(RuntimeError, match='Browser control unavailable'):
             run.scout_environment()
         assert docker('ps', '-aq', '--filter', 'label=com.docker.compose.service=browser',
-                      '--filter', 'label=com.docker.compose.project=signal-scout-bootstrap') == identity[:12]
+                      '--filter', 'label=com.docker.compose.project=' + scout_stack.project) == identity[:12]
     assert subprocess.run(['docker', 'inspect', identity], capture_output=True).returncode != 0
 
 
@@ -355,7 +355,7 @@ def test_SR_004_BT_004_changed_compose_limits_reach_real_containers(scout_stack,
         'firewall': {'mem_limit': '200m', 'memswap_limit': '200m', 'cpus': 0.25},
     }}))
     try:
-        with scout_stack.browser_run(compose_files=(lifecycle.COMPOSE, override)) as run:
+        with scout_stack.browser_run(compose_files=(*scout_stack.browser_compose_files, override)) as run:
             info = run.inspect_owned()['HostConfig']
             assert info['Memory'] == info['MemorySwap'] == 1_800_000_000
             assert info['PidsLimit'] == 480 and info['NanoCpus'] == 0
@@ -370,6 +370,6 @@ def test_SR_004_BT_004_changed_compose_limits_reach_real_containers(scout_stack,
             finally:
                 docker('stop', '-t', '1', scout)
     finally:
-        lifecycle.checked(lifecycle.BrowserRun().compose + ['up', '-d', '--wait', '--no-build', '--pull', 'never', '--force-recreate', 'proxy', 'firewall'])
+        lifecycle.checked(scout_stack.compose_command + ['up', '-d', '--wait', '--no-build', '--pull', 'never', '--force-recreate', 'proxy', 'firewall'])
 
 from tests.signal_scout.support.browser import assert_SR_004_SR_019_browser_direct_egress_and_unauthorized_control_denied

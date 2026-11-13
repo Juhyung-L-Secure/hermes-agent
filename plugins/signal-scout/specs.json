@@ -231,6 +231,70 @@
         }
       ],
       "blocker": ""
+    },
+    {
+      "id": "BT_007",
+      "subfeature": "worker-environments",
+      "title": "Independent reusable development worker environments",
+      "contract": "Explicit named development workers receive distinct image tags, Compose projects, nonoverlapping network addresses, auth/log/config state, locks and controlled-web test resources through a project-owned setup interface. Launcher, smoke, verification and selected tests consume consistent worker Compose and operating settings. Two worker environments can build and run independently; stopping or cleaning one cannot alter the other or existing default-project resources. Worker identity and namespace remain reusable across feature assignments. Default main-checkout behavior, browser/network/download protections, exact resource ownership, read-only run configuration and one active mission per environment remain intact. Generic pstack instructions contain no project-specific policy.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_worker_environment.py",
+          "test": "test_BT_007_allocator_and_real_config_handoff"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_worker_environment.py",
+          "test": "test_BT_007_retained_allocation_rejects_foreign_network"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_worker_environment.py",
+          "test": "test_BT_007_rejects_foreign_descriptor_branch"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_worker_environment.py",
+          "test": "test_BT_007_two_running_environments_stop_one"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_worker_environment.py",
+          "test": "test_BT_007_stop_requires_exact_engine_owner"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_worker_environment.py",
+          "test": "test_BT_007_accepts_full_sha256_git_commit"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_worker_environment.py",
+          "test": "test_BT_007_crash_repro_refuses_unscoped_worker_before_docker"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_worker_environment.py",
+          "test": "test_BT_007_operator_commands_refuse_unscoped_worker_before_docker"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_worker_environment.py",
+          "test": "test_BT_007_explicit_mission_files_remain_available_in_worker"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_worker_environment.py",
+          "test": "test_BT_007_mission_helpers_use_selected_project"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
     }
   ]
 }

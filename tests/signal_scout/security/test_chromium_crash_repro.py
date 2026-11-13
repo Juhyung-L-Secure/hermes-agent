@@ -11,7 +11,7 @@ import uuid
 import pytest
 import yaml
 
-from tests.signal_scout.support.stack import lifecycle
+from tests.signal_scout.support.stack import lifecycle, ScoutEnvironment
 from tests.signal_scout.support.browser import SETUP
 
 
@@ -64,48 +64,50 @@ def command(directory, args, *, timeout=90):
     return completed.stdout.strip()
 
 
-def log_metadata(directory, volume, tag):
+def log_metadata(directory, volume, tag, image):
     code = "from pathlib import Path; import json; print(json.dumps([{'name':p.name,'size':p.stat().st_size,'inode':p.stat().st_ino,'mtime_ns':p.stat().st_mtime_ns} for p in Path('/logs').iterdir() if p.is_file()]))"
     value = command(directory, ['docker','run','--rm','--network','none','--read-only','--cap-drop','ALL',
         '--security-opt','no-new-privileges:true','--user','10000:10000','--mount',
         'type=volume,src='+volume+',dst=/logs,readonly','--entrypoint','python3',
-        'signal-scout-bootstrap-network:local','-c',code])
+        image,'-c',code])
     (directory / ('canonical-logs-'+tag+'.json')).write_text(value+'\n')
     return json.loads(value)
 
 
 @pytest.mark.linux_only
-def test_headed_google_baseline():
+def test_headed_google_baseline(request):
     if os.environ.get('HERMES_E2E_BROWSER') != '1':
         pytest.skip('Explicit HERMES_E2E_BROWSER=1 required for Chromium crash investigation')
+    environment = ScoutEnvironment.resolve(request.config.getoption('--scout-environment'), option='--scout-environment')
     EVIDENCE.mkdir(exist_ok=True, parents=True)
     directory = Path(tempfile.mkdtemp(prefix=CASE['name']+'-',dir=EVIDENCE))
     print('CHROMIUM_REPRO_EVIDENCE='+str(directory), flush=True)
     result = {'case':CASE,'navigation':None,'crash_fingerprint':{},'resources':[], 'cleanup':{}}
     (directory / 'test.sha256').write_text(hashlib.sha256(Path(__file__).read_bytes()).hexdigest()+'\n')
-    original = lifecycle.BrowserRun()
+    original = lifecycle.BrowserRun(environment=environment)
     volumes = [original.model['volumes'][name]['name'] for name in ('scout-auth','scout-logs')]
     (directory / 'volumes-before.json').write_text(command(directory,['docker','volume','inspect',*volumes])+'\n')
     images = [original.model['services'][name]['image'] for name in ('scout','browser','proxy')]
     image_records = [json.loads(line) for line in command(directory,['docker','image','inspect',
         '--format','{"id":{{json .Id}},"tags":{{json .RepoTags}},"created":{{json .Created}}}',*images]).splitlines()]
     (directory / 'images.json').write_text(json.dumps(image_records,indent=2)+'\n')
-    log_before = log_metadata(directory,volumes[1],'before')
-    config = lifecycle.settings.load_settings(lifecycle.CONFIG)
+    log_before = log_metadata(directory,volumes[1],'before',original.model['services']['proxy']['image'])
+    config = lifecycle.settings.load_settings(environment.config_path)
     config['browser'].update(CASE['config'])
     path = directory / 'config.yaml'
     path.write_text(yaml.safe_dump(config))
-    logs = 'scout-crash-repro-'+uuid.uuid4().hex+'-logs'
+    owner = uuid.uuid4().hex
+    logs = 'scout-crash-repro-'+owner+'-logs'
     override = directory / 'isolation.yaml'
     auth = next(v['source'] for v in original.model['services']['scout']['volumes'] if v['target']=='/var/lib/scout')
     override.write_text('configs:\n  scout-operating:\n    file: '+str(path)+'\nservices:\n  scout:\n    volumes: !override\n'
         '      - '+auth+':/var/lib/scout\n      - '+logs+':/var/lib/scout/logs\n'
         '  proxy:\n    volumes: !override\n      - '+logs+':/var/log/scout\n'
-        '  firewall:\n    volumes: !override\n      - '+logs+':/var/log/scout\nvolumes:\n  '+logs+': {}\n')
-    run = lifecycle.BrowserRun((lifecycle.COMPOSE,override),path,restore_helpers=True,verbose=True)
+        '  firewall:\n    volumes: !override\n      - '+logs+':/var/log/scout\nvolumes:\n  '+logs+':\n    labels:\n      io.signal-scout.fixture: '+owner+'\n')
+    run = lifecycle.BrowserRun((*environment.compose_files,override),path,restore_helpers=True,verbose=True)
     child = None
     identity = None
-    with (Path(tempfile.gettempdir())/'signal-scout-tests.lock').open('a') as lock:
+    with environment.test_lock.open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         running = set(command(directory,original.compose+['ps','--services','--status','running']).splitlines())
         try:
@@ -154,7 +156,7 @@ with Browser(config) as browser:
             logs_text = command(directory,['docker','run','--rm','--network','none','--read-only','--cap-drop','ALL',
                 '--security-opt','no-new-privileges:true','--user','10000:10000','--mount',
                 'type=volume,src='+original.project+'_'+logs+',dst=/var/log/scout,readonly',
-                '--entrypoint','python3','signal-scout-bootstrap-network:local','-c',code])
+                '--entrypoint','python3',original.model['services']['proxy']['image'],'-c',code])
             (directory/'browser-final.log').write_text(logs_text+'\n')
             result['crash_fingerprint'] = {name:text in logs_text for name,text in {
                 'mojo':'Failed to create a Mojo data pipe.', 'sigill':'Received signal 4 ILL_ILLOPN',
@@ -170,12 +172,14 @@ with Browser(config) as browser:
                     command(directory,['docker','stop','-t',str(config['scout_lifecycle']['shutdown_timeout']),helper['Id']])
             volume = original.project+'_'+logs
             if command(directory,['docker','volume','ls','-q','--filter','name=^'+volume+'$']):
+                info = json.loads(command(directory,['docker','volume','inspect',volume]))[0]
+                assert info['Name'] == volume and info['Labels']['io.signal-scout.fixture'] == owner
                 command(directory,['docker','volume','rm',volume])
             leftovers = command(directory,['docker','ps','-aq','--filter','label=com.docker.compose.project='+original.project,
                 '--filter','label=com.docker.compose.service=scout','--filter','label=com.docker.compose.service=browser'])
             result['cleanup']['scout_browser_absent'] = leftovers == ''
             result['cleanup']['helpers_running'] = sorted(set(command(directory,original.compose+['ps','--services','--status','running']).splitlines()))
-            log_after = log_metadata(directory,volumes[1],'after')
+            log_after = log_metadata(directory,volumes[1],'after',original.model['services']['proxy']['image'])
             archives_before = {item['name']:item for item in log_before if not item['name'].endswith('.log')}
             archives_after = {item['name']:item for item in log_after if not item['name'].endswith('.log')}
             result['cleanup']['canonical_archive_metadata_unchanged'] = archives_after == archives_before

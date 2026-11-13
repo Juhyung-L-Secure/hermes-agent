@@ -18,6 +18,7 @@ COMPOSE = ["docker", "compose", "-f", str(ROOT / "docker/signal-scout/compose.ya
 spec = importlib.util.spec_from_file_location("scout_verify_lifecycle", ROOT / "docker/signal-scout/browser_run.py")
 lifecycle = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lifecycle)
+from environment import ScoutEnvironment
 
 
 def command(args, timeout=lifecycle.DOCKER_COMMAND_TIMEOUT):
@@ -41,19 +42,22 @@ def volumes(project):
                            "label=com.docker.compose.project=" + project]).splitlines())
 
 
-def check_locks(project, *, own_test_lock=False):
-    for name in (project + ".browser.lock", "signal-scout-tests.lock"):
-        if own_test_lock and name == "signal-scout-tests.lock":
-            continue
-        path = Path(tempfile.gettempdir()) / name
+def check_locks(environment, *, own_test_lock=False):
+    paths = [Path(tempfile.gettempdir()) / (environment.project + ".browser.lock")]
+    if not own_test_lock:
+        paths.append(environment.test_lock)
+    for path in paths:
         if path.exists():
             with path.open("r") as handle:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-def doctor(*, own_test_lock=False):
-    run = lifecycle.BrowserRun()
-    check_locks(run.project, own_test_lock=own_test_lock)
+def doctor(environment=None, *, own_test_lock=False):
+    environment = environment or ScoutEnvironment.default()
+    if environment.worker_id:
+        environment.check_networks()
+    run = lifecycle.BrowserRun(environment=environment)
+    check_locks(environment, own_test_lock=own_test_lock)
     images = {service: json.loads(command(["docker", "image", "inspect", definition["image"]]))[0]["Id"]
               for service, definition in run.model["services"].items()}
     containers = inventory(run.project)
@@ -74,15 +78,15 @@ def doctor(*, own_test_lock=False):
             "provider_auth_checked": False, "provider_auth_required": False}
 
 
-def provenance():
-    names = command(["git", "ls-files", "--cached", "--others", "--exclude-standard", "--",
+def provenance(root=ROOT):
+    names = command(["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard", "--",
                      "docker/signal-scout", "plugins/signal-scout", "tests/signal_scout",
                      "scripts/run_tests.sh", "scripts/run_tests_parallel.py",
                      ".agents/skills/verify-scout"]).splitlines()
-    hashes = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
-              for name in sorted(set(names)) if (ROOT / name).is_file()}
-    diff = subprocess.run(["git", "diff", "--binary"], cwd=ROOT, capture_output=True, check=True).stdout
-    return {"git_head": command(["git", "rev-parse", "HEAD"]),
+    hashes = {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
+              for name in sorted(set(names)) if (root / name).is_file()}
+    diff = subprocess.run(["git", "diff", "--binary"], cwd=root, capture_output=True, check=True).stdout
+    return {"git_head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip(),
             "tracked_diff_sha256": hashlib.sha256(diff).hexdigest(), "host_source_sha256": hashes}
 
 
@@ -90,36 +94,35 @@ def save(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
 
 
-def prove(args):
+def prove(args, environment):
+    root = environment.source_root
     directory = args.evidence_dir.resolve() if args.evidence_dir else Path(tempfile.mkdtemp(prefix="scout-verification-"))
     directory.mkdir(parents=True, exist_ok=True)
     if any(directory.iterdir()):
         raise RuntimeError("Evidence directory must be empty; existing proof will not be overwritten.")
     print("Evidence: " + str(directory), flush=True)
-    lock_path = Path(tempfile.gettempdir()) / "signal-scout-tests.lock"
+    lock_path = environment.test_lock
     with lock_path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        preflight = doctor(own_test_lock=True)
+        preflight = doctor(environment, own_test_lock=True)
         save(directory / "doctor.json", preflight)
-        run = lifecycle.BrowserRun()
-        config = lifecycle.settings.load_settings(lifecycle.CONFIG)
+        run = lifecycle.BrowserRun(environment=environment)
+        config = lifecycle.settings.load_settings(environment.config_path)
         before = preflight["containers"]
         original_volumes = volumes(run.project)
-        python = next((ROOT / name for name in (".venv/bin/python", "venv/bin/python")
-                       if (ROOT / name).is_file()), None)
-        if python is None:
-            raise RuntimeError("Existing Scout development virtual environment is required.")
-        operation = ([str(python), str(ROOT / "docker/signal-scout/browser_smoke.py"), args.url]
-                     if args.action == "smoke" else COMPOSE + ["run", "--rm", "--no-deps", "-T", "scout", "status"])
+        python = Path(sys.executable)
+        operation = ([str(python), str(root / "docker/signal-scout/browser_smoke.py"),
+                      *(["--environment", str(environment.path)] if environment.path else []), args.url]
+                     if args.action == "smoke" else environment.compose + ["run", "--rm", "--no-deps", "-T", "scout", "status"])
         receipt = {"feature": "browser-smoke" if args.action == "smoke" else "runtime-status",
                    "entry_point": "operator-cli", "command": operation, "images": preflight["images"],
-                   "before": before, "original_volumes": original_volumes, **provenance()}
+                   "before": before, "original_volumes": original_volumes, **provenance(root)}
         save(directory / "receipt.json", receipt)
         started = time.monotonic()
         failure = None
         try:
             with (directory / "command.stdout.txt").open("w") as stdout, (directory / "command.stderr.txt").open("w") as stderr:
-                result = subprocess.run(operation, cwd=ROOT, stdout=stdout, stderr=stderr)
+                result = subprocess.run(operation, cwd=root, stdout=stdout, stderr=stderr)
             receipt["exit_code"] = result.returncode
             if result.returncode:
                 raise RuntimeError("Operator journey failed; inspect captured output.")
@@ -165,16 +168,21 @@ def prove(args):
         return 0 if receipt["verified"] else 1
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("doctor", "status", "smoke"))
+    parser.add_argument("--environment", type=Path, help="Prepared worker environment.")
     parser.add_argument("--url", default="https://example.com")
     parser.add_argument("--evidence-dir", type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    try:
+        environment = ScoutEnvironment.resolve(args.environment)
+    except (ValueError, OSError) as error:
+        parser.error(str(error))
     if args.action == "doctor":
-        print(json.dumps(doctor(), indent=2))
+        print(json.dumps(doctor(environment), indent=2))
         return 0
-    return prove(args)
+    return prove(args, environment)
 
 
 if __name__ == "__main__":

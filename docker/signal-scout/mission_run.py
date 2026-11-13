@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 import importlib
 import json
+from pathlib import Path
 import re
 import signal
 import subprocess
@@ -43,9 +44,9 @@ def defer_creation_cancellation():
 class MissionRun:
     """Own the exact foreground Scout, browser and helpers."""
 
-    def __init__(self, request, *, verbose=False, compose_files=(COMPOSE,), config_path=CONFIG):
+    def __init__(self, request, *, verbose=False, compose_files=None, config_path=None, environment=None):
         self.request, self.verbose = request, verbose
-        self.browser = BrowserRun(compose_files, config_path, restore_helpers=True, verbose=verbose)
+        self.browser = BrowserRun(compose_files, config_path, environment=environment, restore_helpers=True, verbose=verbose)
         self.child = None
         self.recovery = None
         self.name = self.browser.project + "-mission-" + self.browser.run
@@ -169,9 +170,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verbose", action="store_true", help="Stream configured native diagnostics.")
     parser.add_argument("--compose-file", action="append", help="Explicit operator Compose file; repeat in merge order.")
-    parser.add_argument("--config", default=str(CONFIG), help="Operator settings captured for this run.")
+    parser.add_argument("--environment", type=Path, help="Prepared Scout environment; conflicts with explicit Compose/config flags.")
+    parser.add_argument("--config", default=None, help="Operator settings captured for this run.")
     parser.add_argument("request", help="Nonempty research request.")
     args = parser.parse_args(argv)
+    if args.environment and (args.compose_file or args.config):
+        parser.error("--environment cannot combine with --compose-file or --config.")
+    from environment import ScoutEnvironment
+    try:
+        environment = ScoutEnvironment.resolve(args.environment, explicit_files=args.compose_file is not None or args.config is not None)
+    except (ValueError, OSError) as error:
+        parser.error(str(error))
     try:
         request = MissionRequest(args.request)
     except ValueError as error:
@@ -179,8 +188,8 @@ def main(argv=None):
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     try:
-        return MissionRun(request, verbose=args.verbose, compose_files=args.compose_file or (COMPOSE,),
-                          config_path=args.config).run()
+        return MissionRun(request, verbose=args.verbose, compose_files=args.compose_file,
+                          config_path=args.config, environment=environment).run()
     except KeyboardInterrupt:
         return 130
     except Exception:

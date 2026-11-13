@@ -4,6 +4,7 @@ import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from html import escape
 import json
+import os
 from pathlib import Path
 import socket
 import ssl
@@ -87,7 +88,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == '/rebind':
             records = json.loads((BASE / 'records.json').read_text())
-            records['rebind.test'] = ['172.30.242.2']
+            records['rebind.test'] = [os.environ['SCOUT_FIXTURE_PRIVATE']]
             (BASE / 'records.next').write_text(json.dumps(records))
             (BASE / 'records.next').replace(BASE / 'records.json')
         if self.path.startswith('/redirect/'):

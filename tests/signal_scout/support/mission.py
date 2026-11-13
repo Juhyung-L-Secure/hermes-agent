@@ -19,7 +19,8 @@ CLI = ROOT / "docker/signal-scout/mission_run.py"
 @pytest.fixture(scope="module")
 def cli_images(tmp_path_factory, scout_stack):
     directory = tmp_path_factory.mktemp("scout-cli-inference")
-    prefix = "scout-cli-fixture-" + uuid.uuid4().hex
+    owner = uuid.uuid4().hex
+    prefix = "scout-cli-fixture-" + owner
     image, volume = prefix + ":local", prefix + "-auth"
     source = Path(__file__).with_name("inference_fixture.py")
     subprocess.run(["cp", str(source), str(directory / "sitecustomize.py")], check=True)
@@ -30,18 +31,25 @@ def cli_images(tmp_path_factory, scout_stack):
     dockerfile.write_text("FROM " + scout_stack.image("scout") + "\n"
         "COPY --chown=10000:10000 sitecustomize.py /opt/fixture/sitecustomize.py\n"
         "ENV PYTHONPATH=/opt/fixture:/opt/hermes\n"
+        "LABEL io.signal-scout.fixture=" + owner + "\n"
         "RUN python -c " + __import__("shlex").quote("from pathlib import Path; Path('/var/lib/scout/auth.json').write_text(" + repr(json.dumps(auth)) + ")") + "\n")
     lifecycle.checked(["docker", "build", "-q", "-t", image, str(directory)], timeout=120)
     override = directory / "images.yaml"
     override.write_text("services:\n  scout:\n    image: " + image + "\n    volumes: !override\n"
-        "      - " + volume + ":/var/lib/scout\n      - scout-logs:/var/lib/scout/logs\nvolumes:\n  " + volume + ": {}\n")
-    before_volumes = lifecycle.checked(["docker", "volume", "inspect", "signal-scout-bootstrap_scout-auth",
-        "signal-scout-bootstrap_scout-logs", "--format", "{{.Name}} {{.CreatedAt}}"])
+        "      - " + volume + ":/var/lib/scout\n      - scout-logs:/var/lib/scout/logs\nvolumes:\n  " + volume + ":\n    labels:\n      io.signal-scout.fixture: " + owner + "\n")
+    image_id = lifecycle.checked(["docker", "image", "inspect", image, "--format", "{{.Id}}"])
+    expected = {scout_stack.environment.volume(name) for name in ("scout-auth", "scout-logs")}
+    existing = sorted(set(lifecycle.checked(["docker", "volume", "ls", "-q"]).splitlines()) & expected)
+    before_volumes = lifecycle.checked(["docker", "volume", "inspect", *existing, "--format", "{{.Name}} {{.CreatedAt}}"]) if existing else ""
     yield override
-    after_volumes = lifecycle.checked(["docker", "volume", "inspect", "signal-scout-bootstrap_scout-auth",
-        "signal-scout-bootstrap_scout-logs", "--format", "{{.Name}} {{.CreatedAt}}"])
+    after_volumes = lifecycle.checked(["docker", "volume", "inspect", *existing, "--format", "{{.Name}} {{.CreatedAt}}"]) if existing else ""
     assert before_volumes == after_volumes
-    lifecycle.checked(["docker", "volume", "rm", "signal-scout-bootstrap_" + volume])
+    identifier = scout_stack.environment.volume(volume)
+    info = json.loads(lifecycle.checked(["docker", "volume", "inspect", identifier]))[0]
+    assert info['Name'] == identifier and info['Labels']['io.signal-scout.fixture'] == owner
+    lifecycle.checked(["docker", "volume", "rm", identifier])
+    info = json.loads(lifecycle.checked(["docker", "image", "inspect", image]))[0]
+    assert info['Id'] == image_id and info['Config']['Labels']['io.signal-scout.fixture'] == owner
     lifecycle.checked(["docker", "image", "rm", image])
 
 
@@ -51,12 +59,13 @@ def cli_stack(cli_images, fixture_web):
     command = [sys.executable, str(CLI)]
     for path in (*stack.browser_compose_files, cli_images):
         command += ["--compose-file", str(path)]
+    command += ["--config", str(stack.browser_config_path)]
     return stack, command, counts, baseline
 
 
 def assert_clean(stack):
     for service in ("scout", "browser"):
-        assert lifecycle.checked(["docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=signal-scout-bootstrap",
+        assert lifecycle.checked(["docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=" + stack.project + "",
             "--filter", "label=com.docker.compose.service=" + service]) == ""
 
 

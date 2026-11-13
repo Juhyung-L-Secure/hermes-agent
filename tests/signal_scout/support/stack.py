@@ -11,20 +11,23 @@ COMPOSE = ["docker", "compose", "-f", str(ROOT / "docker/signal-scout/compose.ya
 _spec = importlib.util.spec_from_file_location("scout_browser_run", ROOT / "docker/signal-scout/browser_run.py")
 lifecycle = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(lifecycle)
+from environment import ScoutEnvironment
+
+
+NETWORK_SETTINGS = "import importlib; scout_network=importlib.import_module('scout_runtime.settings').load_settings()['scout_network']; scout_network['gateway']=str(__import__('ipaddress').ip_network(scout_network['subnet'])[1])\n"
 
 
 class ScoutStack:
 
-    browser_compose_files = (lifecycle.COMPOSE,)
-    browser_config_path = lifecycle.CONFIG
-    compose_command = COMPOSE
-
-    def __init__(self, compose_files=None):
-        if compose_files is not None:
-            self.browser_compose_files = tuple(compose_files)
-            self.compose_command = ['docker', 'compose']
-            for path in self.browser_compose_files:
-                self.compose_command.extend(['-f', str(path)])
+    def __init__(self, compose_files=None, *, environment=None, config_path=None):
+        self.environment = environment or ScoutEnvironment.default(compose_files=compose_files, config_path=config_path)
+        self.browser_compose_files = tuple(compose_files or self.environment.compose_files)
+        self.browser_config_path = Path(config_path or self.environment.config_path)
+        self.compose_command = ['docker', 'compose']
+        for path in self.browser_compose_files:
+            self.compose_command.extend(['-f', str(path)])
+        self.network = self.environment.network
+        self.project = self.environment.project
 
     def image(self, service):
         return json.loads(self.compose('config', '--format', 'json'))['services'][service]['image']
@@ -36,13 +39,13 @@ class ScoutStack:
 
     def probe(self, code, *options, timeout=90, compose_command=None):
         return self.compose('run', '--rm', '--no-deps', '-T', *options, '--entrypoint', 'python',
-            'scout', '-c', textwrap.dedent(code), timeout=timeout, compose_command=compose_command)
+            'scout', '-c', NETWORK_SETTINGS.replace("'scout_runtime.settings'", "'plugins.signal-scout.scout_runtime.settings'") + textwrap.dedent(code), timeout=timeout, compose_command=compose_command)
 
     def exec_proxy(self, code):
-        return self.compose("exec", "-T", "proxy", "python3", "-c", textwrap.dedent(code))
+        return self.compose("exec", "-T", "proxy", "python3", "-c", NETWORK_SETTINGS + textwrap.dedent(code))
 
     def exec_firewall(self, code):
-        return self.compose("exec", "-T", "-u", "10000:10000", "firewall", "python3", "-c", textwrap.dedent(code))
+        return self.compose("exec", "-T", "-u", "10000:10000", "firewall", "python3", "-c", NETWORK_SETTINGS + textwrap.dedent(code))
 
     def browser_run(self, **kwargs):
         kwargs.setdefault('compose_files', self.browser_compose_files)

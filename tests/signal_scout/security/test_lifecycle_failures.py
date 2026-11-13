@@ -120,7 +120,7 @@ def test_SR_005_live_driver_reset_is_terminal_with_healthy_discovery(scout_stack
     with pytest.raises(RuntimeError, match='observed driver transport loss'), scout_stack.browser_run() as run:
         identity = run.container
         code = """
-import http.client, importlib, json, os, signal, threading, time
+import http.client, importlib, json, os, signal, socket, threading, time
 from pathlib import Path
 from tools import browser_tool
 from websockets.sync.client import connect
@@ -138,7 +138,7 @@ with Browser(config) as browser:
     assert Path(f'/proc/{pid}/exe').resolve() == Path('/usr/local/bin/agent-browser')
     environment = Path(f'/proc/{pid}/environ').read_bytes().split(bytes([0]))
     assert ('AGENT_BROWSER_SOCKET_DIR=' + str(directory)).encode() in environment
-    control = http.client.HTTPConnection('172.30.242.4',9223,timeout=2)
+    control = http.client.HTTPConnection(config['scout_network']['browser_address'],9223,timeout=2)
     control.request('GET','/json/list')
     page = next(t for t in json.loads(control.getresponse().read()) if t['type']=='page')
     control.close()
@@ -165,7 +165,7 @@ with Browser(config) as browser:
               if os.readlink(p).startswith('socket:[')}
     connections = [line.split() for line in Path('/proc/net/tcp').read_text().splitlines()[1:]]
     ports = [int(row[1].split(':')[1],16) for row in connections
-             if row[2] == '04F21EAC:2407' and row[3] == '01' and row[9] in inodes]
+             if row[2] == socket.inet_aton(config['scout_network']['browser_address'])[::-1].hex().upper()+':'+format(config['scout_network']['relay_port'],'04X') and row[3] == '01' and row[9] in inodes]
     assert len(ports) == 1
     browser.verify_control()
     print(ports[0], flush=True)
@@ -200,9 +200,9 @@ print('terminal; discovery healthy', flush=True)
             # Reset exact incoming driver tuple in browser namespace; permit
             # reverse RST through browser default-deny. Hermes has no firewall.
             for rule in [
-                ['OUTPUT', '-s', '172.30.242.4', '-d', '172.30.242.3', '-p', 'tcp', '--sport', '9223',
+                ['OUTPUT', '-s', scout_stack.network['browser_address'], '-d', scout_stack.network['scout_address'], '-p', 'tcp', '--sport', '9223',
                  '--dport', str(port), '--tcp-flags', 'RST', 'RST', '-j', 'ACCEPT'],
-                ['INPUT', '-s', '172.30.242.3', '-d', '172.30.242.4', '-p', 'tcp',
+                ['INPUT', '-s', scout_stack.network['scout_address'], '-d', scout_stack.network['browser_address'], '-p', 'tcp',
                  '--sport', str(port), '--dport', '9223', '-j', 'REJECT', '--reject-with', 'tcp-reset'],
             ]:
                 scout_stack.compose('exec', '-T', '-u', '0', 'firewall', 'iptables', '-I', *rule)

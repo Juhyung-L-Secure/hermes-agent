@@ -229,7 +229,7 @@ def test_SR_013_SR_005_closing_native_window_ends_owned_browser(scout_stack, tmp
         with pytest.raises(RuntimeError, match='Browser control unavailable'):
             run.scout_environment()
         assert lifecycle.checked(['docker', 'ps', '-aq', '--filter', 'label=com.docker.compose.service=browser',
-            '--filter', 'label=com.docker.compose.project=signal-scout-bootstrap']).strip() == identity[:12]
+            '--filter', 'label=com.docker.compose.project=' + scout_stack.project]).strip() == identity[:12]
     assert subprocess.run(['docker', 'inspect', identity], capture_output=True).returncode != 0
 
 

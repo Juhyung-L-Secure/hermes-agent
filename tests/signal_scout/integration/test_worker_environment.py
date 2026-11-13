@@ -1,0 +1,266 @@
+import importlib
+import ipaddress
+import json
+from pathlib import Path
+import subprocess
+import uuid
+
+import pytest
+import yaml
+
+from tests.signal_scout.support.stack import ROOT, ScoutEnvironment, ScoutStack, lifecycle
+
+environments = importlib.import_module('environment')
+
+
+def temporary_worker(tmp_path, name, *, object_format=None):
+    root = tmp_path / name
+    root.mkdir()
+    subprocess.run(['git', 'init', '-q', '-b', name, *(['--object-format=' + object_format] if object_format else []), str(root)], check=True)
+    directory = root / 'docker/signal-scout'
+    directory.mkdir(parents=True)
+    config = yaml.safe_load((ROOT / 'docker/signal-scout/config.yaml').read_text())
+    config['scout_proxy']['idle_timeout'] = 29
+    (directory / 'config.yaml').write_text(yaml.safe_dump(config))
+    (directory / 'compose.yaml').write_text(yaml.safe_dump({'name': 'signal-scout-bootstrap',
+        'services': {key: {'image': 'example-' + key + ':local', 'networks': {'outbound': {}}, 'configs': [{'source': 'scout-operating', 'target': '/opt/scout/config.yaml'}]} for key in ('scout', 'proxy', 'firewall', 'browser')},
+        'configs': {'scout-operating': {'file': './config.yaml'}},
+        'networks': {'restricted': {'internal': True, 'ipam': {'config': [{'subnet': '172.30.242.0/29'}]}}, 'outbound': {}},
+        'volumes': {'scout-auth': {}, 'scout-logs': {}}}))
+    subprocess.run(['git', '-C', str(root), 'add', 'docker'], check=True)
+    subprocess.run(['git', '-C', str(root), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture'], check=True)
+    descriptor = tmp_path / (name + '.json')
+    value = {'schema_version': 1, 'worker_id': str(uuid.uuid4()), 'repository_id': 'test-repository',
+             'git_common_dir': str(root / '.git'), 'name': name, 'branch': name, 'worktree': str(root),
+             'initial_commit': subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()}
+    descriptor.write_text(json.dumps(value))
+    return descriptor
+
+
+def test_BT_007_allocator_and_real_config_handoff(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    original_command = environments.command
+    def command(argv, **kwargs):
+        if argv[:2] == ['docker', 'info']:
+            return 'fixture-engine'
+        return original_command(argv, **kwargs)
+    monkeypatch.setattr(environments, 'command', command)
+    monkeypatch.setattr(environments, 'occupied_networks', lambda: [])
+    monkeypatch.setattr(environments, 'own_network_ids', lambda _: [])
+    first = temporary_worker(tmp_path, 'first')
+    second = temporary_worker(tmp_path, 'second')
+    root = tmp_path / 'state'
+    a = environments.prepare(first, state_root=root)
+    b = environments.prepare(second, state_root=root)
+    assert environments.prepare(first, state_root=root) == a
+    assert a.project != b.project and a.config_path != b.config_path and a.test_lock != b.test_lock
+    for x in (a.restricted_subnet, a.outbound_subnet, a.public_subnet, a.public6_subnet):
+        for y in (b.restricted_subnet, b.outbound_subnet, b.public_subnet, b.public6_subnet):
+            nx, ny = ipaddress.ip_network(x), ipaddress.ip_network(y)
+            assert nx.version != ny.version or not nx.overlaps(ny)
+    assert ScoutEnvironment.read(a.path) == a
+    assert ScoutEnvironment.resolve(a.path, option="--scout-environment") == a
+    with monkeypatch.context() as worker:
+        worker.setenv('PSTACK_WORKER_DESCRIPTOR', str(first))
+        with pytest.raises(ValueError, match='requires explicit --scout-environment'):
+            ScoutEnvironment.resolve(None, source_root=ROOT, option="--scout-environment")
+    assert a.config_path.stat().st_mode & 0o777 == 0o444
+    upper = json.loads(first.read_text())
+    upper['worker_id'] = upper['worker_id'].upper()
+    first.write_text(json.dumps(upper))
+    assert environments.prepare(first, state_root=root) == a
+    with pytest.raises(ValueError, match='Choose a Scout environment'):
+        lifecycle.BrowserRun(environment=a, config_path=b.config_path)
+    stack = ScoutStack(environment=a)
+    run = stack.browser_run()
+    assert run.project == a.project
+    run._capture_configuration()
+    try:
+        assert run.config['scout_proxy']['idle_timeout'] == 29
+        assert run.config['scout_network']['proxy_address'] == a.network['proxy_address']
+        assert run.config['scout_network']['proxy_address'] != b.network['proxy_address']
+        model = json.loads(lifecycle.checked(run.compose + ['config', '--format', 'json']))
+        assert model['services']['scout']['build']['context'] == str(a.source_root)
+        assert model['networks']['restricted']['ipam']['config'] == [{'subnet': a.restricted_subnet}]
+        assert model['networks']['outbound']['ipam']['config'] == [{'subnet': a.outbound_subnet}]
+        assert {model['services'][key]['image'] for key in ('scout', 'proxy', 'browser')} == {
+            a.project + '-runtime:local', a.project + '-network:local', a.project + '-browser:local'}
+        assert model['configs']['scout-operating']['file'] == str(run._slot_path())
+    finally:
+        run._config_override.unlink()
+
+
+def test_BT_007_retained_allocation_rejects_foreign_network(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    original_command = environments.command
+    monkeypatch.setattr(environments, 'command', lambda argv, **kwargs: 'fixture-engine' if argv[:2] == ['docker', 'info'] else original_command(argv, **kwargs))
+    monkeypatch.setattr(environments, 'occupied_networks', lambda: [])
+    monkeypatch.setattr(environments, 'own_network_ids', lambda _: [])
+    descriptor = temporary_worker(tmp_path, 'worker')
+    environment = environments.prepare(descriptor, state_root=tmp_path / 'state')
+    monkeypatch.setattr(environments, 'occupied_networks', lambda: [(ipaddress.ip_network(environment.restricted_subnet), {}, 'foreign')])
+    monkeypatch.setattr(environments, 'own_network_ids', lambda _: [])
+    with pytest.raises(RuntimeError, match='occupied by another resource'):
+        environments.prepare(descriptor, state_root=tmp_path / 'state')
+    assert ScoutEnvironment.read(environment.path) == environment
+
+
+def test_BT_007_rejects_foreign_descriptor_branch(tmp_path):
+    descriptor = temporary_worker(tmp_path, 'worker')
+    value = json.loads(descriptor.read_text())
+    value.update(name='foreign', branch='foreign')
+    descriptor.write_text(json.dumps(value))
+    with pytest.raises(ValueError, match='Git ownership'):
+        environments.WorkerDescriptor.read(descriptor)
+
+
+def test_BT_007_two_running_environments_stop_one(request):
+    primary = request.config.getoption('--scout-environment')
+    selected = request.config.getoption('--scout-peer-environment')
+    if not selected or not primary:
+        pytest.skip('Requires two explicitly prepared and built worker environments.')
+    scout_stack = ScoutStack(environment=ScoutEnvironment.read(primary))
+    from browser_smoke import smoke
+    from worker_env import stop
+    peer = ScoutEnvironment.read(selected)
+    peer.check_networks()
+    assert peer.worker_id != scout_stack.environment.worker_id
+    peer_stack = ScoutStack(environment=peer)
+    baseline_ids = lifecycle.checked(['docker', 'ps', '-aq', '--no-trunc', '--filter', 'label=com.docker.compose.project=signal-scout-bootstrap']).splitlines()
+    baseline = lifecycle.checked(['docker', 'inspect', *baseline_ids]) if baseline_ids else '[]'
+    with peer_stack.browser_run(restore_helpers=False) as second:
+        with scout_stack.browser_run() as first:
+            assert first.container != second.container and first.project != second.project
+            for stack, run in ((scout_stack, first), (peer_stack, second)):
+                stack.browser_probe('''
+from pathlib import Path
+import errno, os
+assert scout_network['proxy_address'] == EXPECTED
+for path in ('/opt/scout/config.yaml', '/var/lib/scout/config.yaml'):
+    try:
+        os.open(path, os.O_WRONLY)
+    except OSError as error:
+        assert error.errno in (errno.EROFS, errno.EACCES)
+    else:
+        raise AssertionError('Worker operating configuration is writable')
+print('worker-settings-readonly')
+'''.replace('EXPECTED', repr(stack.network['proxy_address'])), run=run)
+            retained_volumes = [stack.environment.volume(name) for stack in (scout_stack, peer_stack)
+                                for name in ('scout-auth', 'scout-logs')]
+            volumes_before = lifecycle.checked(['docker', 'volume', 'inspect', *retained_volumes])
+            assert smoke(first, 'https://example.com') == {'success': True, 'sandbox': 'verified', 'observation': 'completed'}
+            assert smoke(second, 'https://example.com') == {'success': True, 'sandbox': 'verified', 'observation': 'completed'}
+        with pytest.raises(RuntimeError, match='in use'):
+            stop(peer)
+        stop(scout_stack.environment)
+        assert lifecycle.checked(['docker', 'volume', 'inspect', *retained_volumes]) == volumes_before
+        assert second.inspect_owned()['State']['Running'] is True
+        assert smoke(second, 'https://example.com')['success'] is True
+        assert lifecycle.checked(['docker', 'inspect', *baseline_ids]) == baseline if baseline_ids else True
+    stop(peer)
+
+
+def test_BT_007_stop_requires_exact_engine_owner(tmp_path, monkeypatch):
+    import worker_env
+    original_command = environments.command
+    monkeypatch.setattr(environments, 'command', lambda argv, **kwargs: 'fixture-engine' if argv[:2] == ['docker', 'info'] else original_command(argv, **kwargs))
+    monkeypatch.setattr(environments, 'occupied_networks', lambda: [])
+    monkeypatch.setattr(environments, 'own_network_ids', lambda _: [])
+    environment = environments.prepare(temporary_worker(tmp_path, 'worker'), state_root=tmp_path / 'state')
+    identity = 'a' * 64
+    record = {'Id': identity, 'Config': {'Labels': {'io.signal-scout.worker': environment.worker_id,
+              'io.signal-scout.engine': 'foreign-engine', 'com.docker.compose.service': 'proxy'}}, 'State': {'Running': True}}
+    stopped = []
+    def command(argv):
+        if argv[1] == 'ps':
+            return identity
+        if argv[1] == 'inspect':
+            return json.dumps([record])
+        stopped.append(argv)
+        return identity
+    monkeypatch.setattr(worker_env, 'command', command)
+    with pytest.raises(RuntimeError, match='Foreign container'):
+        worker_env.stop(environment)
+    assert stopped == []
+    record['Config']['Labels']['io.signal-scout.engine'] = environment.engine_id
+    worker_env.stop(environment)
+    assert stopped == [['docker', 'stop', '-t', '5', identity]]
+
+
+def test_BT_007_accepts_full_sha256_git_commit(tmp_path):
+    descriptor = temporary_worker(tmp_path, 'worker', object_format='sha256')
+    worker = environments.WorkerDescriptor.read(descriptor)
+    assert len(worker.initial_commit) == 64
+    assert worker.initial_commit == json.loads(descriptor.read_text())['initial_commit']
+
+
+def test_BT_007_crash_repro_refuses_unscoped_worker_before_docker(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    repro = importlib.import_module('tests.signal_scout.security.test_chromium_crash_repro')
+    monkeypatch.setenv('HERMES_E2E_BROWSER', '1')
+    monkeypatch.setenv('PSTACK_WORKER_DESCRIPTOR', str(tmp_path / 'descriptor.json'))
+    monkeypatch.setattr(repro.lifecycle, 'checked', lambda *_args, **_kwargs: pytest.fail('Unscoped worker reached Docker.'))
+    request = SimpleNamespace(config=SimpleNamespace(getoption=lambda _: None))
+    with pytest.raises(ValueError, match='requires explicit --scout-environment'):
+        repro.test_headed_google_baseline(request)
+
+
+@pytest.mark.parametrize('entrypoint,argv', [
+    ('browser_smoke', ['https://example.com']),
+    ('mission_run', ['Controlled research request']),
+    ('verify', ['doctor']),
+])
+def test_BT_007_operator_commands_refuse_unscoped_worker_before_docker(tmp_path, monkeypatch, entrypoint, argv):
+    if entrypoint == 'verify':
+        spec = importlib.util.spec_from_file_location('scout_worker_verifier_boundary', ROOT / '.agents/skills/verify-scout/scripts/verify.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    else:
+        module = importlib.import_module(entrypoint)
+    monkeypatch.setenv('PSTACK_WORKER_DESCRIPTOR', str(tmp_path / 'descriptor.json'))
+    monkeypatch.setattr(subprocess, 'run', lambda *_args, **_kwargs: pytest.fail('Unscoped worker reached a subprocess.'))
+    with pytest.raises(SystemExit) as error:
+        module.main(argv)
+    assert error.value.code == 2
+
+
+def test_BT_007_explicit_mission_files_remain_available_in_worker(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import mission_run
+    monkeypatch.setenv('PSTACK_WORKER_DESCRIPTOR', str(tmp_path / 'descriptor.json'))
+    monkeypatch.setattr(mission_run.signal, 'signal', lambda *_args: None)
+    captured = []
+    def mission(request, **options):
+        captured.append((request.text, options))
+        return SimpleNamespace(run=lambda: 0)
+    monkeypatch.setattr(mission_run, 'MissionRun', mission)
+    config = tmp_path / 'config.yaml'
+    compose = tmp_path / 'compose.yaml'
+    assert mission_run.main(['--config', str(config), '--compose-file', str(compose), 'Controlled request']) == 0
+    assert captured == [('Controlled request', {'verbose': False, 'compose_files': [str(compose)],
+                                              'config_path': str(config), 'environment': None})]
+
+
+def test_BT_007_mission_helpers_use_selected_project(monkeypatch):
+    from types import SimpleNamespace
+    inactivity = importlib.import_module('tests.signal_scout.missions.test_cli_inactivity')
+    headed = importlib.import_module('tests.signal_scout.missions.test_cli_headed')
+    selected = SimpleNamespace(project='scout-worker-selected')
+    calls = []
+    def checked(argv):
+        calls.append(argv)
+        return ''
+    monkeypatch.setattr(inactivity.lifecycle, 'checked', checked)
+    assert inactivity.owned_state(selected) == []
+    assert calls == [['docker', 'ps', '-aq', '--no-trunc', '--filter',
+                      'label=com.docker.compose.project=scout-worker-selected']]
+    calls.clear()
+    headed.assert_clean(selected)
+    assert calls == [['docker', 'ps', '-aq', '--filter',
+                      'label=com.docker.compose.project=scout-worker-selected', '--filter',
+                      'label=com.docker.compose.service=' + service] for service in ('scout', 'browser')]
+    calls.clear()
+    headed.mission_container(selected)
+    assert calls == [['docker', 'ps', '-q', '--no-trunc', '--filter',
+                      'label=com.docker.compose.project=scout-worker-selected', '--filter',
+                      'label=io.signal-scout.mission-run']]

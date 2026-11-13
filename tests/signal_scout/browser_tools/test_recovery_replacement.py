@@ -6,7 +6,7 @@ from repair_server import RecoveryServer
 def test_AG_010_SR_005_owned_replacement_continues_native_conversation(fixture_web):
     """BR_004 BR_006"""
     stack, _, counts, _ = fixture_web
-    private_before = {key: value for key, value in counts().items() if key.startswith(('172.30.242.2:', '127.0.0.1:', '::1:'))}
+    private_before = {key: value for key, value in counts().items() if key.startswith((stack.network['proxy_address']+':', '127.0.0.1:', '::1:'))}
     with stack.browser_run() as run, RecoveryServer(run) as server:
         original = run.container
         stack.browser_probe(SETUP + FAKE_MAIN + r'''
@@ -109,7 +109,7 @@ print('owned generation replacement and native continuation verified')
         from tests.signal_scout.support.stack import lifecycle
         lifecycle.checked(['docker', 'exec', run.container, 'python3', '-c',
             "from pathlib import Path; assert not [p for root in ('/tmp','/home') for p in Path(root).rglob('*') if p.name=='gate-fixture.bin' or p.suffix=='.crdownload']"])
-        private_after = {key: value for key, value in counts().items() if key.startswith(('172.30.242.2:', '127.0.0.1:', '::1:'))}
+        private_after = {key: value for key, value in counts().items() if key.startswith((stack.network['proxy_address']+':', '127.0.0.1:', '::1:'))}
         assert private_after == private_before
 
 

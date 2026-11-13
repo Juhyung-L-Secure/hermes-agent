@@ -20,16 +20,22 @@ def smoke(run, url):
     return metadata
 
 
-def main():
+def main(argv=None):
     class Parser(argparse.ArgumentParser):
         def error(self, message):
             self.exit(2, "Invalid Scout smoke command.\n")
     parser = Parser()
     parser.add_argument("url")
-    args = parser.parse_args()
+    parser.add_argument("--environment", type=Path, help="Prepared Scout environment file.")
+    args = parser.parse_args(argv)
+    from environment import ScoutEnvironment
+    try:
+        environment = ScoutEnvironment.resolve(args.environment)
+    except (ValueError, OSError) as error:
+        parser.error(str(error))
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
-    with BrowserRun() as run:
+    with BrowserRun(environment=environment) as run:
         result = smoke(run, args.url)
     print(json.dumps(result))
 

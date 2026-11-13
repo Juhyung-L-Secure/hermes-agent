@@ -184,3 +184,33 @@ Login uses native OpenAI device OAuth and dedicated `scout-auth` volume; never m
 Open work includes independent crash cleanup, supervisor failure policy, selected-tab closure, durable mission/resume, live-provider research completion, and broader IN_001/SR_015/SR_016. [Milestones](../../stuff/milestones.md) retain future outcomes. [Security ownership](../../plugins/signal-scout/security/README.md), [browser contracts](../../plugins/signal-scout/browser_tools/README.md), and [spec validation](../../plugins/signal-scout/README.md#validate-spec-links) distinguish current guarantees, executed proof, and link checks.
 
 AG_001 through AG_009 and ordinary AE records belong to browser-tools owner alongside BR_001 through BR_006. Configured actions start `allowed`; `blocked` or missing entries deny. Optional activity describes progress. Independent reviewer and implicit captures/context packets/rechecks/settings/policy retired. Main-agent guidance does not independently classify website effects. Existing confinement, browser-only network filtering, native download denial, and exact target checks remain. [Reviewer archive](../../plugins/signal-scout/history.md#retired-reviewer) preserves prior implementation. Offline checks do not prove live provider availability, instruction adherence, or research quality.
+
+## Use a named development worker
+
+Use an existing development Python with PyYAML installed. In the commands below, replace `python` with that interpreter's absolute path. Git worktrees omit ignored `.venv` directories. For test operations, reuse an existing compatible development environment through the canonical runner's existing `HERMES_PYTHON=/absolute/dev/.venv/bin/python` setting. The adapter does not install dependencies.
+
+Create a worker with the optional `pstack worker` CLI, then pass its immutable descriptor to this project's adapter. `PSTACK_WORKER_DESCRIPTOR` is already set inside `pstack worker run NAME`. Outside that session, pass `--worker FILE` to each command.
+
+```bash
+pstack worker show otter --repo /path/to/repository --json > /tmp/otter-worker.json
+python docker/signal-scout/worker_env.py prepare --worker /tmp/otter-worker.json
+python docker/signal-scout/worker_env.py build --worker /tmp/otter-worker.json
+python docker/signal-scout/worker_env.py smoke --worker /tmp/otter-worker.json
+python docker/signal-scout/worker_env.py test --worker /tmp/otter-worker.json tests/signal_scout/security/test_browser_boundary.py -j 1 --file-retries 0
+python docker/signal-scout/worker_env.py stop --worker /tmp/otter-worker.json
+```
+
+`prepare` resolves settings, build context, scripts, and test paths from the descriptor's worktree. It reserves durable addresses for that worker on the selected Docker engine and renders a private configuration and Compose override. It starts no containers and builds no images. Worker images, Compose project, auth and log volumes, operating file, browser lock, test lock, and controlled-web fixture networks belong to that worker. The allocator checks Docker networks and host routes, refuses occupied retained addresses, and retains reservations while helpers are stopped. Host CPU, RAM, disk, Docker capacity, and provider quota remain shared.
+
+The prepared JSON path appears in `prepare` output. Use it with existing entry points when needed.
+
+```bash
+python docker/signal-scout/browser_smoke.py --environment /absolute/environment.json https://example.com
+python docker/signal-scout/mission_run.py --environment /absolute/environment.json "Research request"
+python .agents/skills/verify-scout/scripts/verify.py doctor --environment /absolute/environment.json
+python .agents/skills/verify-scout/scripts/verify.py smoke --environment /absolute/environment.json
+```
+
+`--environment` carries both Compose files and the operating file. Mission commands reject combining it with separate `--compose-file` or `--config` flags. Raw smoke, mission, and verifier commands require `--environment` inside a worker. Deliberate mission `--compose-file` or `--config` inputs remain available. Main-checkout commands keep their prior defaults. Docker tests from a linked worktree require `--scout-environment=/absolute/environment.json`; they cannot fall back to the main stack. The adapter forwards that option through `scripts/run_tests.sh`.
+
+`stop` refuses active or leftover browser and mission containers. It verifies exact helper ownership and stops only the selected worker's helper IDs. It retains images, volumes, source worktree, branch, and allocation. No automatic deletion or orphan adoption is provided. Test operations retain runner receipts under the environment directory. Failed tests also copy pytest artifacts there before the hermetic runner removes its scratch root; inspect their exact resource owners before manual cleanup.

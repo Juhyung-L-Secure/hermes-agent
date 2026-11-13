@@ -17,7 +17,7 @@ def test_SR_001_unavailable_namespace_sandbox_prevents_start(scout_stack, tmp_pa
             pytest.fail('Browser started without required namespace sandbox')
     assert run.container is None
     assert not docker('ps', '-aq', '--filter', 'label=com.docker.compose.service=browser',
-                      '--filter', 'label=com.docker.compose.project=signal-scout-bootstrap')
+                      '--filter', 'label=com.docker.compose.project=' + scout_stack.project)
 
 
 def test_SR_019_public_http_https_tls_and_forbidden_main_redirects(fixture_web):
@@ -38,7 +38,7 @@ with Browser(config) as browser:
     else:
         raise AssertionError('Rebound destination reached')
 """)
-    assert counts()['172.30.242.2:80'] == baseline['172.30.242.2:80']
+    assert counts()[stack.network['proxy_address']+':80'] == baseline[stack.network['proxy_address']+':80']
 
 
 def test_SR_002_background_http_websocket_cannot_control_cdp(fixture_web):

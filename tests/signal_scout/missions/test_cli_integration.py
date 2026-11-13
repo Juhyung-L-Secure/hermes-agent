@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[3]
 CLI = ROOT / "docker/signal-scout/mission_run.py"
 
 
-def test_MI_035_actual_failed_cli_restores_both_stopped_helpers(cli_images, tmp_path):
-    run = lifecycle.BrowserRun()
+def test_MI_035_actual_failed_cli_restores_both_stopped_helpers(scout_stack, cli_images, tmp_path):
+    run = scout_stack.browser_run()
     helpers = {"proxy", "firewall"}
     status = run.compose + ["ps", "--services", "--status", "running"]
     initially_running = set(lifecycle.checked(status).splitlines()) & helpers
@@ -23,14 +23,16 @@ def test_MI_035_actual_failed_cli_restores_both_stopped_helpers(cli_images, tmp_
         lifecycle.checked(run.compose + ["stop", "-t", "2", "proxy", "firewall"])
         before = set(lifecycle.checked(status).splitlines())
         assert not before & helpers, "Proof requires initially stopped helpers"
-        result = subprocess.run([sys.executable, str(CLI), "--compose-file", str(lifecycle.COMPOSE),
-            "--compose-file", str(cli_images), "CLI fixture startupfail"], capture_output=True, text=True, timeout=120)
+        command = [sys.executable, str(CLI), "--config", str(scout_stack.browser_config_path)]
+        for path in (*scout_stack.browser_compose_files, cli_images):
+            command += ["--compose-file", str(path)]
+        result = subprocess.run([*command, "CLI fixture startupfail"], capture_output=True, text=True, timeout=120)
         receipt(tmp_path, result)
         assert result.returncode == 1 and "Partial research report" in result.stdout, result.stderr
         assert "Offline fixture authentication failure" in result.stderr
         after = set(lifecycle.checked(status).splitlines())
         assert not after & helpers
-        assert_clean(None)
+        assert_clean(scout_stack)
     finally:
         stopped = helpers - initially_running
         if stopped:
@@ -41,7 +43,7 @@ def test_MI_035_actual_failed_cli_restores_both_stopped_helpers(cli_images, tmp_
         assert set(lifecycle.checked(status).splitlines()) & helpers == initially_running
 
 
-def test_MI_032_actual_bootstrap_status_retains_bounded_alarm(cli_images, tmp_path):
+def test_MI_032_actual_bootstrap_status_retains_bounded_alarm(scout_stack, cli_images, tmp_path):
     code = """import importlib, signal, sys
 sys.path.insert(0,'/opt/hermes/plugins/signal-scout')
 bootstrap=importlib.import_module('plugins.signal-scout.bootstrap')
@@ -52,7 +54,7 @@ assert 0 < remaining <= 120 and interval == 0
 signal.alarm(0)
 print('bounded-bootstrap-alarm-verified')
 """
-    result = subprocess.run(["docker", "compose", "-f", str(lifecycle.COMPOSE), "-f", str(cli_images),
+    result = subprocess.run([*scout_stack.compose_command, "-f", str(cli_images),
         "run", "--rm", "--no-deps", "-T", "--entrypoint", "python", "scout", "-c", code],
         text=True, capture_output=True, timeout=60)
     receipt(tmp_path, result)
@@ -168,11 +170,11 @@ def test_MI_035_actual_sigint_and_rejected_second_cli_preserve_active_owner(cli_
         if sink_failure:
             stack.exec_proxy(f"import os,signal; os.kill({writer['pid']},signal.SIGKILL)")
         active = lifecycle.checked(["docker", "ps", "-q", "--no-trunc",
-            "--filter", "label=com.docker.compose.project=signal-scout-bootstrap"])
+            "--filter", "label=com.docker.compose.project=" + stack.project])
         second = subprocess.run([*command, "CLI fixture success"], text=True, capture_output=True, timeout=30)
         assert second.returncode == 1 and second.stdout == ""
         assert lifecycle.checked(["docker", "ps", "-q", "--no-trunc",
-            "--filter", "label=com.docker.compose.project=signal-scout-bootstrap"]) == active
+            "--filter", "label=com.docker.compose.project=" + stack.project]) == active
         assert helper_state(stack) == {"proxy", "firewall"}
         child.send_signal(signal.SIGINT)
         output, error = child.communicate(timeout=30)

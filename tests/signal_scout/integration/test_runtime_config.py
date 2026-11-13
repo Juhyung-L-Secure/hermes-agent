@@ -13,9 +13,10 @@ settings = importlib.import_module('plugins.signal-scout.scout_runtime.settings'
 
 @pytest.fixture
 def runtime_logs(scout_stack, tmp_path):
-    volume = 'scout-config-logs-' + uuid.uuid4().hex
+    owner = uuid.uuid4().hex
+    volume = 'scout-config-logs-' + owner
     override = tmp_path / 'logs.yaml'
-    override.write_text(yaml.safe_dump({'volumes': {volume: {}}, 'services': {
+    override.write_text(yaml.safe_dump({'volumes': {volume: {'labels': {'io.signal-scout.fixture': owner}}}, 'services': {
         'scout': {'volumes': [volume + ':/var/lib/scout/logs']},
         'proxy': {'volumes': [volume + ':/var/log/scout']},
         'firewall': {'volumes': [volume + ':/var/log/scout']}}}))
@@ -23,10 +24,11 @@ def runtime_logs(scout_stack, tmp_path):
         yield override
     finally:
         scout_stack.compose('up', '-d', '--wait', '--no-build', '--pull', 'never', '--force-recreate', 'proxy', 'firewall')
-        identifier = 'signal-scout-bootstrap_' + volume
+        identifier = scout_stack.environment.volume(volume)
         existing = lifecycle.checked(['docker', 'volume', 'ls', '-q', '--filter', 'name=^' + identifier + '$'])
         if existing:
-            assert existing == identifier
+            info = json.loads(lifecycle.checked(['docker', 'volume', 'inspect', identifier]))[0]
+            assert existing == identifier and info['Labels']['io.signal-scout.fixture'] == owner
             lifecycle.checked(['docker', 'volume', 'rm', identifier])
 
 
@@ -102,7 +104,7 @@ def test_BT_006_selected_file_reaches_real_browser_without_build(scout_stack, tm
         return real_checked(command, **kwargs)
 
     monkeypatch.setattr(lifecycle, 'checked', checked)
-    config = settings.load_settings(lifecycle.CONFIG)
+    config = settings.load_settings(scout_stack.browser_config_path)
     config['browser']['command_timeout'] = 19
     config['scout_proxy']['idle_timeout'] = 37
     config['agent']['api_max_retries'] = 4
@@ -113,7 +115,7 @@ def test_BT_006_selected_file_reaches_real_browser_without_build(scout_stack, tm
     path.write_text(yaml.safe_dump(config))
     images = {name: lifecycle.checked(['docker', 'image', 'inspect', definition['image'],
                                       '--format', '{{.Id}}'])
-              for name, definition in lifecycle.BrowserRun().model['services'].items()}
+              for name, definition in scout_stack.browser_run().model['services'].items()}
     files = (*scout_stack.browser_compose_files, runtime_logs)
     with scout_stack.browser_run(compose_files=files, config_path=path, restore_helpers=True) as run:
         assert run.config['browser']['command_timeout'] == 19
@@ -149,13 +151,13 @@ def test_BT_006_selected_file_reaches_real_browser_without_build(scout_stack, tm
         assert all(next_helpers[name] != identifier for name, identifier in first_helpers.items())
     assert {name: lifecycle.checked(['docker', 'image', 'inspect', definition['image'],
                                     '--format', '{{.Id}}'])
-            for name, definition in lifecycle.BrowserRun().model['services'].items()} == images
+            for name, definition in scout_stack.browser_run().model['services'].items()} == images
 
 
 @pytest.mark.parametrize('state', ['proxy-stopped', 'firewall-stopped', 'proxy-absent'])
 def test_BT_006_actual_mixed_or_absent_helper_state_restores(scout_stack, state):
     service = state.split('-')[0]
-    original = lifecycle.BrowserRun()
+    original = scout_stack.browser_run()
     info = original.inspect_helper(service)
     lifecycle.checked(['docker', 'stop', '-t', '5', info['Id']])
     if state.endswith('absent'):
@@ -171,7 +173,7 @@ def test_BT_006_actual_mixed_or_absent_helper_state_restores(scout_stack, state)
 
 
 def test_BT_006_SR_012_headed_display_and_configuration_are_fixed(scout_stack, tmp_path, native_display, monkeypatch):
-    config=settings.load_settings(lifecycle.CONFIG)
+    config=settings.load_settings(scout_stack.browser_config_path)
     config['browser']['mode']='headed'
     path=tmp_path/'native.yaml'
     path.write_text(yaml.safe_dump(config))

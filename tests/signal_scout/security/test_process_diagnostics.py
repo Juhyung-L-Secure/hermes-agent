@@ -57,7 +57,7 @@ def test_SR_023_SR_024_real_relay_eof_while_chromium_alive_and_final_stop(scout_
         writer = writer_identity(scout_stack, run_id)
         scout_stack.probe(r"""
 import socket
-with socket.create_connection(('172.30.242.4',9223),timeout=2) as peer:
+with socket.create_connection((scout_network['browser_address'],9223),timeout=2) as peer:
     peer.shutdown(socket.SHUT_WR)
     while peer.recv(4096):
         pass

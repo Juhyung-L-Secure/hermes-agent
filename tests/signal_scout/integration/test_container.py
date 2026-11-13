@@ -23,17 +23,17 @@ def test_BT_002_container_identity_mounts_resources_and_native_status(scout_stac
         assert host["LogConfig"]["Type"] == "none"
         assert not host["PortBindings"] and not host["NetworkMode"].startswith("container:")
         assert set(info["NetworkSettings"]["Networks"]) == {
-            "signal-scout-bootstrap_restricted", "signal-scout-bootstrap_outbound",
+            scout_stack.project + "_restricted", scout_stack.project + "_outbound",
         }
-        assert info["NetworkSettings"]["Networks"]["signal-scout-bootstrap_restricted"]["IPAddress"] == "172.30.242.3"
+        assert info["NetworkSettings"]["Networks"][scout_stack.project + "_restricted"]["IPAddress"] == scout_stack.network["scout_address"]
         volumes = [m for m in info["Mounts"] if m["Type"] == "volume"]
         assert {(m["Name"], m["Destination"]) for m in volumes} == {
-            ("signal-scout-bootstrap_scout-auth", "/var/lib/scout"),
-            ("signal-scout-bootstrap_scout-logs", "/var/lib/scout/logs"),
+            (scout_stack.environment.volume("scout-auth"), "/var/lib/scout"),
+            (scout_stack.environment.volume("scout-logs"), "/var/lib/scout/logs"),
         }
         binds = [m for m in info['Mounts'] if m['Type'] == 'bind']
         assert len(binds) == 1 and binds[0]['Destination'] == '/opt/scout/config.yaml'
-        assert binds[0]['Source'] == str(ROOT / 'docker/signal-scout/config.yaml') and binds[0]['RW'] is False
+        assert binds[0]['Source'] == str(scout_stack.browser_config_path) and binds[0]['RW'] is False
         assert all(m['Type'] in {'volume', 'tmpfs', 'bind'} for m in info['Mounts'])
     finally:
         subprocess.run(["docker", "stop", "-t", "1", container], check=True, capture_output=True)
@@ -63,14 +63,14 @@ def test_BT_002_container_identity_mounts_resources_and_native_status(scout_stac
 
 def test_BT_002_hermes_direct_network_and_bootstrap_environment(scout_stack):
     with socket.socket() as server:
-        server.bind(("172.30.242.1", 0))
+        server.bind((scout_stack.network["gateway"], 0))
         server.listen()
         output = scout_stack.probe(f"""
             import os, runpy, socket, sys
             import httpx
             assert not any(key in os.environ for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
                                                          'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'))
-            with socket.create_connection(('172.30.242.1', {server.getsockname()[1]}), timeout=2):
+            with socket.create_connection((scout_network['gateway'], {server.getsockname()[1]}), timeout=2):
                 pass
             assert socket.getaddrinfo('example.com', 443, type=socket.SOCK_STREAM)
             assert httpx.get('https://example.com/', trust_env=False, timeout=15).status_code == 200
@@ -91,18 +91,18 @@ def test_BT_002_hermes_direct_network_and_bootstrap_environment(scout_stack):
 def test_BT_002_browser_direct_egress_host_lan_ipv6_and_dns_are_blocked(scout_stack):
     # A real listener distinguishes firewall denial from a closed host port.
     with socket.socket() as server:
-        server.bind(("172.30.242.1", 0))
+        server.bind((scout_stack.network["gateway"], 0))
         server.listen()
         port = server.getsockname()[1]
         with socket.create_connection(server.getsockname(), timeout=1):
             conn, _ = server.accept()
             conn.close()
-        scout_stack.probe(f"import socket; socket.create_connection(('172.30.242.1',{port}),timeout=2).close(); socket.create_connection(('1.1.1.1',443),timeout=5).close()")
+        scout_stack.probe(f"import socket; socket.create_connection((scout_network['gateway'],{port}),timeout=2).close(); socket.create_connection(('1.1.1.1',443),timeout=5).close()")
         connection, _ = server.accept()
         connection.close()
         scout_stack.exec_firewall(f"""
             import socket
-            targets = [('172.30.242.1', {port}), ('172.17.0.1', 80),
+            targets = [(scout_network['gateway'], {port}), ('172.17.0.1', 80),
                        ('192.168.1.1', 80), ('169.254.169.254', 80),
                        ('1.1.1.1', 443), ('127.0.0.1', 80), ('::1', 80),
                        ('2606:4700:4700::1111', 443), ('fc00::1', 80)]
@@ -136,9 +136,9 @@ def test_BT_002_proxy_denies_private_hosts_ports_and_protocols(scout_stack):
         config = load_settings()
         # DNS denial can consume its full allowance; leave 2s for reset delivery/scheduling.
         response_timeout = config['scout_proxy']['dns_timeout'] + 2
-        proxy = ('172.30.242.2', 3128)
+        proxy = (scout_network['proxy_address'], 3128)
         targets = ['does-not-exist.invalid:443',
-                   '127.0.0.1:443', '172.30.242.1:443', '169.254.169.254:443',
+                   '127.0.0.1:443', scout_network['gateway']+':443', '169.254.169.254:443',
                    '[::1]:443', '[fc00::1]:443', 'chatgpt.com:80', 'user@chatgpt.com:443']
         for target in targets:
             with socket.create_connection(proxy, timeout=3) as sock:
@@ -163,7 +163,7 @@ def test_BT_002_proxy_denies_private_hosts_ports_and_protocols(scout_stack):
 def test_BT_002_proxy_accepts_browser_only(scout_stack):
     scout_stack.probe(r"""
         import socket
-        with socket.create_connection(('172.30.242.2',3128),timeout=2) as client:
+        with socket.create_connection((scout_network['proxy_address'],3128),timeout=2) as client:
             client.sendall(b'GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n')
             try:
                 assert client.recv(4096) == b''
@@ -172,7 +172,7 @@ def test_BT_002_proxy_accepts_browser_only(scout_stack):
     """)
     scout_stack.exec_firewall(r"""
         import socket, ssl
-        with socket.create_connection(('172.30.242.2',3128),timeout=15) as client:
+        with socket.create_connection((scout_network['proxy_address'],3128),timeout=15) as client:
             client.sendall(b'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n')
             assert b' 200 ' in client.recv(4096).split(b'\r\n',1)[0]
             with ssl.create_default_context().wrap_socket(client,server_hostname='example.com') as tls:

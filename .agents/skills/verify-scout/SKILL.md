@@ -24,6 +24,14 @@ Runtime and browser routes require the following:
 - No active or leftover Scout/browser container. One Scout run at a time. Do not drive someone else's browser or run Docker tests concurrently with a mission.
 - No model credentials needed for status, deterministic smoke, spec checks, or mapped offline integration tests. Do not run `login` or `chat` as a setup shortcut.
 
+## Named-worker verification
+
+When verifying a named worker, use the project adapter in `docker/signal-scout/worker_env.py`. Read the named-worker section in `docker/signal-scout/README.md`. Pass `--worker FILE` or use the descriptor exported by the worker CLI. Run `prepare`, then explicit `build`, `smoke`, and scoped `test` operations. Do not run the default Compose build from another worktree.
+
+Pass the prepared environment file to `verify.py` with `--environment FILE`. Pass the same file to Docker tests with `--scout-environment=FILE`. Linked-worktree Docker fixtures reject an omitted environment. Inspect collected `-k` selections before execution. For two-worker acceptance, add `--scout-peer-environment=FILE` to `tests/signal_scout/integration/test_worker_environment.py`. Build both unique image sets first. The test opens two browsers, stops one environment, and checks that the second browser still navigates. It uses no model.
+
+Each environment has one active browser or mission. Separate environments use separate locks and resources, while host capacity remains shared. Stop only the selected environment through `worker_env.py stop`. Preserve existing default-project and unrelated containers, images, networks, and volumes.
+
 ## How to Run
 
 For spec-only changes, run [spec-traceability.md](features/spec-traceability.md) instead of the Docker helper. The launch, doctor, smoke, and container cleanup procedures below apply to runtime/browser routes.

@@ -218,7 +218,7 @@ def test_SR_003_proxy_firewall_events_persist_after_replacement(scout_stack):
         import socket
         for request in (b'GET http://127.0.0.1/secret-url-poison HTTP/1.1\r\nHost: x\r\nCookie: secret-cookie-poison\r\n\r\n',
                         b'CONNECT 127.0.0.1:9222 HTTP/1.1\r\nHost: x\r\n\r\n'):
-            with socket.create_connection(('172.30.242.2', 3128), timeout=2) as connection:
+            with socket.create_connection((scout_network['proxy_address'], 3128), timeout=2) as connection:
                 connection.sendall(request)
                 try:
                     assert not connection.recv(4096)
@@ -242,7 +242,7 @@ def test_SR_003_proxy_firewall_events_persist_after_replacement(scout_stack):
     for service in ('proxy', 'firewall'):
         identity = scout_stack.compose('ps', '-q', service)
         info = json.loads(subprocess.check_output(['docker', 'inspect', identity]))[0]
-        assert any(mount['Name'] == 'signal-scout-bootstrap_scout-logs'
+        assert any(mount['Name'] == scout_stack.environment.volume('scout-logs')
                    and mount['Destination'] == '/var/log/scout' for mount in info['Mounts'] if mount['Type'] == 'volume')
 
 
@@ -321,7 +321,7 @@ def test_SR_003_proxy_write_failure_does_not_disable_public_access_or_private_de
         scout_stack.exec_firewall(r"""
             import socket, ssl
             for host in ('127.0.0.1', 'example.com'):
-                with socket.create_connection(('172.30.242.2', 3128), timeout=10) as connection:
+                with socket.create_connection((scout_network['proxy_address'], 3128), timeout=10) as connection:
                     connection.sendall(f'CONNECT {host}:443 HTTP/1.1\r\nHost: {host}\r\n\r\n'.encode())
                     if host == '127.0.0.1':
                         try:
