@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from . import browser_tools
+from . import browser_tools, reporting
 from .scout_runtime import model_requests, research_context
 
 
@@ -39,4 +39,5 @@ def register(ctx):
     )
     browser_tools.register(ctx)
     model_requests.register(ctx)
+    reporting.register(ctx)
     ctx.register_skill("browser-research", Path(__file__).parent / "skills/browser-research/SKILL.md")

@@ -25,37 +25,64 @@ def research(request, config, console):
     adapter = plugin.browser_tools
     research = plugin.research_context.ResearchContext()
     provider, model = config["model"]["provider"], config["model"]["default"]
-    runtime = resolve_runtime_provider(requested=provider, target_model=model)
     control = MissionControl(config["scout_mission"])
-    agent = AIAgent(model=model, provider=provider, requested_provider=provider,
-        api_mode=runtime["api_mode"], base_url=runtime["base_url"], api_key=runtime["api_key"],
-        credential_pool=runtime.get("credential_pool"), enabled_toolsets=["signal_scout_browser"],
-        reasoning_config={"effort": config["agent"]["reasoning_effort"]},
-        max_iterations=config["scout_mission"]["research_model_requests"] + config["scout_mission"]["finalization_model_requests"], run_budget_seconds=0, fallback_model=[],
-        quiet_mode=True, save_trajectories=False, skip_context_files=True,
-        skip_memory=True, skip_background_review=True, step_callback=console.step,
-        status_callback=console.status, tool_start_callback=console.tool_start,
-        tool_complete_callback=console.tool_complete)
-    try:
-        agent.suppress_status_output = True
-        console.progress("Scout mission started. Model %s. Research skill loaded.", model)
-        with Browser(config) as browser:
-            session = browser.session()
-            with research.bind(agent, max_attempts=config["agent"]["api_max_retries"], control=control), \
-                 adapter.bind_browser(session, on_fatal=partial(agent.interrupt, hard_cancel=True),
-                                      action_reference=lambda: research.action_reference, control=control):
-                result = research.turn(request.text)
-                return control.finish(result)
-    except KeyboardInterrupt:
-        agent.interrupt(hard_cancel=True)
-        raise
-    except Exception:
-        import logging
+    with plugin.reporting.MissionReports(request.text, config['scout_reporting'], console) as reports:
+        agent = None
+        result = None
+        failure_reason = None
+        cancelled = False
+        try:
+            runtime = resolve_runtime_provider(requested=provider, target_model=model)
+            agent = AIAgent(model=model, provider=provider, requested_provider=provider,
+                api_mode=runtime["api_mode"], base_url=runtime["base_url"], api_key=runtime["api_key"],
+                credential_pool=runtime.get("credential_pool"),
+                enabled_toolsets=["signal_scout_browser", "signal_scout_reporting"],
+                reasoning_config={"effort": config["agent"]["reasoning_effort"]},
+                max_iterations=config["scout_mission"]["research_model_requests"] + config["scout_mission"]["finalization_model_requests"],
+                run_budget_seconds=0, fallback_model=[], quiet_mode=True, save_trajectories=False,
+                skip_context_files=True, skip_memory=True, skip_background_review=True,
+                step_callback=console.step, status_callback=console.status,
+                tool_start_callback=reports.callback('tool_start'), tool_complete_callback=reports.callback('tool_complete'))
+            agent.suppress_status_output = True
+            console.progress("Scout mission started. Model %s. Research skill loaded.", model)
+            with reports.bind(agent), Browser(config) as browser:
+                session = browser.session()
+                reports.watch_page(browser.observe_selected_page)
+                with research.bind(agent, max_attempts=config["agent"]["api_max_retries"], control=control, reports=reports), \
+                     adapter.bind_browser(session, on_fatal=partial(agent.interrupt, hard_cancel=True),
+                                          action_reference=lambda: research.action_reference, control=control):
+                    result = control.finish(research.turn(request.text))
+        except KeyboardInterrupt:
+            if agent is not None:
+                agent.interrupt(hard_cancel=True)
+            cancelled = True
+        except Exception:
+            import logging
 
-        logging.getLogger(__name__).exception("Scout native research failed")
-        return control.finish()
-    finally:
-        agent.close()
+            logging.getLogger(__name__).exception("Scout native research failed")
+            failure_reason = 'Native research failed.'
+            control.require_report(failure_reason)
+            result = control.finish(result)
+        finally:
+            if agent is not None:
+                try:
+                    agent.close()
+                except KeyboardInterrupt:
+                    agent.interrupt(hard_cancel=True)
+                    cancelled = True
+                except Exception:
+                    import logging
+
+                    logging.getLogger(__name__).exception('Scout agent cleanup failed')
+                    failure_reason = 'Native agent cleanup failed.'
+                    control.require_report(failure_reason)
+                    result = control.finish(result)
+        if cancelled:
+            reports.finish('cancelled', 'Operator cancellation.', (result or {}).get('final_response'))
+            raise KeyboardInterrupt
+        outcome = 'completed' if MissionOutcome.from_native(result) == MissionOutcome.SUCCESS else 'incomplete'
+        reports.finish('failed' if failure_reason else outcome, failure_reason or control.reason or '', result.get('final_response'))
+        return result
 
 
 def main(argv=None):

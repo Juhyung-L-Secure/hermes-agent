@@ -43,7 +43,7 @@ def test_MI_035_native_outcome_requires_complete_nonempty_answer(value, expected
 def test_MI_032_invalid_request_fails_before_docker(monkeypatch, capsys, text):
     monkeypatch.setattr(host, "BrowserRun", lambda *_args, **_kwargs: pytest.fail("Invalid request reached Docker"))
     with pytest.raises(SystemExit) as exit:
-        host.main([text])
+        host.main(["--config", str(ROOT / "docker/signal-scout/config.yaml"), text])
     assert exit.value.code == 2
     assert "Research request must be nonempty." in capsys.readouterr().err
 
@@ -112,7 +112,7 @@ def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(na
     monkeypatch.setattr(hermes_cli.runtime_provider, "resolve_runtime_provider", lambda **_: {
         "provider":config["model"]["provider"], "api_mode":"chat_completions", "base_url":"https://offline.test", "api_key":"offline"})
     monkeypatch.setattr(browser_module, "Browser", lambda config: nullcontext(SimpleNamespace(
-        session=lambda: gate)))
+        session=lambda: gate, observe_selected_page=lambda _timeout: {'url': None})))
     class Agent:
         session_id = 'fixture-agent'
         valid_tool_names = {"browser_scout"}
@@ -145,7 +145,7 @@ def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(na
     assert guide not in captured['role']
     assert captured["feedback"] == {**result,"data":{**result["data"],"action_reference":guide}}
     assert captured["closed"] and gate.closed
-    assert captured["options"]["enabled_toolsets"] == ["signal_scout_browser"]
+    assert captured["options"]["enabled_toolsets"] == ["signal_scout_browser", "signal_scout_reporting"]
 
 
 def test_MI_034_native_console_preserves_saved_handlers_levels_redaction_and_traceback(tmp_path):

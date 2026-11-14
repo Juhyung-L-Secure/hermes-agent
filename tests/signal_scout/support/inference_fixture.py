@@ -65,11 +65,11 @@ def _send(self, request, **kwargs):
     body = json.loads(request.content)
     _main_calls += 1
     names = [item["name"] for item in body["tools"]]
-    assert names == ["browser_scout"], names
+    assert names == ["browser_scout", "scout_report_blocker"], names
     if _main_calls == 1:
         assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0), "Research inherited a process alarm"
         initial = json.dumps(body["input"], ensure_ascii=False)
-        for scenario in ("success", "exhaust", "fatal", "blocked", "cancel", "headed", "startupfail", "budgetsuccess", "budgetexhaust"):
+        for scenario in ("success", "exhaust", "fatal", "blocked", "cancel", "headed", "startupfail", "budgetsuccess", "budgetexhaust", "reporting"):
             if "CLI fixture " + scenario in initial:
                 _scenario = scenario
                 break
@@ -88,6 +88,8 @@ def _send(self, request, **kwargs):
             logger.exception("fixture native diagnostic")
         if _scenario in {"cancel", "headed"}:
             time.sleep(90)
+        if _scenario == 'reporting':
+            time.sleep(0.3)
         if _scenario == "fatal":
             import importlib
             evidence = importlib.import_module('plugins.signal-scout.scout_runtime.browser.session')
@@ -102,6 +104,23 @@ def _send(self, request, **kwargs):
             adapter = get_plugin_manager()._plugins['signal-scout'].module.browser_tools
             adapter._binding.session._permissions['navigate'] = 'blocked'
         return _reply(request, body, [_tool("navigate", {"url": "http://public.test/cli-mission"}, "Read controlled research source")])
+    if _scenario == 'reporting':
+        time.sleep(0.25)
+        if _main_calls == 2:
+            assert _result(body)['status'] == 'success'
+            item = {'type': 'function_call', 'id': 'blocker-set', 'call_id': 'blocker-set',
+                'name': 'scout_report_blocker', 'arguments': json.dumps({
+                    'operation': 'set', 'key': 'editor-login', 'message': 'Editor login required.'}), 'status': 'completed'}
+            return _reply(request, body, [item])
+        outputs = [item for item in body['input'] if item.get('type') == 'function_call_output']
+        assert json.loads(outputs[-1]['output'])['status'] == 'success', outputs[-1]
+        if _main_calls == 3:
+            item = {'type': 'function_call', 'id': 'blocker-clear', 'call_id': 'blocker-clear',
+                'name': 'scout_report_blocker', 'arguments': json.dumps({
+                    'operation': 'clear', 'key': 'editor-login'}), 'status': 'completed'}
+            return _reply(request, body, [item])
+        assert _main_calls == 4
+        return _reply(request, body, [_message('Controlled rice findings. Irrigation and cultivation supported staple use.')])
     latest = _result(body)
     if _scenario == 'fatal':
         assert latest['status'] == 'incomplete'
