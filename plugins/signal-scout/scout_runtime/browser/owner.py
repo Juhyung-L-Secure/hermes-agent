@@ -1,8 +1,13 @@
 
+from datetime import datetime, timezone
+import json
+import logging
 import os
 from pathlib import Path
 import re
+import socket
 import threading
+import time
 import uuid
 
 from .control import discover
@@ -116,6 +121,60 @@ class Browser:
         elif target_id is not None and target_id != self._session._selected:
             raise ValueError("Invalid trusted browser gate binding.")
         return self._session
+
+    def observe_selected_page(self, timeout):
+        from websockets.sync.client import connect
+
+        unavailable = {'url': None, 'observed_at': None, 'state': 'unavailable'}
+        root = self._session
+        if root is None or not self.ready or self.failed:
+            return unavailable
+        owner = root._requests
+        lock = owner.lock if owner is not None else threading.Lock()
+        deadline = time.monotonic() + timeout
+        connection = None
+        try:
+            if not lock.acquire(timeout=max(0, deadline - time.monotonic())):
+                raise TimeoutError('Selected-page owner busy.')
+            try:
+                identity = self.endpoint, self.generation, root._selected
+                active = owner is not None and owner.active is not None
+                recovering = owner is not None and bool(owner.repair_pending or owner.remote_pending)
+            finally:
+                lock.release()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Selected-page deadline reached.')
+            connection = connect(identity[0], open_timeout=remaining, close_timeout=remaining, proxy=None, max_size=2**20)
+            connection.socket.settimeout(max(0.001, deadline - time.monotonic()))
+            connection.send(json.dumps({'id': 1, 'method': 'Target.getTargets'}))
+            while True:
+                packet = json.loads(connection.recv(timeout=max(0, deadline - time.monotonic())))
+                if packet.get('id') != 1:
+                    continue
+                target = next(target for target in packet['result']['targetInfos'] if target['targetId'] == identity[2])
+                if not isinstance(target['url'], str):
+                    raise ValueError('Invalid selected-page URL.')
+                if not lock.acquire(timeout=max(0, deadline - time.monotonic())):
+                    raise TimeoutError('Selected-page publication busy.')
+                try:
+                    if identity != (self.endpoint, self.generation, root._selected) or root._requests is not owner:
+                        return unavailable
+                    active |= owner is not None and owner.active is not None
+                finally:
+                    lock.release()
+                return {'url': target['url'], 'observed_at': datetime.now(timezone.utc).isoformat(),
+                        'state': 'last_known' if active else 'current', 'recovering': recovering}
+        except Exception:
+            logging.getLogger(__name__).warning('Scout report selected-page observation failed', exc_info=True)
+            return unavailable
+        finally:
+            if connection is not None:
+                try:
+                    connection.socket.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                connection.socket.close()
 
     def close(self):
         """Release native session transport; host lifecycle removes browser/profile."""

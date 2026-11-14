@@ -15,7 +15,9 @@ class _Binding:
     max_attempts: int
     control: object = None
     prepare: object = None
+    reports: object = None
     attempts: dict[str, int] = field(default_factory=dict)
+    dispatched: set = field(default_factory=set)
     stopped: bool = False
 
 
@@ -34,9 +36,9 @@ _request_attempt = ContextVar('scout_model_request_attempt', default=None)
 
 
 @contextmanager
-def bind_model_requests(agent, *, max_attempts, control=None, prepare=None):
+def bind_model_requests(agent, *, max_attempts, control=None, prepare=None, reports=None):
     global _binding
-    binding = _Binding(agent, max_attempts, control, prepare)
+    binding = _Binding(agent, max_attempts, control, prepare, reports)
     with _binding_lock:
         if _binding is not None:
             raise RuntimeError('A Scout model request budget is already bound.')
@@ -73,6 +75,20 @@ def _execute(*, request, next_call, session_id='', api_request_id='', **context)
     if binding.control is not None and not binding.control.before_model_request(api_request_id):
         binding.agent.interrupt(hard_cancel=True)
         return None
+    key = (session_id, api_request_id, number)
+
+    def dispatch():
+        with _binding_lock:
+            binding.dispatched.add(key)
+        if binding.reports is not None:
+            binding.reports.model(key, 'started')
+        try:
+            return next_call(request)
+        except Exception:
+            if binding.reports is not None:
+                binding.reports.model(key, 'failed')
+            raise
+
     try:
         if binding.control is not None and binding.control.mode == 'report_only':
             from agent.deadline import run_bounded_sync
@@ -84,16 +100,17 @@ def _execute(*, request, next_call, session_id='', api_request_id='', **context)
             if remaining <= 0:
                 expire()
                 return None
-            bounded = run_bounded_sync(lambda: next_call(request), remaining,
+            bounded = run_bounded_sync(dispatch, remaining,
                                        label='scout-finalization-request', on_timeout=expire)
             return None if bounded.timed_out else bounded.value
-        return next_call(request)
+        return dispatch()
     except Exception:
         _request_attempt.set(replace(attempt, exc_info=sys.exc_info()))
         raise
 
 
 def _on_error(*, session_id='', api_request_id='', retryable=None, **_):
+    _report_response(session_id, api_request_id, 'failed')
     attempt = _request_attempt.get()
     _request_attempt.set(None)
     if (attempt is None or attempt.session_id != session_id
@@ -112,6 +129,23 @@ def _on_error(*, session_id='', api_request_id='', retryable=None, **_):
                      session_id, api_request_id, attempt.number, exc_info=attempt.exc_info)
 
 
+def _report_response(session_id, request_id, state, usage=None):
+    attempt = _request_attempt.get()
+    with _binding_lock:
+        binding = _binding
+        if (binding is not None and binding.reports is not None and attempt is not None
+                and attempt.binding is binding and attempt.session_id == session_id
+                and attempt.api_request_id == request_id):
+            key = (session_id, request_id, attempt.number)
+            if key in binding.dispatched:
+                binding.reports.model(key, state, usage)
+
+
+def _on_response(*, session_id='', api_request_id='', usage=None, **_):
+    _report_response(session_id, api_request_id, 'completed', usage)
+
+
 def register(ctx):
     ctx.register_middleware('llm_execution', _execute)
     ctx.register_hook('api_request_error', _on_error)
+    ctx.register_hook('post_api_request', _on_response)

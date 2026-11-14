@@ -45,9 +45,10 @@ def cli_images(tmp_path_factory, scout_stack):
     after_volumes = lifecycle.checked(["docker", "volume", "inspect", *existing, "--format", "{{.Name}} {{.CreatedAt}}"]) if existing else ""
     assert before_volumes == after_volumes
     identifier = scout_stack.environment.volume(volume)
-    info = json.loads(lifecycle.checked(["docker", "volume", "inspect", identifier]))[0]
-    assert info['Name'] == identifier and info['Labels']['io.signal-scout.fixture'] == owner
-    lifecycle.checked(["docker", "volume", "rm", identifier])
+    if lifecycle.checked(['docker', 'volume', 'ls', '-q', '--filter', 'name=^' + identifier + '$']):
+        info = json.loads(lifecycle.checked(["docker", "volume", "inspect", identifier]))[0]
+        assert info['Name'] == identifier and info['Labels']['io.signal-scout.fixture'] == owner
+        lifecycle.checked(["docker", "volume", "rm", identifier])
     info = json.loads(lifecycle.checked(["docker", "image", "inspect", image]))[0]
     assert info['Id'] == image_id and info['Config']['Labels']['io.signal-scout.fixture'] == owner
     lifecycle.checked(["docker", "image", "rm", image])

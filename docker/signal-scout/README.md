@@ -46,7 +46,7 @@ Build once when migrating to runtime configuration, or after source, dependencie
 
 ```bash
 docker compose -f docker/signal-scout/compose.yaml build scout browser proxy
-.venv/bin/python docker/signal-scout/mission_run.py "Research why rice became a staple food. Cite sources actually consulted."
+.venv/bin/python docker/signal-scout/mission_run.py "Research why rice became a staple food."
 .venv/bin/python docker/signal-scout/mission_run.py --verbose "Research the history of bacon."
 ```
 
@@ -59,6 +59,16 @@ The mission exposes only `browser_scout`, preloads the full registered `signal-s
 For local headed debugging, set `browser.mode: headed` in `docker/signal-scout/config.yaml`, then invoke the same mission command. The next run captures that setting without rebuilding images. Chromium stays in its container and opens a native WSLg window. The host resolves the standard `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` environment to an existing WSLg socket. Missing or invalid display fails startup without changing modes. Restore `browser.mode: headless` for production. Headless operation does not require WSLg or a host display.
 
 Select another operating file with `--config /absolute/path/scout.yaml`. Repeated `--compose-file PATH` arguments apply explicit operator overrides in merge order, with the base Compose file first. Each process parses its supplied operating file at entry. Missing or malformed raw settings fail before work. Another active or leftover Scout/browser prevents startup. Host death, SIGKILL, and Docker loss can prevent cleanup. Durable missions, saved stop requests, resume, and Discord remain separate work.
+
+## Mission reports
+
+Each foreground mission prints its report directory on stderr. Files remain in `/var/lib/scout/signal-scout/missions/<mission-id>/` on the persistent Scout auth volume after the mission container exits. Starting another mission creates a different directory and preserves previous reports. Discord is not required.
+
+Periodic reports use `periodic/000001.json` and `periodic/000001.md`, followed by numbered pairs. Each report contains Current page, Operational health, Token usage, and Blockers. The timer defaults to 900 seconds. Model and browser callbacks supply metrics without another model request. Token counts cover observed main-model provider responses, not account quota. Missing, failed, or pending request usage is labeled unavailable or partial.
+
+The mission-only `scout_report_blocker` tool sets and clears researcher-reported website blockers. Runtime blockers remain code-owned. The final `report.json` and `report.md` record the goal, outcome, stop reason, available findings, and measured totals. Research instructions request findings, conclusions, useful recommendations, and gaps without citations. The formatter preserves the model answer and adds no reference list. Handled cancellation writes known terminal state without another model call.
+
+Configure `scout_reporting.interval_seconds`, `page_timeout_seconds`, and `shutdown_timeout_seconds` in the operating file. Defaults are 900, 2, and 5 seconds. The page observer uses a separate read-only browser connection. File writes replace complete documents independently. Storage failure appears in native logs and stderr. Process or host loss can prevent final output.
 
 ## Ownership and lifetime
 

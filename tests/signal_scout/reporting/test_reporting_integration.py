@@ -1,0 +1,156 @@
+import json
+from pathlib import Path
+import signal
+import subprocess
+import sys
+
+import yaml
+
+from tests.signal_scout.support.mission import assert_clean, receipt, wait_pending
+from tests.signal_scout.support.browser import IMPORT
+
+
+def _saved(stack, cli_images):
+    code = """import json
+from pathlib import Path
+root=Path('/var/lib/scout/signal-scout/missions')
+print(json.dumps({p.name: {str(f.relative_to(p)): f.read_text() for f in p.rglob('*') if f.is_file()} for p in (root.iterdir() if root.exists() else [])}))
+"""
+    return json.loads(stack.compose('run', '--rm', '--no-deps', '-T', '--entrypoint', 'python',
+        'scout', '-c', code, compose_command=[*stack.compose_command, '-f', str(cli_images)]))
+
+
+def test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions(cli_stack, cli_images, tmp_path):
+    stack, command, _counts, _baseline = cli_stack
+    config = yaml.safe_load(stack.browser_config_path.read_bytes())
+    config['scout_reporting'] = {'interval_seconds': 0.1, 'page_timeout_seconds': 0.2, 'shutdown_timeout_seconds': 2}
+    operating_file = tmp_path / 'reporting.yaml'
+    operating_file.write_text(yaml.safe_dump(config))
+    command = list(command)
+    command[command.index('--config') + 1] = str(operating_file)
+    result = subprocess.run([*command, 'CLI fixture reporting'], text=True, capture_output=True, timeout=120)
+    receipt(tmp_path, result)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == 'Controlled rice findings. Irrigation and cultivation supported staple use.'
+    assert 'Current page:' in result.stderr and 'Operational health:' in result.stderr
+    first = _saved(stack, cli_images)
+    assert len(first) == 1
+    first_id, files = next(iter(first.items()))
+    final = json.loads(files['report.json'])
+    assert final['outcome'] == 'completed' and final['goal'] == 'CLI fixture reporting'
+    assert final['dashboard']['operational_health'] == {
+        'state': 'Completed', 'model_calls': 4, 'technical_errors': 0, 'retries': 0}
+    assert final['dashboard']['token_usage']['mission'] == {'reported_tokens': 56, 'status': 'reported'}
+    assert final['dashboard']['blockers'] == []
+    periodic = [json.loads(text) for name, text in files.items() if name.startswith('periodic/') and name.endswith('.json')]
+    assert len(periodic) >= 2
+    assert any(value['current_page']['url'] == 'http://public.test/cli-mission' for value in periodic)
+    assert any(value['blockers'] == [{'origin': 'researcher', 'id': 'editor-login', 'message': 'Editor login required.'}]
+               for value in periodic)
+    assert '## References' not in files['report.md'] and '## Sources' not in files['report.md']
+    assert_clean(stack)
+    second = subprocess.run([*command, 'CLI fixture blocked'], text=True, capture_output=True, timeout=120)
+    assert second.returncode == 0, second.stderr
+    saved = _saved(stack, cli_images)
+    assert len(saved) == 2 and saved[first_id] == files
+    second_files = next(value for key, value in saved.items() if key != first_id)
+    assert json.loads(second_files['report.json'])['outcome'] == 'completed'
+    assert_clean(stack)
+
+
+def test_RP_030_RP_036_actual_cancel_and_model_failure_save_truthful_terminal_reports(cli_stack, cli_images, tmp_path):
+    stack, command, _counts, _baseline = cli_stack
+    before = set(_saved(stack, cli_images))
+    child = subprocess.Popen([*command, 'CLI fixture cancel'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, start_new_session=True)
+    prefix = ''
+    try:
+        prefix = wait_pending(child)
+        child.send_signal(signal.SIGINT)
+        output, error = child.communicate(timeout=30)
+        assert child.returncode == 130 and output == '', prefix + error
+        receipt(tmp_path, subprocess.CompletedProcess(command, child.returncode, output, prefix + error))
+    finally:
+        if child.poll() is None:
+            child.send_signal(signal.SIGINT)
+            child.communicate(timeout=30)
+    saved = _saved(stack, cli_images)
+    added = set(saved) - before
+    assert len(added) == 1
+    value = json.loads(saved[added.pop()]['report.json'])
+    assert value['outcome'] == 'cancelled' and value['findings'] == 'No completed findings available.'
+    assert value['dashboard']['operational_health']['model_calls'] <= 1
+    before = set(saved)
+    result = subprocess.run([*command, 'CLI fixture startupfail'], text=True, capture_output=True, timeout=120)
+    assert result.returncode == 1, result.stderr
+    saved = _saved(stack, cli_images)
+    added = set(saved) - before
+    assert len(added) == 1
+    final = json.loads(saved[added.pop()]['report.json'])
+    assert final['outcome'] == 'incomplete'
+    assert final['dashboard']['operational_health']['technical_errors'] == 1
+    assert final['dashboard']['token_usage']['mission']['status'] == 'unavailable'
+    assert_clean(stack)
+
+
+def test_RP_034_native_retry_metrics_match_actual_cli_attempts(cli_stack, cli_images, tmp_path):
+    stack, command, _counts, _baseline = cli_stack
+    before = set(_saved(stack, cli_images))
+    result = subprocess.run([*command, 'CLI fixture success'], text=True, capture_output=True, timeout=180)
+    receipt(tmp_path, result)
+    assert result.returncode == 0, result.stderr
+    saved = _saved(stack, cli_images)
+    added = set(saved) - before
+    assert len(added) == 1
+    final = json.loads(saved[added.pop()]['report.json'])
+    assert final['dashboard']['operational_health'] == {
+        'state': 'Completed', 'model_calls': 5, 'technical_errors': 1, 'retries': 1}
+    assert final['dashboard']['token_usage']['mission'] == {'reported_tokens': 56, 'status': 'partial'}
+    assert_clean(stack)
+
+
+def test_RP_033_live_page_observer_redirect_tab_and_independent_action_socket(fixture_web):
+    stack, _records, _counts, _baseline = fixture_web
+    code = IMPORT + r'''
+import threading
+with Browser(config) as browser:
+    session=browser.session()
+    result=session.request({'action':'navigate','args':{'url':'http://public.test/redirect/http://public.test/gate'}})
+    assert result['status']=='success',result
+    before=session._cdp
+    observed=browser.observe_selected_page(2)
+    assert observed['url']=='http://public.test/gate' and observed['state']=='current',observed
+    assert session._cdp is before
+    snapshot=result['data']['snapshot']
+    row=next(row for row in snapshot.splitlines() if '"Open popup"' in row and '[@s' in row)
+    ref=row.rsplit('[',1)[1][:-1]
+    result=session.request({'action':'click','args':{'ref':ref}})
+    assert result['status']=='success',result
+    tabs=session.request({'action':'list_tabs','args':{}})['data']['tabs']
+    popup=next(tab for tab in tabs if tab['url']=='http://public.test/gate-popup')
+    result=session.request({'action':'switch_tab','args':{'target_id':popup['target_id']}})
+    assert result['status']=='success',result
+    assert browser.observe_selected_page(2)['url']=='http://public.test/gate-popup'
+    prior=browser.observe_selected_page(2)
+    entered,release=threading.Event(),threading.Event()
+    native=type(session)._dispatch
+    def paused(self,proposal):
+        entered.set()
+        assert release.wait(3)
+        return native(self,proposal)
+    type(session)._dispatch=paused
+    results=[]
+    thread=threading.Thread(target=lambda:results.append(session.request({'action':'snapshot','args':{}})))
+    thread.start()
+    assert entered.wait(3)
+    try:
+        observed=browser.observe_selected_page(2)
+        assert observed['url']==prior['url'] and observed['state']=='last_known',observed
+    finally:
+        release.set()
+        thread.join(5)
+        type(session)._dispatch=native
+    assert not thread.is_alive() and results[0]['status']=='success',results
+    print('independent-page-observer-verified')
+'''
+    assert stack.browser_probe(code, timeout=90).endswith('independent-page-observer-verified')

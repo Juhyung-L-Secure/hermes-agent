@@ -101,7 +101,7 @@ class ResearchContext:
         return self._good.reference
 
     @contextmanager
-    def bind(self, agent, *, max_attempts, control):
+    def bind(self, agent, *, max_attempts, control, reports=None):
         if self._agent is not None:
             raise RuntimeError('Scout research context is already bound.')
         self._agent, self._control = agent, control
@@ -117,7 +117,7 @@ class ResearchContext:
         agent.event_callback = event
         try:
             with model_requests.bind_model_requests(agent, max_attempts=max_attempts,
-                                                    control=control, prepare=self._prepare):
+                                                    control=control, prepare=self._prepare, reports=reports):
                 yield self
         finally:
             self._agent = self._control = None

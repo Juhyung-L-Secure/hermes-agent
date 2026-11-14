@@ -6,13 +6,39 @@
     {
       "id": "RP_030",
       "subfeature": "reporting",
-      "title": "Terminal surfing report",
-      "contract": "When a mission completes, reaches a safety or usage boundary, receives a stop request, or encounters a blocking failure, Signal Scout deterministically writes report.json and report.md under the plugin-owned mission directory. Reports contain stop reason, measurement status, tool-call count, coverage gaps, findings with evidence IDs, evidence index, confidence and limitations, unresolved questions, recommended next steps, and audit summary. Competitor matrices, demand examples, and ranked opportunities appear only when structured records exist; missing analysis remains empty or unknown.",
+      "title": "Saved final mission report",
+      "contract": "When a foreground research mission completes, enters bounded finalization, fails after reporting starts, or receives a handled stop request, Scout writes report.json and report.md in its private per-mission output directory. The final report records the original goal, outcome and stop reason, available research findings or an explicit unavailable result, limitations and measured execution totals. Main research guidance requests a citation-free final answer; the deterministic report formatter adds no citations, reference list or evidence index and does not invent missing findings. Existing bounded finalization and no-extra-inference operator cancellation behavior remain intact. Abrupt process or host loss cannot guarantee a final write.",
       "requiredCoverage": [
         "unit",
         "e2e"
       ],
-      "coverage": [],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_030_RP_036_distinct_private_missions_and_handled_cancellation"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_030_incomplete_without_explicit_reason_never_claims_completion"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_030_cleanup_failure_preserves_findings_and_terminal_failure"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_030_RP_036_actual_cancel_and_model_failure_save_truthful_terminal_reports"
+        }
+      ],
       "otherCoverage": [],
       "blocker": ""
     },
@@ -26,6 +52,177 @@
         "e2e"
       ],
       "coverage": [],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "RP_033",
+      "subfeature": "dashboard",
+      "title": "Periodic operational dashboard",
+      "contract": "While a foreground mission is active, Scout publishes a dashboard at a configurable interval, initially 900 seconds, including Current page, Operational health, Token usage and Blockers. The periodic report uses program-observed events and explicit researcher blocker updates without additional reporting inference. Selected-tab URL comes from actual browser observation, not requested URLs; unavailable or last-known page information is labeled with its observation time. Reports cannot commandeer or interleave the browser action control connection. Publication stops before final output and cannot write another periodic report after finalization.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_033_RP_034_periodic_intervals_pending_usage_and_terminal_order"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_033_RP_035_multiline_blocker_stays_inside_dashboard_section"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_033_invalid_reporting_settings_rejected"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_033_reporting_interval_configured_through_parser"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_033_non_mapping_yaml_root_has_canonical_settings_error"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_page_observer.py",
+          "test": "test_RP_033_observer_discards_browser_identity_change"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_page_observer.py",
+          "test": "test_RP_033_observer_owner_lock_has_bounded_admission"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_033_live_page_observer_redirect_tab_and_independent_action_socket"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "RP_034",
+      "subfeature": "measurements",
+      "title": "Truthful mission and interval metrics",
+      "contract": "Reporting counts dispatched application-level model attempts, request retries and model or browser-control failures for the current mission without counting repeated log lines. A failed application request followed by one successful retry records two calls, one technical error and one retry. Website content such as 404 or CAPTCHA is not automatically an infrastructure failure. Token totals use observed provider usage and preserve interval and mission totals, including relevant context compression or finalization usage when observable through the supported hooks. Missing or unreported usage is labeled unavailable or partial rather than zero, billing or remaining account allowance. Activity state reflects observed runtime phase, not inferred page health.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_034_native_attempt_hooks_count_retry_once_and_ignore_unadmitted"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_033_RP_034_periodic_intervals_pending_usage_and_terminal_order"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_034_RP_035_normal_page_conditions_not_technical_failures"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_034_native_retry_metrics_match_actual_cli_attempts"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "RP_035",
+      "subfeature": "blockers",
+      "title": "Explicit current blocker updates",
+      "contract": "The mission researcher can set and resolve website blockers through a structured mission-scoped reporting interface. Code reports known runtime blockers separately from researcher observations. Resolved blockers disappear from subsequent dashboards and no active entries are presented as None reported. Invalid updates are rejected without changing current blockers or aborting healthy research. Blocker updates do not execute browser effects or create another model call and cannot update a different or closed mission.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_035_registered_blocker_tool_separates_runtime_and_researcher"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_033_RP_035_multiline_blocker_stays_inside_dashboard_section"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_035_malformed_blocker_payload_rejected_without_exception"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_034_RP_035_normal_page_conditions_not_technical_failures"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "RP_036",
+      "subfeature": "persistence",
+      "title": "Independent persistent mission outputs",
+      "contract": "Each mission uses a distinct private directory under persistent Hermes storage for chronological periodic reports and final report.json and report.md. Starting another mission does not erase earlier reports. Reporting is independent of Discord and remains readable when no messaging transport exists. Writes publish complete documents rather than partially replacing prior successful output. Reporting I/O or observer failures produce diagnostics through existing logging and do not authorize browser actions, invent success or silently change research behavior; handled final output failures are visible to the operator. Existing native logging and owned cleanup remain intact.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_030_RP_036_distinct_private_missions_and_handled_cancellation"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_036_storage_failure_logged_without_erasing_previous_report"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_030_RP_036_actual_cancel_and_model_failure_save_truthful_terminal_reports"
+        }
+      ],
       "otherCoverage": [],
       "blocker": ""
     }

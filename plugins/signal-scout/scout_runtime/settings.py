@@ -22,6 +22,21 @@ def load_settings(path=None):
 def parse_settings(contents):
     try:
         config = yaml.safe_load(contents)
+        if not isinstance(config, dict):
+            raise ValueError
+        reporting = config.setdefault('scout_reporting', {})
+        reporting_defaults = {'interval_seconds': 900, 'page_timeout_seconds': 2, 'shutdown_timeout_seconds': 5}
+        if not isinstance(reporting, dict):
+            raise ValueError
+        for key, value in reporting_defaults.items():
+            reporting.setdefault(key, value)
+        if (set(reporting) != set(reporting_defaults)
+                or any(type(value) not in (int, float) or not math.isfinite(value) or value <= 0
+                       for value in reporting.values())
+                or reporting['interval_seconds'] > 86400
+                or reporting['page_timeout_seconds'] > 30
+                or not reporting['page_timeout_seconds'] < reporting['shutdown_timeout_seconds'] <= 60):
+            raise ValueError
         logging = config["logging"]
         diagnostics = config["scout_diagnostics"]
         if (set(diagnostics) != {"max_record_bytes", "max_pending_bytes"}

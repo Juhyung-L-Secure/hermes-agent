@@ -97,3 +97,8 @@ scout_mission:
   research_seconds: 3600
   finalization_model_requests: 2
   finalization_seconds: 60
+
+scout_reporting:
+  interval_seconds: 900
+  page_timeout_seconds: 2
+  shutdown_timeout_seconds: 5
