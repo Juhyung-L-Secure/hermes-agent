@@ -29,7 +29,7 @@ def test_BR_003_AG_006_nonworker_revoker_remains_owned_after_worker_done(boundar
                 abort_entered.set()
                 assert abort_release.wait(10)
                 raise OSError('Controller shutdown failed after worker completion')
-        resource = SimpleNamespace(abort=abort, close=lambda: None, capture_deadline=None)
+        resource = SimpleNamespace(abort=abort, close=lambda: None, capture_deadline=None, reusable=False)
         token.attach(resource)
         self._cdp = resource
     def execute(self, action, args, invoke):
@@ -160,7 +160,7 @@ def test_BR_003_AG_006_abandon_registers_revoker_before_releasing_active_owner(b
     def connect(self, timeout=None):
         def abort():
             raise OSError('Nonworker revocation failed')
-        resource = SimpleNamespace(abort=abort, close=lambda: None, capture_deadline=None)
+        resource = SimpleNamespace(abort=abort, close=lambda: None, capture_deadline=None, reusable=False)
         self._authority.attach(resource)
         self._cdp = resource
     def execute(self, action, args, invoke):
@@ -230,7 +230,7 @@ def test_AG_006_triage_failure_shutdown_releases_manager_lock(boundary, monkeypa
             entered.set()
             assert release.wait(10)
             raise OSError('Triage fallback shutdown failed')
-        resource = SimpleNamespace(abort=abort, close=lambda: None, capture_deadline=None)
+        resource = SimpleNamespace(abort=abort, close=lambda: None, capture_deadline=None, reusable=False)
         self._authority.attach(resource)
         self._cdp = resource
     monkeypatch.setattr(lifetime._RequestBrowser, 'verify_control', lambda _: None)
@@ -291,7 +291,7 @@ def test_BR_003_BR_004_AG_006_MI_035_final_detach_owns_late_revoker(boundary, na
             abort_entered.set()
             assert abort_release.wait(10)
             raise OSError('Revoker failed after result publication')
-        resource = SimpleNamespace(abort=abort, close=lambda: None, capture_deadline=None)
+        resource = SimpleNamespace(abort=abort, close=lambda: None, capture_deadline=None, reusable=False)
         self._authority.attach(resource)
         self._cdp = resource
     monkeypatch.setattr(lifetime.BrowserRequests, '_finish', finish)
@@ -368,7 +368,9 @@ def test_BR_003_BR_004_AG_006_MI_035_final_detach_owns_late_revoker(boundary, na
 
 
 @pytest.mark.parametrize('abort_fails', [False, True])
-def test_AG_006_AG_010_retired_bootstrap_cleanup_preserves_new_generation(boundary, monkeypatch, abort_fails):
+@pytest.mark.parametrize('retained', ['bootstrap', 'idle'])
+def test_AG_006_AG_010_retired_bootstrap_cleanup_preserves_new_generation(boundary, monkeypatch, abort_fails, retained):
+    """BR_007"""
     gate = boundary.session
     abort_entered, abort_release, acquired = threading.Event(), threading.Event(), threading.Event()
     outputs, errors, disposed = [], [], []
@@ -378,7 +380,12 @@ def test_AG_006_AG_010_retired_bootstrap_cleanup_preserves_new_generation(bounda
         assert abort_release.wait(10)
         if abort_fails:
             raise OSError('Retired bootstrap transport close failed')
-    gate._cdp = SimpleNamespace(abort=abort)
+    if retained == 'bootstrap':
+        gate._cdp = SimpleNamespace(abort=abort)
+    else:
+        gate._cdp = None
+        gate._requests = lifetime.BrowserRequests(gate)
+        gate._requests.idle = (1, SimpleNamespace(abort=abort))
     def restart(self, private, authority):
         private._browser.endpoint, private._browser.generation = 'ws://new-owned-browser', 2
         private._refs, private._selected = {'fresh': 'fresh-node'}, 'owned-page'
@@ -387,7 +394,7 @@ def test_AG_006_AG_010_retired_bootstrap_cleanup_preserves_new_generation(bounda
         boundary.browser.endpoint = replacement.endpoint
         boundary.browser.generation = replacement.generation
     def connect(self, timeout=None):
-        resource = SimpleNamespace(abort=lambda: None, close=lambda: None, capture_deadline=None)
+        resource = SimpleNamespace(abort=lambda: None, close=lambda: None, capture_deadline=None, reusable=False)
         self._authority.attach(resource)
         self._cdp = resource
     monkeypatch.setattr(lifetime.BrowserRequests, '_restart', restart)
@@ -408,6 +415,7 @@ def test_AG_006_AG_010_retired_bootstrap_cleanup_preserves_new_generation(bounda
         def inspect_owner():
             with gate._requests.lock:
                 assert gate._cdp is None
+                assert gate._requests.idle is None
                 acquired.set()
         checker = threading.Thread(target=inspect_owner)
         checker.start()
@@ -465,7 +473,7 @@ def test_BR_003_BR_004_AG_006_AG_010_MI_035_generation_capture_is_atomic_with_ad
         tokens.append((token, self._browser.generation))
         def abort():
             raise OSError('Late generation-two handoff cleanup failed')
-        resource = SimpleNamespace(abort=abort, close=lambda: None, capture_deadline=None)
+        resource = SimpleNamespace(abort=abort, close=lambda: None, capture_deadline=None, reusable=False)
         handoff.set()
         assert attach.wait(10)
         token.attach(resource)

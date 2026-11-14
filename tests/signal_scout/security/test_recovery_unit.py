@@ -207,7 +207,7 @@ def test_AG_006_AG_010_expired_reconnect_worker_cleans_only_its_attempt(boundary
         token = self._authority
         label = token.call_id
         raw = SimpleNamespace(shutdown=lambda *_: None)
-        self._cdp = SimpleNamespace(connection=SimpleNamespace(socket=raw), capture_deadline=None,
+        self._cdp = SimpleNamespace(connection=SimpleNamespace(socket=raw), capture_deadline=None, reusable=False,
                                     close=lambda: cleaned.append(label))
         token.attach(self._cdp)
         self._refs = {'@s999': 'accepted reference'}
@@ -253,7 +253,7 @@ def test_AG_010_stalled_capture_after_reconnect_never_causes_restart(boundary, m
     release, parked = threading.Event(), threading.Event()
     old = []
     def connect(self, timeout=None):
-        self._cdp = SimpleNamespace(capture_deadline=None, connection=SimpleNamespace(
+        self._cdp = SimpleNamespace(capture_deadline=None, reusable=False, connection=SimpleNamespace(
             socket=SimpleNamespace(shutdown=lambda *_: None)), close=lambda: None)
         self._authority.attach(self._cdp)
     def snapshot(self, target):

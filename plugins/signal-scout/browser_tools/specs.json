@@ -352,6 +352,85 @@
       "blocker": ""
     },
     {
+      "id": "BR_007",
+      "subfeature": "native-browser-routing",
+      "title": "Reuse healthy browser connections between completed actions",
+      "contract": "Sequential normally completed browser requests in the same owned browser generation reuse their healthy private browser connection and valid attached page sessions. Each request retains its own command authority, result and observation. Reuse does not replay an action, skip current target or ownership checks, or let earlier request cleanup or cancellation affect a later request. Connections with command timeout or transport/protocol failure are discarded after any existing bounded diagnostic capture; request expiry, cancellation, browser replacement and mission teardown invalidate and close their owned connection. A later eligible request may connect again under the existing recovery and browser permission policy. Browser actions, feedback, configured deadlines and recovery limits retain their existing meaning.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse.py",
+          "test": "test_BR_007_completed_requests_reuse_wire_and_attachments_with_inert_old_owners"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse.py",
+          "test": "test_BR_007_invalid_requests_do_not_borrow_and_idle_events_evict_detached_sessions"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse.py",
+          "test": "test_BR_007_command_timeout_captures_then_discards_before_next_request"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse.py",
+          "test": "test_BR_007_command_failures_poison_reuse_without_losing_wire_for_diagnostics"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse.py",
+          "test": "test_BR_007_refused_handoff_returns_while_shutdown_stays_owned"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse.py",
+          "test": "test_BR_007_discard_thread_start_failure_stops_without_blocking_shutdown"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_lifecycle_retirement.py",
+          "test": "test_AG_006_AG_010_retired_bootstrap_cleanup_preserves_new_generation"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse_integration.py",
+          "test": "test_BR_007_native_actions_reuse_socket_attachments_and_isolate_idle_events"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse.py",
+          "test": "test_BR_007_expired_close_aborts_idle_wire_during_owned_handshake"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse.py",
+          "test": "test_BR_007_expiry_before_idle_cleanup_keeps_exact_revoked_owner"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_recovery_replacement.py",
+          "test": "test_BR_003_AG_006_AG_010_abandoned_replacement_cannot_touch_adopted_generation"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse_integration.py",
+          "test": "test_BR_007_malformed_reply_discards_borrowed_wire_and_reconnects_without_effect"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse_integration.py",
+          "test": "test_BR_007_expired_idle_close_aborts_actual_socket"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
       "id": "AE_001",
       "subfeature": "action-evidence",
       "title": "Compact snapshots and immutable exact references",

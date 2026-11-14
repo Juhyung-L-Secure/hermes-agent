@@ -231,7 +231,7 @@ with Browser(config) as browser:
     outcomes=[];stops=[];sent=[];native_init=g._CDP.__init__
     def init(self,*args,**kwargs):
         native_init(self,*args,**kwargs)
-        if self.authority is not None:
+        if self.authority is not None and kwargs.get('connection') is None:
             native_send=self.connection.send
             def send(raw):
                 sent.append(json.loads(raw));return native_send(raw)

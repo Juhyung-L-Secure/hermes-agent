@@ -274,7 +274,12 @@ with Browser(config) as browser:
     tab=open_fixture(browser);gate=browser.session(target_id=tab)
     config['browser']['request_timeout']=2
     parked=threading.Event();release=threading.Event();old=[];armed=[True]
-    native_close=g._CDP.close
+    native_close=g._CDP.close;native_command=g._CDP.command
+    def command(self,*args,**kwargs):
+        result=native_command(self,*args,**kwargs)
+        if self.authority is not None and self.authority.call_id=='cleanup-old':
+            self._connection.reusable=False
+        return result
     def close(self):
         if self.authority is not None and armed[0]:
             armed[0]=False;old.append(self.authority);parked.set()
@@ -297,7 +302,7 @@ with Browser(config) as browser:
         assert browser.command('eval','window.counts.click')['result']==1
         return response()
     try:
-        with patch.object(g._CDP,'close',close),fake_main(plan) as (agent,requests):
+        with patch.object(g._CDP,'close',close),patch.object(g._CDP,'command',command),fake_main(plan) as (agent,requests):
             agent._api_max_retries=1
             with adapter.bind_browser(gate,action_reference=action_reference,on_fatal=partial(agent.interrupt,hard_cancel=True)):
                 outcome=agent.run_conversation('Allow abandoned cleanup without closing current browser.')
@@ -366,6 +371,10 @@ lifetime=importlib.import_module('plugins.signal-scout.scout_runtime.browser.lif
 errors=importlib.import_module('plugins.signal-scout.scout_runtime.browser._errors')
 with Browser(config) as browser:
     tab=open_fixture(browser);gate=browser.session(target_id=tab)
+    if case=='close':
+        initial=gate.request({'action':'snapshot','args':{}},call_id='warm-close')
+        assert initial['status']=='success',initial
+        retired=gate._requests.idle[1];retired_wire=retired.socket
     config['browser']['request_timeout']=2
     parked=threading.Event();release=threading.Event();old=[];stops=[];ordering=[]
     native_close=browser.close
@@ -408,6 +417,9 @@ with Browser(config) as browser:
                     assert rejection['status']=='fatal' and not release.is_set()
                 release.set();assert old[0].done.wait(10)
                 assert stops==[True],'Old cleanup issued a late fatal callback'
+                if case=='close':
+                    assert retired_wire.socket.fileno()==-1 and retired.sessions=={} and not retired.reusable
+                    assert any(child.call_id.endswith('-idle-close') and child.done.is_set() for child in old[0].children)
     finally:
         release.set()
 ''', timeout=150)

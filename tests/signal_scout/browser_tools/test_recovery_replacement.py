@@ -114,12 +114,17 @@ print('owned generation replacement and native continuation verified')
 
 
 def test_BR_003_AG_006_AG_010_abandoned_replacement_cannot_touch_adopted_generation(fixture_web):
+    """BR_007"""
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run, RecoveryServer(run) as server:
         stack.browser_probe(SETUP + FAKE_MAIN + r'''
 with Browser(config) as browser:
     tab=open_fixture(browser);gate=browser.session(target_id=tab)
-    stale=reference(gate._inspect_snapshot(tab),'Below fold')
+    initial=gate.request({'action':'snapshot','args':{}})
+    assert initial['status']=='success',initial
+    stale=reference(initial['data']['snapshot'],'Below fold')
+    retired=gate._requests.idle[1];old_wire=retired.socket;old_attachments=dict(retired.sessions)
+    assert tab in old_attachments
     initial_endpoint=browser.endpoint
     config['browser']['request_timeout']=30
     config['scout_recovery'].update(attempt_timeout=60,reconnect_attempts=1)
@@ -153,6 +158,8 @@ with Browser(config) as browser:
             assert result['status']=='incomplete' and result['data']['recovery']['kind']=='restarted',result
             assert browser.generation==2 and browser.endpoint!=initial_endpoint
             assert stale not in gate._refs and gate._selected!=tab
+            assert old_wire.socket.fileno()==-1 and retired.sessions=={}
+            assert gate._requests.idle is None
             return response([tool({'action':'navigate','args':{'url':'http://public.test/evidence'}})],content='')
         if index==4:
             assert result['status']=='success',result
@@ -162,6 +169,9 @@ with Browser(config) as browser:
         release.set();assert old[0].done.wait(10) and old[0].parent.done.wait(10)
         assert browser.endpoint==endpoint and browser.generation==2 and browser._generation_helper is helper
         assert gate._selected==selected and gate._refs==refs and browser.ready and not browser.failed
+        accepted=gate._requests.idle[1]
+        assert accepted is not retired and selected in accepted.sessions
+        assert not set(accepted.sessions.values()) & set(old_attachments.values())
         assert not stops
         observer=g._CDP(endpoint,2,1,.25)
         try:

@@ -466,6 +466,7 @@ def test_AG_008_explicit_redirect_requires_observed_successor_identity(started,e
 def test_AG_008_AE_007_root_readiness_and_partial_child_capture(unavailable):
     browser=SimpleNamespace(failed=False)
     adapter=session_module.BrowserSession(browser)
+    adapter._cdp = transport()[0]
     def command(method,params=None,session=None,**kwargs):
         if method=='Target.getTargets':
             targets=[{'targetId':'tab','type':'page'}]

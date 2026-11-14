@@ -56,11 +56,11 @@ def transport(messages=(), *, send_error=None, receive_error=None):
         except StopIteration:
             raise receive_error or TimeoutError('fixture response deadline')
     cdp = cdp_module._CDP.__new__(cdp_module._CDP)
-    cdp.timeout, cdp.sequence = 30, 0
+    cdp.timeout = 30
     cdp.observation_timeout, cdp.interaction_observation_timeout = 5, 0.25
     cdp._observation = None
     cdp.authority, cdp.capture_deadline = None, None
-    cdp.connection = SimpleNamespace(send=send, recv=receive)
+    cdp._connection = cdp_module._Connection(SimpleNamespace(send=send, recv=receive))
     return cdp, sent
 
 

@@ -144,7 +144,6 @@ class BrowserSession:
     def __init__(self, browser):
         self._browser = browser
         self._cdp = None
-        self._sessions = {}
         self._refs = {}
         self._ref_numbers = itertools.count(1)
         self._authority = None
@@ -254,7 +253,7 @@ class BrowserSession:
             lambda: invoke(lambda: self._document_key(self._frames(self._selected, root_only=True).frames),
                            phase_name="observation"),
             lambda: invoke(lambda: self._navigation_page(connection), phase_name="observation"),
-            explicit=action == "navigate", interaction=action in {"click", "keypress"}))
+            explicit=action == "navigate", interaction=action in {"click", "keypress"}, authority=self._authority))
 
 
     def _navigation_page(self, connection):
@@ -581,8 +580,7 @@ class BrowserSession:
             raise BrowserFailure("Browser evidence unavailable.")
         if self._cdp is None:
             self._connect()
-        self._cdp.authority = self._authority
-        return self._cdp.command(method, params, session, intent=intent)
+        return self._cdp.command(method, params, session, intent=intent, authority=self._authority)
 
 
     def _connect(self, timeout=None):
@@ -614,10 +612,13 @@ class BrowserSession:
 
 
     def _session(self, target):
-        if target not in self._sessions:
-            self._sessions[target] = self._command("Target.attachToTarget",
+        if self._cdp is None:
+            self._connect()
+        sessions = self._cdp._connection.sessions
+        if target not in sessions:
+            sessions[target] = self._command("Target.attachToTarget",
                 {"targetId": target, "flatten": True})["sessionId"]
-        return self._sessions[target]
+        return sessions[target]
 
 
     def _evaluate(self, frame, expression, *, value=True, intent=Intent.UNKNOWN):
@@ -1012,6 +1013,8 @@ class BrowserSession:
 
 
     def _disconnect(self):
+        if self._requests is not None:
+            self._requests.disconnect_idle()
         if self._cdp is not None:
             try:
                 self._run(self._cdp.close)

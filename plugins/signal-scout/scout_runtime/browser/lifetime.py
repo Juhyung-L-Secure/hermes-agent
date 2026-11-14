@@ -43,6 +43,7 @@ class RequestAuthority:
     sealed: RequestFacts | None = None
     contained: bool = True
     revocation_in_progress: bool = False
+    completed: bool = False
     generation: int = 0
     primary_kind: str | None = None
     primary_effects: EffectFacts | None = None
@@ -63,7 +64,7 @@ class RequestAuthority:
         with self.gate:
             if self.parent is not None:
                 self.parent.check()
-            if self.revoked.is_set() or is_thread_interrupted(self.parent_tid):
+            if self.completed or self.revoked.is_set() or is_thread_interrupted(self.parent_tid):
                 raise RequestRevoked('Browser request authority revoked.')
 
     def admit(self, number, method, intent):
@@ -75,7 +76,7 @@ class RequestAuthority:
 
     def record(self, ticket, **changes):
         with self.gate:
-            if not self.revoked.is_set():
+            if not self.completed and not self.revoked.is_set():
                 self.commands[ticket] = replace(self.commands[ticket], **changes)
 
     def facts(self):
@@ -95,7 +96,7 @@ class RequestAuthority:
 
     def note(self, kind):
         with self.gate:
-            if not self.revoked.is_set():
+            if not self.completed and not self.revoked.is_set():
                 self.secondary.append(kind)
                 if self.parent is not None:
                     self.parent.note(kind)
@@ -125,6 +126,12 @@ class RequestAuthority:
         with self.gate:
             return (self.done.is_set() and self.revocation_settled()
                     and all(child.lifecycle_settled() for child in self.children))
+
+    def complete(self):
+        self.sealed = self.snapshot()
+        self.transport = None
+        self.sockets = []
+        self.completed = True
 
     def attach(self, transport):
         try:
@@ -169,7 +176,7 @@ class RequestAuthority:
 
     def begin_revocation(self):
         with self.gate:
-            if self.revoked.is_set():
+            if self.completed or self.revoked.is_set():
                 return None
             self.revocation_in_progress = True
             self.sealed = self.snapshot()
@@ -232,6 +239,7 @@ class BrowserRequests:
         self.session = session
         self.lock = threading.RLock()
         self.active = None
+        self.idle = None
         self.closed = False
         self.use = BrowserUse.READY
         self.replacement_required = False
@@ -258,6 +266,51 @@ class BrowserRequests:
         if active is not None:
             active.revoke()
         self.session.close()
+
+    def disconnect_idle(self, authority=None):
+        with self.lock:
+            idle, self.idle = self.idle, None
+        if idle is None:
+            return
+        if authority is None:
+            idle[1].close()
+            return
+        try:
+            cleanup = RequestAuthority(authority.call_id + '-idle-close', parent=authority)
+        except RequestRevoked:
+            try:
+                idle[1].abort()
+            except Exception:
+                authority.contained = False
+                raise
+            raise
+        try:
+            cleanup.attach(idle[1])
+            try:
+                idle[1].close()
+            except Exception:
+                cleanup._shutdown()
+                raise
+        finally:
+            cleanup.done.set()
+
+    def _borrow(self, private, authority):
+        from ._cdp import _CDP
+
+        with self.lock, authority.gate:
+            authority.check()
+            if self.active is not authority or self.closed:
+                raise RequestRevoked('Browser connection admission revoked.')
+            if self.idle is None:
+                return
+            generation, connection = self.idle
+            if generation != private._browser.generation:
+                raise OwnershipFailure('Browser connection generation changed unexpectedly.')
+            self.idle = None
+            policy = private._browser.settings['browser']
+            private._cdp = _CDP(private._browser.endpoint, policy['command_timeout'],
+                policy['observation_timeout'], policy['interaction_observation_timeout'], authority,
+                connection=connection)
 
     def _settle_repairs(self):
         now = time.monotonic()
@@ -423,6 +476,8 @@ class BrowserRequests:
                         if private._browser.recovery is not None and action != 'close':
                             result = self._owner_status(private, authority)
                         if result is None:
+                            if action != 'close':
+                                self._borrow(private, authority)
                             result = private._dispatch(prepared)
                         failure = result['data'].get('failure', {})
                         effects = authority.operation_facts()
@@ -438,6 +493,7 @@ class BrowserRequests:
                     if hard_terminal:
                         notify_stop()
                     authority.phase = 'cleanup'
+                    self.disconnect_idle(authority)
                     root.close()
             except RequestRevoked:
                 raise
@@ -450,7 +506,11 @@ class BrowserRequests:
             finally:
                 authority.phase = 'cleanup'
                 try:
-                    private._disconnect()
+                    if (private._cdp is not None and (not private._cdp.reusable
+                            or authority.revoked.is_set()
+                            or authority.primary_kind in {'ownership', 'unknown', 'control_lost'}
+                            or {'ownership', 'unknown'} & set(authority.secondary_facts()) or self.closed)):
+                        private._disconnect()
                 except Exception:
                     _log(logging.ERROR, 'Request-owned browser cleanup failed', exc_info=True)
                     authority.note('cleanup_unavailable')
@@ -461,15 +521,20 @@ class BrowserRequests:
                         result = {**result, 'status': 'incomplete',
                                   'data': {**result['data'], 'cleanup': {'state': 'failed'}}}
                 finally:
-                    retired = None
+                    retired = []
                     with self.lock, authority.gate:
                         if (self.active is authority and not authority.revoked.is_set()
                                 and private._browser.generation > root._browser.generation):
-                            retired, retired_generation = root._cdp, root._browser.generation
+                            retired_generation = root._browser.generation
+                            if root._cdp is not None:
+                                retired.append(root._cdp)
                             root._cdp = None
-                    if retired is not None:
+                            if self.idle is not None:
+                                retired.append(self.idle[1])
+                                self.idle = None
+                    for transport in retired:
                         try:
-                            retired.abort()
+                            transport.abort()
                         except Exception:
                             _log(logging.ERROR, 'Retired browser transport cleanup failed generation=%s',
                                  retired_generation, exc_info=True)
@@ -494,7 +559,6 @@ class BrowserRequests:
                     result = bounded.value
                     if private._browser.generation != root._browser.generation:
                         root._browser.accept_replacement(private._browser)
-                        root._sessions = {}
                         self.replacement_required = False
                         self.use = BrowserUse.READY
                     root._refs, root._selected = private._refs, private._selected
@@ -505,18 +569,55 @@ class BrowserRequests:
         finally:
             stop_at_detach = False
             failed_at_detach = False
-            with self.lock:
+            discard = None
+            with self.lock, authority.gate:
                 if self.active is authority:
                     if authority.revoked.is_set():
                         result = self._finish(private, authority, authority.feedback())
                     if authority not in self.abandoned:
                         self.abandoned.append(authority)
                     self._settle_lifecycle()
+                    if (not authority.revoked.is_set() and authority.lifecycle_settled()
+                            and not self.closed and self.use is BrowserUse.READY
+                            and not self.replacement_required
+                            and private._browser.generation == root._browser.generation
+                            and private._cdp is not None and private._cdp.reusable):
+                        connection = private._cdp.release()
+                        authority.complete()
+                        private._cdp = None
+                        self.idle = (root._browser.generation, connection)
+                    elif private._cdp is not None:
+                        discard = authority.begin_revocation()
+                        if authority not in self.abandoned:
+                            self.abandoned.append(authority)
+                    elif authority.lifecycle_settled() and not authority.revoked.is_set():
+                        authority.complete()
                     failed_at_detach = self.use is BrowserUse.UNCONTAINED
                     if failed_at_detach and not stop_sent.is_set():
                         stop_sent.set()
                         stop_at_detach = True
                     self.active = None
+            if discard is not None:
+                def discard_transport():
+                    try:
+                        authority.finish_revocation(discard)
+                    except Exception:
+                        authority.contained = False
+                        _log(logging.ERROR, 'Discarded browser transport shutdown failed', exc_info=True)
+                try:
+                    threading.Thread(target=discard_transport, daemon=True,
+                                     name='scout-browser-discard').start()
+                except Exception:
+                    with authority.gate:
+                        authority.contained = False
+                        authority.revocation_in_progress = False
+                    _log(logging.ERROR, 'Discarded browser transport shutdown could not start', exc_info=True)
+                with self.lock:
+                    self._settle_lifecycle()
+                    failed_at_detach = self.use is BrowserUse.UNCONTAINED
+                    if failed_at_detach and not stop_sent.is_set():
+                        stop_sent.set()
+                        stop_at_detach = True
             if stop_at_detach and on_terminal is not None:
                 on_terminal(None)
         if failed_at_detach:
@@ -533,7 +634,6 @@ class BrowserRequests:
         private._authority = authority
         private._requests = None
         private._cdp = None
-        private._sessions = {}
         private._refs = dict(root._refs) if keep_refs else {}
         private._permissions = dict(root._permissions)
         private._terminal = False
@@ -545,7 +645,6 @@ class BrowserRequests:
         if private._cdp is not None:
             private._cdp.abort()
             private._cdp = None
-        private._sessions = {}
         if policy['strategy'] != 'restart' and not self.repair_pending:
             for attempt in range(policy['reconnect_attempts']):
                 authority.check()

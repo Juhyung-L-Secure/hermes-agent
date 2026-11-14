@@ -8,8 +8,10 @@ import socket
 import time
 
 from websockets.sync.client import connect
+from websockets.exceptions import ConnectionClosed
 
 from .facts import command_intent
+from ._errors import RequestRevoked
 
 
 logger = logging.getLogger(__name__)
@@ -150,21 +152,66 @@ class _ProtocolError(Exception):
         super().__init__("Browser inspection protocol failed.")
 
 
+@dataclass
+class _Connection:
+    socket: object
+    sequence: int = 0
+    sessions: dict[str, str] = field(default_factory=dict)
+    reusable: bool = True
+
+    def abort(self):
+        self.reusable = False
+        self.sessions.clear()
+        try:
+            self.socket.socket.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.socket.socket.close()
+
+    def close(self):
+        self.reusable = False
+        self.sessions.clear()
+        self.socket.close()
+
+
 class _CDP:
-    def __init__(self, endpoint, timeout, observation_timeout, interaction_observation_timeout, authority=None):
+    def __init__(self, endpoint, timeout, observation_timeout, interaction_observation_timeout, authority=None,
+                 *, connection=None):
         self.authority = authority
         self.capture_deadline = None
         self.timeout = timeout
         self.observation_timeout = observation_timeout
         self.interaction_observation_timeout = interaction_observation_timeout
-        self.sequence = 0
         self._observation = None
-        if authority is not None:
-            authority.check()
-        self.connection = connect(endpoint, proxy=None, open_timeout=timeout,
-                                  close_timeout=timeout, ping_interval=None, max_size=None)
-        if authority is not None:
-            authority.attach(self)
+        if connection is not None:
+            self._connection = connection
+            authority.transport = self
+        else:
+            if authority is not None:
+                authority.check()
+            self._connection = _Connection(connect(endpoint, proxy=None, open_timeout=timeout,
+                                      close_timeout=timeout, ping_interval=None, max_size=None))
+            if authority is not None:
+                authority.attach(self)
+
+    @property
+    def connection(self):
+        if self._connection is None:
+            raise RequestRevoked('Browser connection ownership released.')
+        return self._connection.socket
+
+    @property
+    def sequence(self):
+        return self._connection.sequence
+
+    @property
+    def reusable(self):
+        return self._connection is not None and self._connection.reusable
+
+    def release(self):
+        connection, self._connection = self._connection, None
+        self.authority = None
+        return connection
 
     def _log(self, level, message, *args, **kwargs):
         try:
@@ -180,6 +227,12 @@ class _CDP:
         values = response.get("params", {})
         if not isinstance(values, dict):
             raise ValueError("Invalid browser protocol event.")
+        if method in {'Target.detachedFromTarget', 'Target.targetDestroyed', 'Inspector.detached'}:
+            sessions = self._connection.sessions
+            detached = values.get('sessionId', response.get('sessionId'))
+            for target, session in tuple(sessions.items()):
+                if target == values.get('targetId') or session == detached:
+                    del sessions[target]
         if method in {"Page.lifecycleEvent", "Page.frameNavigated", "Page.frameStartedNavigating",
                       "Page.frameRequestedNavigation", "Page.frameStartedLoading", "Page.navigatedWithinDocument"}:
             frame = values.get("frame", {})
@@ -216,8 +269,10 @@ class _CDP:
             self._event(response)
         return response
 
-    def command(self, method, params=None, session=None, *, intent=None):
-        self.sequence += 1
+    def command(self, method, params=None, session=None, *, intent=None, authority=None):
+        if self._connection is None:
+            raise RequestRevoked('Browser connection ownership released.')
+        self._connection.sequence += 1
         command_id = self.sequence
         message = {"id": command_id, "method": method, "params": params or {}}
         if session is not None:
@@ -233,7 +288,7 @@ class _CDP:
         if effect:
             observation.sent = True
             observation.effects.add(command_id)
-        authority = self.authority
+        authority = authority or self.authority
         if authority is None:
             from .lifetime import RequestAuthority
 
@@ -300,7 +355,9 @@ class _CDP:
                     command_id, method, session, int((replied - began) * 1000))
                 return result
         except Exception as error:
-            expected = isinstance(error, _ProtocolError) and (error.stale or error.no_hit)
+            expected = isinstance(error, _ProtocolError) and (error.stale or error.no_hit or error.frame_unavailable)
+            if not expected:
+                self._connection.reusable = False
             self._log(logging.INFO if expected else logging.ERROR,
                 "Browser command failed id=%s method=%s session=%s timeout_seconds=%s elapsed_ms=%d "
                 "response_received=%s wait_state=%s protocol_code=%s protocol_message=%s",
@@ -308,10 +365,10 @@ class _CDP:
                 response_received, wait_state, protocol_code, protocol_message, exc_info=True)
             raise
 
-    def observe(self, effect, baseline, inspect, capture, *, explicit=False, interaction=False):
+    def observe(self, effect, baseline, inspect, capture, *, explicit=False, interaction=False, authority=None):
         if self._observation is not None:
             raise RuntimeError("Browser observation is already active.")
-        authority = self.authority or getattr(self, '_local_authority', None)
+        authority = authority or self.authority or getattr(self, '_local_authority', None)
         if authority is not None:
             authority.action_acknowledged = False
         observation = _Observation(baseline, explicit, interaction, navigation=not interaction)
@@ -322,7 +379,7 @@ class _CDP:
             observation.executing = False
             if not observation.effects or observation.replies != observation.effects:
                 raise ValueError("Browser effect acknowledgment unavailable.")
-            authority = self.authority or self._local_authority
+            authority = authority or self.authority or self._local_authority
             authority.action_acknowledged = True
             began = observation.acknowledged
             deadline = began + self.observation_timeout
@@ -353,15 +410,16 @@ class _CDP:
                 self._log(logging.INFO, "Browser observation deadline timeout_seconds=%s elapsed_ms=%d "
                     "response_received=True wait_state=document_observation", self.observation_timeout, int(elapsed * 1000))
             return _ObservedEffect(outcome, baseline, page, self.observation_timeout, elapsed)
+        except (ValueError, ConnectionClosed, OSError):
+            self._connection.reusable = False
+            raise
         finally:
             self._observation = None
 
     def abort(self):
-        try:
-            self.connection.socket.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        self.connection.socket.close()
+        if self._connection is not None:
+            self._connection.abort()
 
     def close(self):
-        self.connection.close()
+        if self._connection is not None:
+            self._connection.close()

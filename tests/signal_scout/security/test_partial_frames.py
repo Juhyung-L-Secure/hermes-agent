@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.signal_scout.support.unit_browser import transport
 
 
 session_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser.session')
@@ -12,6 +13,7 @@ session_module = importlib.import_module('plugins.signal-scout.scout_runtime.bro
 def test_AE_007_snapshot_skips_missing_branch_and_continues_siblings(code):
     browser = SimpleNamespace(failed=False)
     adapter = session_module.BrowserSession(browser)
+    adapter._cdp = transport()[0]
     missing = True
     worlds = []
 
@@ -119,7 +121,7 @@ def _adapter(browser=None):
     adapter = session_module.BrowserSession(browser)
     peer = _FramePeer()
     adapter._command = peer.command
-    adapter._cdp = object()
+    adapter._cdp = transport()[0]
     return browser, adapter, peer
 
 
