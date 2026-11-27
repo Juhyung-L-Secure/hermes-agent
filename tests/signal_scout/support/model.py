@@ -26,6 +26,9 @@ class FakeSession:
     def abandon(self, parent_tid, reason):
         pass
 
+    def take_page_observation(self):
+        return None
+
     def containment_failed(self):
         return False
 

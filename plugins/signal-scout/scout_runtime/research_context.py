@@ -1,3 +1,5 @@
+import base64
+from collections import Counter
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
@@ -11,12 +13,12 @@ from .. import browser_tools
 
 
 logger = logging.getLogger(__name__)
-_SKILL = Path(__file__).resolve().parents[1] / 'skills/browser-research'
+_ROLE = Path(__file__).resolve().parents[1] / 'ROLE.md'
 
 
 def _role():
     try:
-        role = (_SKILL / 'ROLE.md').read_text(encoding='utf-8')
+        role = _ROLE.read_text(encoding='utf-8')
     except (OSError, UnicodeError) as error:
         raise RuntimeError('Scout research role unavailable or empty.') from error
     if not role.strip():
@@ -52,7 +54,7 @@ def _digest(value):
 
 @dataclass(frozen=True)
 class _Carrier:
-    user: int
+    item: int
     part: int | None
     length: int
     digest: bytes
@@ -64,19 +66,79 @@ class _Generation:
     carrier: _Carrier
 
 
-def _texts(items):
-    ordinal = 0
-    for item in items:
-        if item.get('role') != 'user':
+def _texts(items, roles):
+    for index, item in enumerate(items):
+        if item.get('role') not in roles:
             continue
         content = item.get('content')
         if isinstance(content, str):
-            yield ordinal, None, content
+            yield index, None, content
         elif isinstance(content, list):
             for part, value in enumerate(content):
-                if value.get('type') in {'text', 'input_text'} and isinstance(value.get('text'), str):
-                    yield ordinal, part, value['text']
-        ordinal += 1
+                if value.get('type') in {'text', 'input_text', 'output_text'} and isinstance(value.get('text'), str):
+                    yield index, part, value['text']
+
+
+def _without_cache_controls(items):
+    from agent.prompt_caching import strip_anthropic_cache_control
+
+    return strip_anthropic_cache_control([dict(item) for item in items])
+
+
+def _item_keys(items, *, responses):
+    occurrences = Counter()
+    for item in items if responses else _without_cache_controls(items):
+        if item.get('type') == 'function_call_output':
+            key = 'tool', item['call_id']
+        elif item.get('role') == 'tool':
+            key = 'tool', item['tool_call_id']
+        elif item.get('role') == 'user':
+            key = 'user', _digest(item.get('content'))
+        else:
+            yield None
+            continue
+        occurrences[key] += 1
+        yield key, occurrences[key]
+
+
+def _observation_parts(page, agent):
+    from agent.tool_dispatch_helpers import make_tool_result_message
+
+    facts = {}
+    if page.snapshot is not None:
+        facts['snapshot'] = page.snapshot
+    if page.changes:
+        facts['changes'] = page.changes
+    if page.note:
+        facts['note'] = page.note
+    summary = 'Selected page observation. ' + json.dumps(facts, ensure_ascii=True)
+    content = summary
+    if page.png is not None and getattr(agent, '_vision_supported', True):
+        encoded = base64.b64encode(page.png).decode('ascii')
+        content = agent._tool_result_content_for_active_model('browser_scout', {
+            '_multimodal': True,
+            'text_summary': summary,
+            'content': [{'type': 'text', 'text': summary},
+                        {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + encoded}}],
+        })
+    framed = make_tool_result_message('browser_scout', content, 'scout-page-observation')['content']
+    return [{'type': 'text', 'text': framed}] if isinstance(framed, str) else framed
+
+
+def _attach_observation(item, page, agent, *, responses):
+    parts = _observation_parts(page, agent)
+    if responses:
+        from agent.codex_responses_adapter import _chat_content_to_responses_parts
+
+        parts = _chat_content_to_responses_parts(parts, role='user')
+    field = 'output' if item.get('type') == 'function_call_output' else 'content'
+    content = item[field]
+    if isinstance(content, str):
+        if len(parts) == 1 and 'text' in parts[0]:
+            item[field] = content + '\n\n' + parts[0]['text']
+            return
+        content = [{'type': 'input_text' if responses else 'text', 'text': content}]
+    item[field] = [*content, *parts]
 
 
 class ResearchContext:
@@ -91,6 +153,10 @@ class ResearchContext:
         self._pending = None
         self._notice_count = -1
         self._previous = None
+        self._sent_items = set()
+        self._observations = {}
+        self._last_request = None
+        self._last_carrier = None
 
     @property
     def role(self):
@@ -101,7 +167,7 @@ class ResearchContext:
         return self._good.reference
 
     @contextmanager
-    def bind(self, agent, *, max_attempts, control, reports=None):
+    def bind(self, agent, *, max_attempts, control, reports=None, observe_page=None):
         if self._agent is not None:
             raise RuntimeError('Scout research context is already bound.')
         self._agent, self._control = agent, control
@@ -114,10 +180,18 @@ class ResearchContext:
             if previous_callback is not None:
                 previous_callback(name, payload)
 
+        def observe(request, *, api_request_id, collect):
+            try:
+                return self._deliver_observation(request, api_request_id, observe_page if collect else None)
+            except Exception as error:
+                self._projection_failed(error)
+                return None
+
         agent.event_callback = event
         try:
             with model_requests.bind_model_requests(agent, max_attempts=max_attempts,
-                                                    control=control, prepare=self._prepare, reports=reports):
+                                                    control=control, prepare=self._prepare, reports=reports,
+                                                    observe=observe if observe_page is not None else None):
                 yield self
         finally:
             self._agent = self._control = None
@@ -155,16 +229,48 @@ class ResearchContext:
         try:
             return self._project(request)
         except Exception as error:
-            logger.exception('Scout research context projection failed')
-            self._control.require_report('Scout research context unavailable. ' + str(error))
-            self._agent.interrupt(hard_cancel=True)
+            self._projection_failed(error)
             return None
+
+    def _projection_failed(self, error):
+        logger.exception('Scout research context projection failed')
+        self._control.require_report('Scout research context unavailable. ' + str(error))
+        self._agent.interrupt(hard_cancel=True)
+
+    def _deliver_observation(self, request, request_id, collect):
+        responses = 'input' in request
+        field = 'input' if responses else 'messages'
+        items = request[field]
+        keys = tuple(_item_keys(items, responses=responses))
+        fresh = next((key for key in reversed(keys) if key is not None and key not in self._sent_items), None)
+        if fresh is not None:
+            if request_id != self._last_request:
+                self._last_carrier = None
+                if collect is not None:
+                    page = collect()
+                    if page is not None:
+                        if page.failure is not None:
+                            self._control.accept(page.failure)
+                        self._observations[fresh] = page
+                        self._last_carrier = fresh
+            elif self._last_carrier in self._observations and self._last_carrier not in keys:
+                self._observations[fresh] = self._observations[self._last_carrier]
+                self._last_carrier = fresh
+        self._last_request = request_id
+        self._sent_items = set(keys)
+        self._observations = {key: page for key, page in self._observations.items() if key in self._sent_items}
+        for key, item in zip(keys, items):
+            if key in self._observations:
+                _attach_observation(item, self._observations[key], self._agent, responses=responses)
+        return request
 
     def _project(self, request):
         key = 'input' if 'input' in request else 'messages'
         items = request.get(key)
         if not isinstance(items, list):
             raise RuntimeError('Scout context requires a native message list.')
+        if key == 'messages':
+            items = _without_cache_controls(items)
         if any(item.get('type') == 'compaction' for item in items):
             raise RuntimeError('Scout context does not support provider-native compaction checkpoints.')
         changed = self._previous is not None and _digest(items[:self._previous[0]]) != self._previous[1]
@@ -178,22 +284,31 @@ class ResearchContext:
                 except Exception as error:
                     logger.exception('Scout research guidance refresh failed; retaining last complete context')
                     self._control.require_report('Scout research guidance refresh failed. ' + str(error))
-            candidates = list(_texts(items))
+            candidates = list(_texts(items, {'user'}))
             matching = [value for value in candidates if value[2] == self._incoming]
             if not matching:
                 matching = [value for value in candidates
                             if value[2].startswith(self._incoming + '\n\n')
                             or value[2].endswith('\n\n' + self._incoming)]
+            rendered = guidance.render()
+            if not matching and boundary:
+                from agent.context_compressor import ContextCompressor
+
+                matching = [value for value in _texts(items, {'user', 'assistant'})
+                            if ContextCompressor.classify_summary_content(value[2])]
+                if matching:
+                    rendered += ('Active user request copied verbatim. Follow any later user instructions.\n\n'
+                                 + self._incoming + '\n\n')
             if not matching:
                 raise RuntimeError('Scout context cannot locate the actual user text after compaction.')
-            user, part, text = matching[-1]
-            carrier = _Carrier(user, part, len(text), _digest(text))
-            self._generation = _Generation(guidance.render(), carrier)
+            index, part, text = matching[-1]
+            carrier = _Carrier(index, part, len(text), _digest(text))
+            self._generation = _Generation(rendered, carrier)
             self._good = guidance
         generation = self._generation
         anchor = generation.carrier
-        for user, part, text in _texts(items):
-            if (user, part) != (anchor.user, anchor.part):
+        for index, part, text in _texts(items, {'user', 'assistant'}):
+            if (index, part) != (anchor.item, anchor.part):
                 continue
             clean = text
             if (_digest(clean[:anchor.length]) != anchor.digest
@@ -202,9 +317,13 @@ class ResearchContext:
             if _digest(clean[:anchor.length]) != anchor.digest:
                 raise RuntimeError('Scout context user carrier changed without an adopted compaction.')
             projected = deepcopy(request)
-            target = [item for item in projected[key] if item.get('role') == 'user'][user]
-            if part is None:
+            target = projected[key][index]
+            if part is None and isinstance(target['content'], str):
                 target['content'] = generation.rendered + clean
+            elif part is None:
+                first = target['content'][0]
+                original = first['text'] if clean == text else first['text'].removeprefix(generation.rendered)
+                first['text'] = generation.rendered + original
             else:
                 target['content'][part]['text'] = generation.rendered + clean
             self._previous = (len(items), _digest(items))

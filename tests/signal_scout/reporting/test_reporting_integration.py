@@ -21,6 +21,7 @@ print(json.dumps({p.name: {str(f.relative_to(p)): f.read_text() for f in p.rglob
 
 
 def test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions(cli_stack, cli_images, tmp_path):
+    """RP_037 shows the accepted native task list in both report formats."""
     stack, command, _counts, _baseline = cli_stack
     config = yaml.safe_load(stack.browser_config_path.read_bytes())
     config['scout_reporting'] = {'interval_seconds': 0.1, 'page_timeout_seconds': 0.2, 'shutdown_timeout_seconds': 2}
@@ -39,14 +40,25 @@ def test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retaine
     final = json.loads(files['report.json'])
     assert final['outcome'] == 'completed' and final['goal'] == 'CLI fixture reporting'
     assert final['dashboard']['operational_health'] == {
-        'state': 'Completed', 'model_calls': 4, 'technical_errors': 0, 'retries': 0}
-    assert final['dashboard']['token_usage']['mission'] == {'reported_tokens': 56, 'status': 'reported'}
+        'state': 'Completed', 'model_calls': 5, 'technical_errors': 0, 'retries': 0}
+    assert final['dashboard']['token_usage']['mission'] == {'reported_tokens': 70, 'status': 'reported'}
     assert final['dashboard']['blockers'] == []
-    periodic = [json.loads(text) for name, text in files.items() if name.startswith('periodic/') and name.endswith('.json')]
+    assert final['dashboard']['tasks'] == [] and 'Task list\n  No tasks' in files['report.md']
+    periodic = {name: json.loads(text) for name, text in files.items()
+                if name.startswith('periodic/') and name.endswith('.json')}
     assert len(periodic) >= 2
-    assert any(value['current_page']['url'] == 'http://public.test/cli-mission' for value in periodic)
+    assert any(value['current_page']['url'] == 'http://public.test/cli-mission' for value in periodic.values())
     assert any(value['blockers'] == [{'origin': 'researcher', 'id': 'editor-login', 'message': 'Editor login required.'}]
-               for value in periodic)
+               for value in periodic.values())
+    tasks = [
+        {'id': 'sources', 'content': 'Find sources.', 'status': 'completed'},
+        {'id': 'read', 'content': 'Read a source.', 'status': 'in_progress'},
+        {'id': 'compare', 'content': 'Compare explanations.', 'status': 'pending'},
+        {'id': 'archive', 'content': 'Consult the archive.', 'status': 'cancelled'},
+    ]
+    snapshots = [files[str(Path(name).with_suffix('.md'))] for name, value in periodic.items() if value['tasks'] == tasks]
+    expected_text = [f"  [{task['status']}] {task['content']}" for task in tasks]
+    assert any(all(line in text.splitlines() for line in expected_text) for text in snapshots)
     assert '## References' not in files['report.md'] and '## Sources' not in files['report.md']
     assert_clean(stack)
     second = subprocess.run([*command, 'CLI fixture blocked'], text=True, capture_output=True, timeout=120)

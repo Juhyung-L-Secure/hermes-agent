@@ -6,7 +6,7 @@ Native Hermes tool `browser_scout` forwards proposals to trusted run-owned `Brow
 | --- | --- |
 | `__init__.py` | Fixed schema, runtime binding, native registration, and result packaging |
 | `action-reference.md` | Complete request syntax and examples, loaded at startup and adopted compaction, supplied after format rejection |
-| `specs.json` | BR_001 through BR_006, AG_001 through AG_010, AE_001, AE_002, and AE_004 through AE_007 |
+| `specs.json` | Browser tool, action, inspection, and page observation requirements |
 | `../scout_runtime/actions.py` | Ordered action vocabulary shared by schema, settings, and parser |
 | `../scout_runtime/browser/session.py` | Complete action dispatch, selected page, original refs, private CDP, observations, and terminal closure |
 | `../../../tests/signal_scout/browser_tools/` | Native discovery, dispatch, main-model loop, framing, exact effects, and hard stop |
@@ -26,7 +26,7 @@ Scope exit marks binding inactive, closes exact session, then releases binding. 
 
 Binding must use module loaded by native plugin discovery. Importing another namespace creates another Python module and cannot bind registered handler. No binding-dependent `check_fn` changes tool discovery. Handler checks binding per call. Existing native unknown-name repair may map similar name to `browser_scout`; raw executor arguments still reject and no other executor becomes exposed.
 
-Only `browser_scout` is selected for foreground research. Native browser, terminal, code, file, MCP, messaging, and delegation tools remain absent. The tool schema and system role stay fixed. Ordinary calls and retries preserve the guide and reference contribution until adopted compaction replaces it.
+Foreground research selects `browser_scout`, `scout_report_blocker`, and Hermes's native `todo`. The latter two tools update mission reporting and planning. Browser effects go through `browser_scout`. The tool schema and system role stay fixed. Ordinary calls and retries preserve the guide and reference until adopted compaction replaces them.
 
 ## Requests and outcomes
 
@@ -50,7 +50,9 @@ Navigation-aware click, keypress, navigate, and back return compact AX, selected
 
 Adapter returns raw JSON text. Native `make_tool_result_message` recognizes actual `browser_scout` name, marks external text untrusted, and neutralizes embedded boundary tokens. Same native path frames multimodal text while retaining image parts. No alias, alternate source label, custom warning wrapper, or core change exists.
 
-Explicit screenshot alone packages in-memory full-viewport PNG into native `_multimodal` text/image content. Text summary retains MIME and public metadata, with bytes only in image part. No automatic screenshot, temporary screenshot file, or auxiliary vision model appears. Observation reaches main conversation, without new retention system. Offline verification does not prove native/provider image support.
+An explicit screenshot returns a viewport PNG as a native image part. During research a new selected document supplies a text-and-controls snapshot with a viewport PNG when screenshot permission allows capture. The next model request carries the observation as untrusted browser data. Image bytes stay in memory and use the active model's native image format. Offline tests verify the outgoing request format.
+
+Codex can continue an incomplete response with only its own assistant and reasoning items. Scout leaves those items intact and keeps page changes pending until a fresh tool result or user message can carry them.
 
 ## Verification and remaining scope
 

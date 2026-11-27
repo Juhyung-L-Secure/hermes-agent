@@ -242,7 +242,7 @@
       "id": "SR_001",
       "subfeature": "browser-security",
       "title": "Mandatory attested isolated Chromium sandbox",
-      "contract": "Image pins existing Hermes-supported native agent-browser on Hermes side and Chromium on isolated browser side. Trusted launcher starts one newly owned Chromium with mandatory sandbox/proxy flags and fresh anonymous temporary profile/XDG storage, never a real profile, cloud/local fallback or TLS bypass. Launcher proves child owns loopback listener before relay readiness. Existing native Hermes remote-CDP path connects only to checked run-owned endpoint. Before untrusted navigation actual chrome://sandbox must show PID namespaces, network namespaces and seccomp-BPF active; unavailable sandbox fails without no-sandbox fallback. Tests make no model calls; browser and Hermes have separate PID/mount/network namespaces.",
+      "contract": "Image pins existing Hermes-supported native agent-browser on Hermes side and Chromium on isolated browser side. Trusted launcher starts one newly owned Chromium with mandatory sandbox/proxy flags and fresh anonymous temporary profile/XDG storage, never a real profile, cloud/local fallback or TLS bypass. Launcher proves child owns loopback listener before relay readiness. Scout's direct startup control and the existing native Hermes remote-CDP path connect only to the checked run-owned endpoint. Scout inspects startup sandbox state through its own control connection without depending on native browser command execution. Before untrusted navigation actual chrome://sandbox must show PID namespaces, network namespaces and seccomp-BPF active; unavailable sandbox fails without no-sandbox fallback. Tests make no model calls; browser and Hermes have separate PID/mount/network namespaces.",
       "requiredCoverage": [
         "e2e"
       ],
@@ -256,6 +256,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/security/test_browser_boundary.py",
           "test": "test_SR_001_native_chromium_sandbox_and_anonymous_identity"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/security/test_browser_boundary.py",
+          "test": "test_SR_001_SR_005_owned_start_without_native_browser_driver"
         },
         {
           "layer": "e2e",
@@ -431,6 +436,11 @@
           "layer": "unit",
           "file": "tests/signal_scout/security/test_recovery_client.py",
           "test": "test_SR_005_bootstrap_reaper_keeps_start_identity_captured_before_pid_recycle"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/security/test_browser_boundary.py",
+          "test": "test_SR_001_SR_005_owned_start_without_native_browser_driver"
         },
         {
           "layer": "e2e",

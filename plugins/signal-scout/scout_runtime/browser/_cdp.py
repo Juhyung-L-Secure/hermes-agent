@@ -15,6 +15,7 @@ from ._errors import RequestRevoked
 
 
 logger = logging.getLogger(__name__)
+EVIDENCE_WORLD = 'scout-evidence'
 
 
 class _NavigationOutcome(Enum):
@@ -157,11 +158,13 @@ class _Connection:
     socket: object
     sequence: int = 0
     sessions: dict[str, str] = field(default_factory=dict)
+    observers: set[str] = field(default_factory=set)
     reusable: bool = True
 
     def abort(self):
         self.reusable = False
         self.sessions.clear()
+        self.observers.clear()
         try:
             self.socket.socket.shutdown(socket.SHUT_RDWR)
         except OSError:
@@ -171,6 +174,7 @@ class _Connection:
     def close(self):
         self.reusable = False
         self.sessions.clear()
+        self.observers.clear()
         self.socket.close()
 
 
@@ -233,6 +237,7 @@ class _CDP:
             for target, session in tuple(sessions.items()):
                 if target == values.get('targetId') or session == detached:
                     del sessions[target]
+                    self._connection.observers.discard(session)
         if method in {"Page.lifecycleEvent", "Page.frameNavigated", "Page.frameStartedNavigating",
                       "Page.frameRequestedNavigation", "Page.frameStartedLoading", "Page.navigatedWithinDocument"}:
             frame = values.get("frame", {})

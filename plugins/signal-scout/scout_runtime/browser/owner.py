@@ -4,7 +4,6 @@ import json
 import logging
 import os
 from pathlib import Path
-import re
 import socket
 import threading
 import time
@@ -14,6 +13,7 @@ from .control import discover
 from ._errors import OwnershipFailure
 from .recovery import RecoveryClient
 from .generation import GenerationHelper, capture_bootstrap, retire_bootstrap
+from .sandbox import startup_sandbox
 from ..runtime_logging import event
 from ..network.urls import validate_url
 
@@ -79,16 +79,15 @@ class Browser:
     def start(self):
         """Require actual namespace and seccomp status from Chromium's internal page."""
         try:
-            self.verify_control()
-            self.command("open", "chrome://sandbox")
-            self.sandbox_status = self.command("eval", "document.body.innerText")["result"]
-            for label in ("PID namespaces", "Network namespaces", "Seccomp-BPF sandbox"):
-                if not re.search(re.escape(label) + r"\s+Yes\b", self.sandbox_status):
-                    raise RuntimeError("Chromium sandbox unavailable.")
-            self.command("open", "about:blank")
+            self.sandbox_status = startup_sandbox(self)
+            self._generation_helper = GenerationHelper(self.task, self.endpoint)
+            self._generation_helper.start(wait=True)
             self.ready = True
             event("scout", "sandbox_verified")
             return self
+        except KeyboardInterrupt:
+            self.close()
+            raise
         except Exception:
             self.close()
             event("scout", "sandbox_failed", "WARNING")

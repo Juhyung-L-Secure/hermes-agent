@@ -225,6 +225,30 @@
       ],
       "otherCoverage": [],
       "blocker": ""
+    },
+    {
+      "id": "RP_037",
+      "subfeature": "reporting",
+      "title": "Show the current native task list in both reports",
+      "contract": "When Hermes reads or changes its native task list during a foreground Scout mission, the periodic and final Markdown and JSON reports show the latest accepted list for that mission, including each task description and native status. Preserve pending, in_progress, completed and cancelled. Show an empty list after an accepted clear. A failed or unrelated update cannot replace the current list. On handled cancellation or failure, retain the latest accepted list and its recorded statuses. Report generation uses that list directly and makes no additional model call.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_037_preserves_the_accepted_native_list_in_both_reports"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
     }
   ]
 }

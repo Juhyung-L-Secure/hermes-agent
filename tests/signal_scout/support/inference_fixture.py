@@ -10,6 +10,12 @@ _native_send = httpx.Client.send
 _main_calls = 0
 _scenario = None
 _retry_body = None
+_REPORT_TASKS = [
+    {'id': 'sources', 'content': 'Find sources.', 'status': 'completed'},
+    {'id': 'read', 'content': 'Read a source.', 'status': 'in_progress'},
+    {'id': 'compare', 'content': 'Compare explanations.', 'status': 'pending'},
+    {'id': 'archive', 'content': 'Consult the archive.', 'status': 'cancelled'},
+]
 
 
 class BrokenStream(httpx.SyncByteStream):
@@ -40,18 +46,29 @@ def _message(text):
             "content": [{"type": "output_text", "text": text, "annotations": []}]}
 
 
-def _tool(action, args, activity):
-    return {"type": "function_call", "id": "item-" + action, "call_id": "call-" + action,
-            "name": "browser_scout", "arguments": json.dumps({"action": action, "args": args, "activity": activity}),
+def _function_call(name, call_id, args):
+    return {"type": "function_call", "id": "item-" + call_id, "call_id": call_id,
+            "name": name, "arguments": json.dumps(args),
             "status": "completed"}
 
 
-def _result(body):
-    outputs = [item for item in body["input"] if item.get("type") == "function_call_output"]
-    assert outputs, "Native browser result missing from next inference"
+def _tool(action, args, activity):
+    return _function_call("browser_scout", "call-" + action, {"action": action, "args": args, "activity": activity})
+
+
+def _output_text(body, call_id=None):
+    outputs = [item for item in body["input"] if item.get("type") == "function_call_output"
+               and (call_id is None or item.get("call_id") == call_id)]
+    assert outputs, f"Native result missing from next inference for {call_id}"
     output = outputs[-1]["output"]
     if isinstance(output, list):
-        output = output[0]["text"]
+        return output[0]["text"]
+    native, *_ = output.split('\n\n<untrusted_tool_result source="browser_scout">\n', 1)
+    return native
+
+
+def _result(body):
+    output = _output_text(body)
     assert output.startswith('<untrusted_tool_result source="browser_scout">\n')
     return json.loads(output.split("\n\n", 1)[1].rsplit("\n</untrusted_tool_result>", 1)[0])
 
@@ -64,8 +81,8 @@ def _send(self, request, **kwargs):
         raise AssertionError("Unexpected external HTTP request in offline CLI fixture")
     body = json.loads(request.content)
     _main_calls += 1
-    names = [item["name"] for item in body["tools"]]
-    assert names == ["browser_scout", "scout_report_blocker"], names
+    names = {item["name"] for item in body["tools"]}
+    assert names == {"browser_scout", "scout_report_blocker", "todo"}, names
     if _main_calls == 1:
         assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0), "Research inherited a process alarm"
         initial = json.dumps(body["input"], ensure_ascii=False)
@@ -108,18 +125,23 @@ def _send(self, request, **kwargs):
         time.sleep(0.25)
         if _main_calls == 2:
             assert _result(body)['status'] == 'success'
-            item = {'type': 'function_call', 'id': 'blocker-set', 'call_id': 'blocker-set',
-                'name': 'scout_report_blocker', 'arguments': json.dumps({
-                    'operation': 'set', 'key': 'editor-login', 'message': 'Editor login required.'}), 'status': 'completed'}
-            return _reply(request, body, [item])
-        outputs = [item for item in body['input'] if item.get('type') == 'function_call_output']
-        assert json.loads(outputs[-1]['output'])['status'] == 'success', outputs[-1]
+            return _reply(request, body, [
+                _function_call('scout_report_blocker', 'blocker-set', {
+                    'operation': 'set', 'key': 'editor-login', 'message': 'Editor login required.'}),
+                _function_call('todo', 'task-write', {'todos': _REPORT_TASKS}),
+            ])
         if _main_calls == 3:
-            item = {'type': 'function_call', 'id': 'blocker-clear', 'call_id': 'blocker-clear',
-                'name': 'scout_report_blocker', 'arguments': json.dumps({
-                    'operation': 'clear', 'key': 'editor-login'}), 'status': 'completed'}
-            return _reply(request, body, [item])
-        assert _main_calls == 4
+            assert json.loads(_output_text(body, 'blocker-set'))['status'] == 'success'
+            assert json.loads(_output_text(body, 'task-write'))['todos'] == _REPORT_TASKS
+            return _reply(request, body, [
+                _function_call('scout_report_blocker', 'blocker-clear', {'operation': 'clear', 'key': 'editor-login'}),
+                _function_call('todo', 'task-read', {}),
+            ])
+        if _main_calls == 4:
+            assert json.loads(_output_text(body, 'blocker-clear'))['status'] == 'success'
+            assert json.loads(_output_text(body, 'task-read'))['todos'] == _REPORT_TASKS
+            return _reply(request, body, [_function_call('todo', 'task-clear', {'todos': []})])
+        assert _main_calls == 5 and json.loads(_output_text(body, 'task-clear'))['todos'] == []
         return _reply(request, body, [_message('Controlled rice findings. Irrigation and cultivation supported staple use.')])
     latest = _result(body)
     if _scenario == 'fatal':

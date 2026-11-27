@@ -1,7 +1,6 @@
 from copy import copy
 from dataclasses import dataclass, field, replace
 import logging
-import re
 import socket
 import threading
 import time
@@ -12,6 +11,8 @@ from tools.interrupt import is_thread_interrupted, set_interrupt
 
 from ._errors import ActionRejected, BrowserFailure, RequestRevoked, OwnershipFailure
 from .facts import CommandTicket, EffectFacts, Intent
+from .observation import PAGE_OBSERVATION, collect_page
+from .sandbox import verify_sandbox
 from .triage import BrowserUse, RequestFacts, decide
 
 
@@ -461,6 +462,8 @@ class BrowserRequests:
                 authority.check()
                 if self.use is BrowserUse.UNCONTAINED:
                     prepared, result = None, private._result('fatal', 'Browser execution containment failed.')
+                elif proposal is PAGE_OBSERVATION:
+                    prepared, result = None, self._observe_page(private, authority)
                 else:
                     prepared, result = private._prepare(proposal)
                 if result is None:
@@ -547,7 +550,10 @@ class BrowserRequests:
             return result
 
         try:
-            bounded = run_bounded_sync(work, policy['request_timeout'], label='scout-browser-request',
+            timeout = policy['request_timeout']
+            if proposal is PAGE_OBSERVATION:
+                timeout = min(timeout, policy['observation_timeout'])
+            bounded = run_bounded_sync(work, timeout, label='scout-browser-request',
                                        on_timeout=expire)
             with self.lock:
                 if self.active is not authority:
@@ -562,6 +568,7 @@ class BrowserRequests:
                         self.replacement_required = False
                         self.use = BrowserUse.READY
                     root._refs, root._selected = private._refs, private._selected
+                    root._page_cursor = private._page_cursor
             result = self._finish(private, authority, result, on_terminal=notify_stop)
         except RequestRevoked:
             authority.revoke()
@@ -626,6 +633,25 @@ class BrowserRequests:
                         'browser_use': 'uncontained', 'mission': 'stop', 'allowed_operations': [],
                         'operational_failure': True}}}
         return result
+
+    def _observe_page(self, private, authority):
+        if self.use is not BrowserUse.READY:
+            return private._result('rejected', 'Selected page is unavailable.')
+        if private._browser.recovery is not None:
+            result = self._owner_status(private, authority, adopt=False)
+            if result is not None:
+                return result
+        self._borrow(private, authority)
+        refs = dict(private._refs)
+        try:
+            return private._result('success', data={'page_observation': collect_page(private)})
+        except (OwnershipFailure, RequestRevoked):
+            private._refs = refs
+            raise
+        except Exception:
+            private._refs = refs
+            _log(logging.WARNING, 'Selected page observation failed', exc_info=True)
+            return private._result('incomplete', 'Selected page observation is unavailable.')
 
     @staticmethod
     def _fork(root, authority, *, keep_refs=True):
@@ -740,7 +766,7 @@ class BrowserRequests:
                                    'recovery': {'kind': 'unavailable', 'reconnect_failures': diagnostics,
                                                 'action_replayed': False}})
 
-    def _owner_status(self, private, authority):
+    def _owner_status(self, private, authority, *, adopt=True):
         from ._errors import ControlUnavailable
 
         browser = private._browser
@@ -755,6 +781,8 @@ class BrowserRequests:
                     if owned.endpoint != browser.endpoint:
                         raise OwnershipFailure('Browser endpoint changed without owned generation transition.')
                     return None
+                if not adopt:
+                    return private._result('incomplete', 'Owned browser generation changed.')
                 return self._restart(private, authority, owned=owned)
             if response['status'] == 'busy':
                 return private._result('incomplete', 'Owned browser repair remains in progress.', data={
@@ -768,27 +796,6 @@ class BrowserRequests:
             _log(logging.ERROR, 'Browser owner status failed', exc_info=True)
             authority.note('ownership')
             return private._result('incomplete', 'Browser owner or ownership verification failed.')
-
-    @staticmethod
-    def _sandbox(candidate):
-        tabs = candidate._tabs()
-        if not tabs:
-            raise OwnershipFailure('Replacement browser has no owned page.')
-        candidate._selected = tabs[0]['target_id']
-        session = candidate._session(candidate._selected)
-        candidate._command('Page.navigate', {'url': 'chrome://sandbox'}, session)
-        while True:
-            candidate._authority.check()
-            status = candidate._command('Runtime.evaluate', {'expression': "document.body?.innerText || ''",
-                                        'returnByValue': True}, session, intent=Intent.READ).get('result', {}).get('value', '')
-            if all(re.search(re.escape(label) + r'\s+Yes\b', status) for label in (
-                    'PID namespaces', 'Network namespaces', 'Seccomp-BPF sandbox')):
-                candidate._browser.sandbox_status = status
-                break
-            if 'PID namespaces' in status and 'Seccomp-BPF sandbox' in status:
-                raise OwnershipFailure('Replacement Chromium sandbox unavailable.')
-            time.sleep(0.05)
-        candidate._command('Page.navigate', {'url': 'about:blank'}, session)
 
     def _restart(self, private, authority, *, owned=None):
         policy = private._browser.settings['scout_recovery']
@@ -853,7 +860,7 @@ class BrowserRequests:
                     candidate._browser.generation = descriptor.generation
                     candidate._connect(timeout=timeout)
                     child.phase = 'sandbox'
-                    self._sandbox(candidate)
+                    verify_sandbox(candidate)
                     child.check()
                     data = {'recovery': {'kind': 'restarted',
                             'generation': descriptor.generation, 'reconnect_failures': [],

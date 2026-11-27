@@ -8,7 +8,7 @@ import time
 
 from websockets.exceptions import ConnectionClosed
 
-from ._cdp import _CDP, _DocumentKey, _NavigationOutcome, _ObservedEffect, _Page, _ProtocolError
+from ._cdp import EVIDENCE_WORLD, _CDP, _DocumentKey, _NavigationOutcome, _ObservedEffect, _Page, _ProtocolError
 from ._errors import ActionRejected, BrowserFailure, _RequiredFrameUnavailable, RequestRevoked, OwnershipFailure, ControlUnavailable
 from ._geometry import _clip, _project
 from .request import _FormatRejected, copy_request
@@ -151,6 +151,7 @@ class BrowserSession:
         self._selected = None
         self._terminal = False
         self._fatal_reason = "Browser gate is closed."
+        self._page_cursor = None
 
 
     def request(self, proposal, *, call_id='', on_terminal=None):
@@ -159,6 +160,19 @@ class BrowserSession:
         if self._requests is None:
             self._requests = BrowserRequests(self)
         return self._requests.dispatch(proposal, call_id=call_id, on_terminal=on_terminal)
+
+    def take_page_observation(self):
+        from .lifetime import BrowserRequests
+        from .observation import PAGE_OBSERVATION, PageObservation, UNAVAILABLE
+
+        if self._terminal:
+            return None
+        if self._requests is None:
+            self._requests = BrowserRequests(self)
+        result = self._requests.dispatch(PAGE_OBSERVATION)
+        if result['status'] != 'success':
+            return PageObservation(note=UNAVAILABLE, failure=result)
+        return result['data'].get('page_observation')
 
 
     def abandon(self, parent_tid, reason):
@@ -669,7 +683,7 @@ class BrowserSession:
             parent = raw.get("parentId", parent)
             try:
                 context = self._command("Page.createIsolatedWorld", {"frameId": frame_id,
-                    "worldName": "scout-evidence"}, session)["executionContextId"]
+                    "worldName": EVIDENCE_WORLD}, session)["executionContextId"]
                 frame = _Frame(target, session, context, 0, raw["loaderId"], parent)
                 doc = self._evaluate(frame, "document", value=False, intent=Intent.READ)["objectId"]
                 frame.document = self._command("DOM.describeNode", {"objectId": doc}, session)["node"]["backendNodeId"]

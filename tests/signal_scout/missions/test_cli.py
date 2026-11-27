@@ -145,7 +145,7 @@ def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(na
     assert guide not in captured['role']
     assert captured["feedback"] == {**result,"data":{**result["data"],"action_reference":guide}}
     assert captured["closed"] and gate.closed
-    assert captured["options"]["enabled_toolsets"] == ["signal_scout_browser", "signal_scout_reporting"]
+    assert set(captured["options"]["enabled_toolsets"]) == {"signal_scout_browser", "signal_scout_reporting", "todo"}
 
 
 def test_MI_034_native_console_preserves_saved_handlers_levels_redaction_and_traceback(tmp_path):

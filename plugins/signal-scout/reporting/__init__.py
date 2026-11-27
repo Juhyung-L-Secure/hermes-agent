@@ -44,6 +44,12 @@ class _Blocker:
 
 
 @dataclass(frozen=True)
+class _TaskList:
+    revision: int
+    items: tuple[dict[str, str], ...]
+
+
+@dataclass(frozen=True)
 class _Final:
     outcome: str
     reason: str
@@ -65,6 +71,7 @@ class _State:
     checkpoint_tokens: int = 0
     errors: set = field(default_factory=set)
     blockers: dict = field(default_factory=dict)
+    tasks: _TaskList = _TaskList(0, ())
     page: dict = field(default_factory=lambda: {'url': None, 'observed_at': None, 'state': 'unavailable'})
 
     def accept(self, fact):
@@ -85,7 +92,8 @@ class _State:
                 self.phase = 'Running'
         elif isinstance(fact, _ToolFact):
             if fact.result is None:
-                self.phase = 'Working in browser' if fact.action != 'scout_report_blocker' else 'Updating blockers'
+                self.phase = {'scout_report_blocker': 'Updating blockers', 'todo': 'Updating task list'}.get(
+                    fact.action, 'Working in browser')
                 return
             self.phase = 'Running'
             data = fact.result.get('data', {})
@@ -105,6 +113,10 @@ class _State:
                 self.blockers.pop(key, None)
             else:
                 self.blockers[key] = fact.message
+        elif isinstance(fact, _TaskList):
+            if fact.revision >= self.tasks.revision:
+                self.tasks = fact
+            self.phase = 'Running'
 
     @staticmethod
     def measurement(entries, *, empty_known=False):
@@ -134,6 +146,7 @@ class _State:
                 'interval_started_at': started_at, 'observed_at': generated_at},
             'blockers': [{'origin': origin, 'id': key, 'message': message}
                 for (origin, key), message in sorted(self.blockers.items())],
+            'tasks': [item.copy() for item in self.tasks.items],
         }
 
 
@@ -152,11 +165,13 @@ def dashboard_text(value):
     health, usage = value['operational_health'], value['token_usage']
     blockers = '\n'.join('  ' + line for row in value['blockers']
                          for line in (row['origin'] + ': ' + row['message']).splitlines()) or '  None reported'
+    tasks = '\n'.join('  ' + line for item in value['tasks']
+                      for line in f"[{item['status']}] {item['content']}".splitlines()) or '  No tasks'
     return (f"Current page: {location}\n\nOperational health:\n"
         f"  State: {health['state']}\n  Model calls: {health['model_calls']}\n"
         f"  Technical errors: {health['technical_errors']}\n  Retries: {health['retries']}\n\n"
         f"Token usage:\n  Since previous report: {_tokens(usage['interval'])}\n"
-        f"  Mission total: {_tokens(usage['mission'])}\n\nBlockers:\n{blockers}\n")
+        f"  Mission total: {_tokens(usage['mission'])}\n\nBlockers:\n{blockers}\n\nTask list\n{tasks}\n")
 
 
 class MissionReports:
@@ -211,8 +226,12 @@ class MissionReports:
                 except (ValueError, TypeError, AttributeError):
                     logger.warning('Scout report tool result unavailable')
                     value = {}
-            self.observe(_ToolFact(identifier, args.get('action', tool_name), value))
-            return original(identifier, tool_name, args, *result)
+            if tool_name == 'todo' and value is not None and 'todos' in value:
+                self.observe(_TaskList(value['revision'], tuple(item.copy() for item in value['todos'])))
+            else:
+                self.observe(_ToolFact(identifier, args.get('action', tool_name), value))
+            if tool_name != 'todo':
+                return original(identifier, tool_name, args, *result)
         return receive
 
     @contextmanager

@@ -79,7 +79,7 @@ def plan(index,kwargs):
     assert initial[0].endswith('Research controlled startup rice.')
     assert action_reference not in kwargs['messages'][0]['content']
     assert guide not in kwargs['messages'][0]['content']
-    assert [item['function']['name'] for item in kwargs['tools']]==['browser_scout','scout_report_blocker']
+    assert {item['function']['name'] for item in kwargs['tools']}=={'browser_scout','scout_report_blocker','todo'}
     assert get_plugin_manager()._plugins['signal-scout'].module.browser_tools is adapter
     assert adapter._binding.action_reference() is loaded[0]
     return response()
@@ -122,6 +122,87 @@ print('actual research first API and missing-reference barrier verified')
     assert run.container is None
     inspected = subprocess.run(['docker','inspect',owned],capture_output=True,timeout=10)
     assert inspected.returncode != 0 and b'no such object' in inspected.stderr.lower()
+
+
+def test_BR_008_BR_009_native_research_delivers_live_chrome_observations(fixture_web):
+    stack, _, _, _ = fixture_web
+    stack.browser_probe(SETUP + FAKE_MAIN + r'''
+import io
+mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
+runner = importlib.import_module('plugins.signal-scout.missions.__main__')
+console_module = importlib.import_module('plugins.signal-scout.missions.console')
+config['model'] = {'provider': 'openrouter', 'default': 'offline/scout'}
+runtime = {'provider': 'openrouter', 'api_mode': 'chat_completions',
+           'base_url': 'https://openrouter.ai/api/v1', 'api_key': 'offline-test'}
+url = 'http://public.test/observation-controls'
+task = {'id': 'rice', 'content': 'Read rice sources', 'status': 'in_progress'}
+frame = '<untrusted_tool_result source="browser_scout">\n'
+closing = '\n</untrusted_tool_result>'
+
+def observation(text):
+    assert text.startswith(frame) and text.endswith(closing), text
+    payload = text.split('\n\n', 1)[1].removesuffix(closing)
+    prefix = 'Selected page observation. '
+    assert payload.startswith(prefix), payload
+    return json.loads(payload.removeprefix(prefix))
+
+def plan(index, request):
+    if index == 1:
+        return response([tool({'action': 'navigate', 'args': {'url': url}}, call_id='open-page')])
+
+    messages = request['messages']
+    reply = messages[-1]
+    assert reply['role'] == 'tool', reply['role']
+    if index == 2:
+        assert reply['name'] == 'browser_scout' and reply['tool_call_id'] == 'open-page'
+        parts = reply['content']
+        assert isinstance(parts, list) and [part['type'] for part in parts] == ['text', 'text', 'image_url']
+        navigation = model_result({'name': reply['name'], 'content': parts[0]['text']})
+        assert navigation['status'] == 'success' and navigation['data']['observation']['url'] == url
+        page = observation(parts[1]['text'])
+        assert 'Observation controls' in page['snapshot']
+        image = parts[2]['image_url']['url']
+        assert image.startswith('data:image/png;base64,')
+        assert base64.b64decode(image.split(',', 1)[1], validate=True).startswith(b'\x89PNG\r\n\x1a\n')
+        browser = adapter._binding.session._browser
+        added = browser.command('eval', """(() => {
+            for (const title of ['Rice cultivation', 'Rice history']) {
+                const link = document.createElement('a');
+                link.textContent = title;
+                document.body.append(link);
+            }
+            return location.href;
+        })()""")
+        assert added['result'] == url
+        return response([tool({'todos': [task]}, name='todo', call_id='record-plan')])
+
+    if index == 3:
+        assert reply['name'] == 'todo' and reply['tool_call_id'] == 'record-plan'
+        stored, separator, browser_data = reply['content'].partition('\n\n' + frame)
+        assert separator and json.loads(stored)['todos'] == [task]
+        assert observation(frame + browser_data) == {
+            'changes': ['Added link "Rice cultivation".', 'Added link "Rice history".'],
+        }
+        page = observation(requests[1]['messages'][-1]['content'][1]['text'])
+        link = reference(page['snapshot'], 'Follow observed link')
+        return response([tool({'action': 'click', 'args': {'ref': link}}, call_id='follow-link')])
+
+    assert index == 4
+    assert reply['name'] == 'browser_scout' and reply['tool_call_id'] == 'follow-link'
+    page = observation(reply['content'][1]['text'])
+    assert 'Navigation attempt 1' in page['snapshot']
+    return response(content='Live page observations received.')
+
+with offline_main(plan) as (_, requests), \
+     patch('hermes_cli.runtime_provider.resolve_runtime_provider', return_value=runtime), \
+     patch.object(AIAgent, '_model_supports_vision', return_value=True):
+    with console_module.MissionConsole(config, stream=io.StringIO()) as console:
+        outcome = runner.research(mission.MissionRequest('Inspect the controlled rice sources.'), config, console)
+    assert outcome.get('completed') and outcome.get('final_response') == 'Live page observations received.'
+    assert len(requests) == 4
+    for earlier, later in zip(requests, requests[1:]):
+        assert later['messages'][:len(earlier['messages'])] == earlier['messages']
+''', timeout=150)
 
 
 @pytest.mark.parametrize('earlier_guide', [True, False])

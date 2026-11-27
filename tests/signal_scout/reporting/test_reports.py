@@ -120,13 +120,57 @@ def test_RP_033_RP_034_periodic_intervals_pending_usage_and_terminal_order(repor
         assert reports.observe(reporting._Blocker('researcher', 'late', 'Should not appear.')) is False
         time.sleep(0.06)
         assert sorted(path.name for path in (reports.directory / 'periodic').iterdir()) == before
-    assert set(first) == {'current_page', 'operational_health', 'token_usage', 'blockers'}
+    assert set(first) == {'current_page', 'operational_health', 'token_usage', 'blockers', 'tasks'}
     assert first['current_page']['url'] == 'https://actual.test/rice'
     text = (reports.directory / 'periodic' / first_name.replace('.json', '.md')).read_text()
     assert [line for line in text.splitlines() if line and not line.startswith(' ')] == [
         'Current page: https://actual.test/rice (current, observed observed)',
-        'Operational health:', 'Token usage:', 'Blockers:']
+        'Operational health:', 'Token usage:', 'Blockers:', 'Task list']
     assert json.loads((reports.directory / 'report.json').read_text())['dashboard']['operational_health']['model_calls'] == 2
+
+
+@pytest.mark.parametrize('outcome', ['completed', 'cancelled', 'failed'])
+def test_RP_037_preserves_the_accepted_native_list_in_both_reports(reporting, outcome):
+    from tools.todo_tool import TodoStore, todo_tool
+
+    tasks = [
+        {'id': 'search', 'content': 'Find sources.', 'status': 'completed'},
+        {'id': 'read', 'content': 'Read the second source.', 'status': 'in_progress'},
+        {'id': 'compare', 'content': 'Compare explanations.', 'status': 'pending'},
+        {'id': 'visit', 'content': 'Visit the archive.\nLogin required.', 'status': 'cancelled'},
+    ]
+    store = TodoStore()
+    with reporting.MissionReports('Research rice.', settings(), Console()) as reports:
+        complete = reports.callback('tool_complete')
+        complete('write', 'todo', {'todos': tasks}, todo_tool(todos=tasks, store=store))
+        first_name, first = wait_dashboard(reports, lambda value: value.get('tasks') == tasks)
+        complete('read', 'todo', {}, todo_tool(store=store))
+        complete('invalid', 'todo', {'todos': 'invalid'}, todo_tool(todos='invalid', store=store))
+        unrelated = todo_tool(todos=[], store=TodoStore())
+        complete('unrelated', 'browser_scout', {'action': 'snapshot'}, unrelated)
+        reports.model(('session', 'after-updates', 1), 'started')
+        _, second = wait_dashboard(reports, lambda value: value['operational_health']['model_calls'] == 1,
+                                   after=first_name)
+        assert first['tasks'] == second['tasks'] == tasks
+
+        expected = tasks
+        if outcome == 'completed':
+            complete('clear', 'todo', {'todos': []}, todo_tool(todos=[], store=store))
+            newer_name, _ = wait_dashboard(reports, lambda value: value.get('tasks') == [], after=first_name)
+            expected = []
+        assert reports.finish(outcome)
+
+    dashboard_text = (reports.directory / 'periodic' / first_name).with_suffix('.md').read_text()
+    assert '  [cancelled] Visit the archive.\n  Login required.' in dashboard_text
+    result = json.loads((reports.directory / 'report.json').read_text())
+    assert result['outcome'] == outcome
+    assert result['dashboard']['tasks'] == expected
+    final_text = (reports.directory / 'report.md').read_text()
+    if expected:
+        assert all(f"  [{task['status']}] {task['content'].splitlines()[0]}" in final_text for task in tasks)
+    else:
+        assert 'Task list\n  No tasks' in final_text
+        assert 'Task list\n  No tasks' in (reports.directory / 'periodic' / newer_name).with_suffix('.md').read_text()
 
 
 def test_RP_035_registered_blocker_tool_separates_runtime_and_researcher(reporting):
@@ -162,7 +206,7 @@ def test_RP_033_RP_035_multiline_blocker_stays_inside_dashboard_section(reportin
     text = (reports.directory / 'periodic/000001.md').read_text()
     assert '  researcher: Login required.\n  Unexpected heading:\n  Details.' in text
     assert [line for line in text.splitlines() if line and not line.startswith(' ')] == [
-        'Current page: Unavailable', 'Operational health:', 'Token usage:', 'Blockers:']
+        'Current page: Unavailable', 'Operational health:', 'Token usage:', 'Blockers:', 'Task list']
 
 
 @pytest.mark.parametrize('args', [None, [], {'operation': [], 'key': 'bad'},

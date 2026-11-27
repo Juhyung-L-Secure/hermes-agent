@@ -58,9 +58,9 @@ class MissionControl:
             self.mode = 'stopped'
         return self.mode
 
-    def before_model_request(self, request_id):
+    def before_model_request(self, request_id, *, reclassify=False):
         self.check()
-        if request_id in self.requests:
+        if request_id in self.requests and (not reclassify or self.requests[request_id] == self.mode):
             if self.mode == 'stopped':
                 return False
             return True

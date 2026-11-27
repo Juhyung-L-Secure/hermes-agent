@@ -6,7 +6,8 @@ Scout's native `browser_scout` tool validates trusted allowed/blocked permission
 
 - `reviewer-retirement` starts actual research with reviewer settings and policy absent and rejects unexpected auxiliary inference.
 - `exact-effects` preserves once-only native click/type/key/navigation, original-node binding, frame geometry and keyboard focus.
-- `feedback` returns compact current AX, untrusted native text framing and explicit valid PNG multimodal feedback. Ordinary actions capture no implicit screenshot.
+- `feedback` returns compact current accessibility text with clickable references and native untrusted data framing. An explicit screenshot returns a viewport PNG.
+- `page-observation` checks the initial view, the automatic viewport image when permitted, and ordered changes carried into the next eligible model request.
 - `blocked-stale` rejects disallowed or unavailable original targets without proposed effect and permits healthy continuation.
 - `failure-feedback` distinguishes action acknowledgment, missing reply and failed observation; returns bounded fresh state or explicit unavailability without assuming a crash.
 - `abandoned-request` revokes actual command dispatch and requests native cancellation, while delayed results, fatal callbacks and cleanup remain private to the old request.
@@ -20,7 +21,7 @@ Scout's native `browser_scout` tool validates trusted allowed/blocked permission
 
 ## How to get to it (user POV)
 
-Trusted foreground mission uses `.venv/bin/python docker/signal-scout/mission_run.py [--verbose] "research request"`. It freezes a short system role, supplies the complete browser-research guide and action reference in conversation context, and binds only `browser_scout`. Adopted native compaction refreshes the complete guide and reference pair before the next inference. Research and finalization have separate configured allowances for logical model requests and elapsed time. This operator command uses live inference and needs separate authorization. Automated checks below need no provider credentials or paid model calls. Optional activity describes progress.
+Trusted foreground mission uses `.venv/bin/python docker/signal-scout/mission_run.py [--verbose] "research request"`. The mission supplies the shared role, browser-research guide, and action reference. Model tools include `browser_scout`, native `todo`, and blocker reporting. Adopted Hermes compaction refreshes the guide and reference and restores the exact request when needed. Research and finalization have separate model and time budgets. The operator command uses live inference. The automated checks use offline model transports.
 
 ## Driving it with canonical Scout tests
 

@@ -16,6 +16,7 @@ class _Binding:
     control: object = None
     prepare: object = None
     reports: object = None
+    observe: object = None
     attempts: dict[str, int] = field(default_factory=dict)
     dispatched: set = field(default_factory=set)
     stopped: bool = False
@@ -36,9 +37,9 @@ _request_attempt = ContextVar('scout_model_request_attempt', default=None)
 
 
 @contextmanager
-def bind_model_requests(agent, *, max_attempts, control=None, prepare=None, reports=None):
+def bind_model_requests(agent, *, max_attempts, control=None, prepare=None, reports=None, observe=None):
     global _binding
-    binding = _Binding(agent, max_attempts, control, prepare, reports)
+    binding = _Binding(agent, max_attempts, control, prepare, reports, observe)
     with _binding_lock:
         if _binding is not None:
             raise RuntimeError('A Scout model request budget is already bound.')
@@ -75,6 +76,14 @@ def _execute(*, request, next_call, session_id='', api_request_id='', **context)
     if binding.control is not None and not binding.control.before_model_request(api_request_id):
         binding.agent.interrupt(hard_cancel=True)
         return None
+    if binding.observe is not None:
+        request = binding.observe(request, api_request_id=api_request_id,
+                                  collect=binding.control.mode == 'research')
+        if request is None:
+            return None
+        if not binding.control.before_model_request(api_request_id, reclassify=True):
+            binding.agent.interrupt(hard_cancel=True)
+            return None
     key = (session_id, api_request_id, number)
 
     def dispatch():
