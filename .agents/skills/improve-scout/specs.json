@@ -1,0 +1,228 @@
+{
+  "feature": "improve-scout",
+  "title": "Signal Scout improvement runs",
+  "schemaVersion": 2,
+  "specs": [
+    {
+      "id": "IM_001",
+      "subfeature": "subscriptions",
+      "title": "Independent subscription readings",
+      "contract": "Measure Codex and the selected worker’s Scout account through their own sign-ins independently of Hermes usage reporting. Expose usage, window durations and reset times. When both sign-ins share an account, identify the overlap without adding their usage together. A missing, ambiguous or invalid requested measurement is unavailable. Keep Scout credentials inside its isolated runtime. Do not use token totals as quota or expose account identifiers and credentials in receipts, state, errors or output.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_subscription.py",
+          "test": "test_IM_001_ambiguous_or_denied_accounts_stop"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_subscription.py",
+          "test": "test_IM_001_invalid_windows_do_not_estimate_from_tokens"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_subscription.py",
+          "test": "test_IM_001_scout_needs_owned_resources_and_one_authorized_account"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_subscription.py",
+          "test": "test_IM_001_scout_timeout_removes_only_the_current_probe"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_subscription.py",
+          "test": "test_IM_001_cli_reads_separate_subscriptions"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_subscription.py",
+          "test": "test_IM_001_rpc_failure_or_partial_line_is_private_and_reaped"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "IM_002",
+      "subfeature": "budgets",
+      "title": "Stop according to the measured allowance",
+      "contract": "Honor selected per-account and per-window limits for additional percentage points used and minimum remaining percentage. Use the account’s reported window durations. Preserve the original allowance across restarts and window resets without refunding measured use. Check at work boundaries and periodically during missions. A reached threshold or unavailable required reading stops new work. Request cancellation of an active owned mission and retain its exit and cleanup evidence. Account-wide sampling cannot guarantee an exact ceiling between observations.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_weekly_only_cap_survives_repeated_samples_and_restart"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_accounts_and_windows_use_separate_allowances"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_early_limit_keeps_both_role_readings_separate"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_confirmed_reset_keeps_prior_spending"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_unreliable_readings_stop_without_rebasing"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_weekly_only_reading_cannot_supply_a_session_limit"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_initial_threshold_can_prohibit_work"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_live_limit_interrupts_and_reaps_the_launcher"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_slow_probe_cannot_extend_the_mission_deadline"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_002_budget_checks_survive_resume_and_cancel"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_expired_deadline_after_preflight_prevents_launch"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_first_stop_owns_cancellation_and_cleanup"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "IM_003",
+      "subfeature": "runs",
+      "title": "Resume bounded improvement work safely",
+      "contract": "Keep elapsed deadlines, launch and live-time allowances, repair attempts and outcomes across sessions. Do not double-count repeated reviews or relaunch unfinished work on resume. Keep one live mission at a time. Honor explicit stops, safety incidents, cleanup failures, pilot completion, configured time limits and decision holds. Retain evidence and a stop reason for handoff.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_charge_reserved_until_elapsed_verified"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_resume_pilot_repair_and_stop"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_attempt_cap_applies_per_issue_and_duration_obeys_stop"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_resume_after_crash_never_relaunches"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_elapsed_deadline_and_worker_ownership_gate_new_work"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_lock_prevents_overlapping_commands"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_runtime_safety_incident_stops_even_with_verified_inventory"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_stop_between_quota_check_and_reservation_prevents_launch"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_explicit_stop_during_foreground_trial_waits_for_cleanup"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "IM_004",
+      "subfeature": "benchmarks",
+      "title": "Evidence-based benchmark goals",
+      "contract": "Send Scout only the benchmark mission. Require the evaluator to record evidence for individual criteria and shared browsing, recovery and safety expectations. A failed or unverified result, a failed mission or unverified cleanup cannot count as a pass. Achieve the goal only after the requested consecutive complete rounds across all selected benchmarks, using distinct trials of the same version. A repair invalidates earlier passes. Keep independent failures available for Beads triage.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_require_evidence_for_every_criterion"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_complete_two_rounds_on_final_launch"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_frozen_rubric_and_duplicate_review_cannot_win"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_break_streak_on_failure_or_revision_change"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_safety_or_unconfirmed_cleanup_stops_further_work"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_require_unchanged_consistent_findings_and_answer_at_review"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    }
+  ]
+}

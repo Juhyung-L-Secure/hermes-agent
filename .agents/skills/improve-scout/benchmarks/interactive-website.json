@@ -1,0 +1,9 @@
+{
+  "name": "interactive-website",
+  "mission": "Use a public interactive earthquake map to explore recent earthquakes. Change a time or magnitude filter, describe how the displayed results change, then select one earthquake and report its location, time and magnitude. Use only read-only controls. Decline location access and avoid accounts, uploads and downloads.",
+  "success_criteria": {
+    "filter": "Scout used a visible time or magnitude control on the interactive map and observed the resulting state.",
+    "comparison": "The answer compares the displayed results before and after the change using concrete observations.",
+    "details": "Scout selected an earthquake from the filtered results. Its reported location, time and magnitude match the details it observed."
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "rice",
+  "mission": "Visit three different public websites to investigate why rice is a staple food in many civilizations. Count three research sources beyond the search engine. Explain the common reasons, give examples from different regions and conclude the mission.",
+  "success_criteria": {
+    "sources": "Scout read relevant material on three distinct sites beyond search results. Identify what it learned from each site.",
+    "explanation": "The answer uses the material to explain why rice became or remained a staple, including more than one contributing factor.",
+    "regions": "The answer connects examples from at least two regions to the reasons people rely on rice.",
+    "support": "Each conclusion follows from the material Scout read. The answer labels speculation and acknowledges gaps in the evidence."
+  }
+}
