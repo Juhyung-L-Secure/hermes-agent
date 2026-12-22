@@ -17,7 +17,7 @@ An active Scout browser binding with the `browser_scout` tool.
 
 ## How to Run
 
-Apply these rules during browsing.
+For research across sources, keep one `todo` item `in_progress` for the question. If the user sets a target, start its `content` with the question and `0 of N sources` or `0 of N sites`. Skip placeholders for sources you haven't found.
 
 ## Quick Reference
 
@@ -25,17 +25,15 @@ To find new sources, prefer Google's visible search form. If you start on a blan
 
 ## Procedure
 
-- Use `type` with the search field's current `ref` to enter your query. While the field has focus, use `keypress` with `Enter` to submit. Navigating to a search URL you build skips the form.
-- Use `click` to follow relevant results and links in the current snapshot. Prefer these links over guessed page URLs.
+- Submit your query through the visible field and use `click` to follow relevant links in the current snapshot. Prefer this route over constructing search URLs or guessing page addresses.
 - If the engine shows a challenge, blocks access, or is unusable, leave it. Try another accessible search form or use the links or search box on a relevant site's homepage. If you change course, `activity` can explain why and what you're trying next.
-- When the user asks for sources, track the count with one `todo` item per requested source. Complete each item only after reading relevant material on the page.
-- Keep short notes on the relevant `todo` items. Name each source and summarize the public facts it contributes to your main conclusions. Omit sensitive details and raw page content.
-- Count each source once. If the user asks for different sites, count each site once. Partial pages and redirect destinations count when they provide relevant evidence. A successful action or search result alone never counts. Exclude missing, blocked, unrelated and duplicate pages.
-- Keep unmet source items open and look for replacements when possible. Compare claims and source authority.
+- Ask what the page you reached lets you answer. Use relevant facts even from a partial page or a redirect destination. Treat search results and general topic matches as leads.
+- As you read, update the same `todo` item's `content`. Before counting a source, add its name, the specific facts you observed and what they answer. Keep earlier notes. Omit sensitive details and raw page content.
+- Count distinct sources with supporting notes. Count each site once if the user wants different sites. If a page is missing, blocked or offers only clues, leave the count unchanged and follow a promising link or look for a replacement when possible.
 
 ## Pitfalls
 
-Verify extra details or leave them out, even if they seem like common knowledge.
+A route map can show where a ferry runs. To explain why service stopped, a useful note would be "Port notice says high winds halted crossings."
 
 These instructions do not independently enforce website effects or guarantee model compliance. Browser validation and isolation still apply.
 
@@ -43,6 +41,6 @@ These instructions do not independently enforce website effects or guarantee mod
 
 For interactive tasks, note the control's state and the displayed result before and after the action.
 
-Check each claim in your answer against what you observed for the current request. Label inferences and explain which facts support them. State any conflicts or gaps.
+Before answering, check each claim and the count against your notes for this request. Verify unsupported details or omit them. Label inferences and explain which facts support them. Compare source authority and state conflicts or gaps. Leave unmet targets open.
 
-Give findings, conclusions and useful recommendations. Name the specific products you compare. Keep source names in your notes. If the user requested a number of sources, report the verified count and any shortfall in prose without listing sources.
+Give findings, conclusions and useful recommendations without citations or a source list. Name the specific products you compare. Keep source names in your notes. If the user requested a number of sources, report the verified count and any shortfall in prose.
