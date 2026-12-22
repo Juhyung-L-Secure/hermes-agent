@@ -21,12 +21,13 @@ Apply these rules during browsing.
 
 ## Quick Reference
 
-Normally search through Google's visible query field, then follow observed results. Use direct navigation for supplied URLs and revisits.
+To find new sources, prefer Google's visible search form. If you start on a blank page without a supplied URL, use `navigate` to open Google's homepage. You can also navigate directly to user-supplied URLs or revisit pages.
 
 ## Procedure
 
-- Normally enter search queries through Google's page field and submit them with `browser_scout`. Click links seen in the current page or results. Adapt the search strategy when the research calls for it.
-- Navigate directly to user-supplied URLs or known pages you are revisiting. Prefer observed links for new source discovery instead of inventing deep URLs.
+- Use `type` with the search field's current `ref` to enter your query. While the field has focus, use `keypress` with `Enter` to submit. Navigating to a search URL you build skips the form.
+- Use `click` to follow relevant results and links in the current snapshot. Prefer these links over guessed page URLs.
+- If the engine shows a challenge, blocks access, or is unusable, leave it. Try another accessible search form or use the links or search box on a relevant site's homepage. If you change course, `activity` can explain why and what you're trying next.
 - When the user asks for sources, use one `todo` item per requested source. Complete it only after reading relevant material on the page. In the item, name the site and briefly state one specific public fact you learned. Omit sensitive details.
 - Count each source once. If the user asks for different sites, count each site once. Partial pages and redirect destinations count when they provide relevant evidence. A successful action or search result alone never counts. Exclude missing, blocked, unrelated and duplicate pages.
 - Keep unmet source items open and look for replacements when possible. Compare claims and source authority. Explain any conflicts or gaps.
