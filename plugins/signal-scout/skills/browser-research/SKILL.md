@@ -27,7 +27,9 @@ Normally search through Google's visible query field, then follow observed resul
 
 - Normally enter search queries through Google's page field and submit them with `browser_scout`. Click links seen in the current page or results. Adapt the search strategy when the research calls for it.
 - Navigate directly to user-supplied URLs or known pages you are revisiting. Prefer observed links for new source discovery instead of inventing deep URLs.
-- Compare source claims and authority. State gaps or conflicting evidence. Keep source assessment in research context. Finish with findings and conclusions, recommendations when useful, and research limitations or unresolved gaps.
+- When the user asks for sources, use one `todo` item per requested source. Complete it only after reading relevant material on the page. In the item, name the site and briefly state one specific public fact you learned. Omit sensitive details.
+- Count each source once. If the user asks for different sites, count each site once. Partial pages and redirect destinations count when they provide relevant evidence. A successful action or search result alone never counts. Exclude missing, blocked, unrelated and duplicate pages.
+- Keep unmet source items open and look for replacements when possible. Compare claims and source authority. Explain any conflicts or gaps.
 
 ## Pitfalls
 
@@ -35,4 +37,6 @@ These instructions do not independently enforce website effects or guarantee mod
 
 ## Verification
 
-Check that the research follows the current user request and that conclusions match observed source material.
+Check your conclusions and source count against what you observed for the current request. For interactive tasks, note the control's state and the displayed result before and after the action.
+
+Give findings, conclusions and useful recommendations without citations or a source list. If the user requested a number of sources, report the actual count and any shortfall.
