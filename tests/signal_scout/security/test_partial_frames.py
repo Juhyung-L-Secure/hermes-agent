@@ -64,7 +64,7 @@ class _FramePeer:
     def __init__(self):
         self.children = ['child', 'sibling']
         self.gone = set()
-        self.ax_gone = set()
+        self.failure_method = 'Page.createIsolatedWorld'
         self.changed = set()
         self.focus = None
         self.tree_reads = 0
@@ -85,11 +85,10 @@ class _FramePeer:
             return {'frameTree': {'frame': {'id': 'root', 'loaderId': 'current'}, 'childFrames': [
                 {'frame': {'id': child, 'parentId': 'root',
                     'loaderId': child + ('-changed' if child in self.changed else '-current')}} for child in self.children]}}
+        if method == self.failure_method and params['frameId'] in self.gone:
+            raise self.fault or session_module._ProtocolError({'code': -32602, 'message': 'No frame for given id found'})
         if method == 'Page.createIsolatedWorld':
-            frame = params['frameId']
-            if frame in self.gone:
-                raise self.fault or session_module._ProtocolError({'code': -32602, 'message': 'No frame for given id found'})
-            return {'executionContextId': self.contexts[frame]}
+            return {'executionContextId': self.contexts[params['frameId']]}
         if method == 'Runtime.evaluate':
             expression = params['expression']
             if expression == 'document':
@@ -110,8 +109,6 @@ class _FramePeer:
             return {}
         assert method == 'Accessibility.getFullAXTree'
         frame = params['frameId']
-        if frame in self.ax_gone:
-            raise session_module._ProtocolError({'code': -32602, 'message': 'No frame for given id found'})
         return {'nodes': [{'nodeId': frame, 'frameId': frame, 'backendDOMNodeId': self.contexts[frame] + 1,
             'role': {'value': 'button'}, 'name': {'value': frame.capitalize() + ' action'}}]}
 
@@ -134,10 +131,17 @@ def _target_checks(adapter):
     adapter._point = lambda binding, frames: (12, 18) if binding else None
 
 
-@pytest.mark.parametrize('root,fault', [(True, None), (False, {'code': -32602, 'message': 'Unknown parameter'}),
-    (False, 'timeout')])
-def test_AE_006_AE_007_unknown_root_and_transport_failure_leave_browser_available(root, fault):
+@pytest.mark.parametrize('method', ['Page.createIsolatedWorld', 'Accessibility.getFullAXTree'])
+@pytest.mark.parametrize('root,fault', [
+    (True, None),
+    (True, {'code': -32602, 'message': 'Frame with the given frameId is not found.'}),
+    (False, {'code': -32602, 'message': 'Unknown parameter'}),
+    (False, {'code': -32000, 'message': 'Frame with the given frameId is not found.'}),
+    (False, 'timeout'),
+])
+def test_AE_006_AE_007_unknown_root_and_transport_failure_leave_browser_available(method, root, fault):
     browser, adapter, peer = _adapter()
+    peer.failure_method = method
     peer.gone.add('root' if root else 'child')
     peer.fault = TimeoutError('control timeout') if fault == 'timeout' else session_module._ProtocolError(fault) if fault else None
     expected = session_module.BrowserFailure if root else TimeoutError if fault == 'timeout' else session_module._ProtocolError
@@ -146,9 +150,12 @@ def test_AE_006_AE_007_unknown_root_and_transport_failure_leave_browser_availabl
     assert not browser.failed
 
 
-def test_AE_007_frame_loss_during_accessibility_keeps_available_snapshot():
+@pytest.mark.parametrize('message', ['No frame for given id found', 'Frame with the given frameId is not found.'])
+def test_AE_007_frame_loss_during_accessibility_keeps_available_snapshot(message):
     browser, adapter, peer = _adapter()
-    peer.ax_gone.add('child')
+    peer.failure_method = 'Accessibility.getFullAXTree'
+    peer.gone.add('child')
+    peer.fault = session_module._ProtocolError({'code': -32602, 'message': message})
     assert adapter._inspect_snapshot('tab') == ('[Scout inspection incomplete: 1 unavailable frame branch omitted.]\n'
         '- button "Root action" [@s1]\n- button "Sibling action" [@s2]')
     assert {value.frame for value in adapter._refs.values()} == {'root', 'sibling'}
