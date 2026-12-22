@@ -106,6 +106,16 @@
           "layer": "unit",
           "file": "tests/signal_scout/missions/test_cli.py",
           "test": "test_MI_033_model_action_and_result_progress_at_error_level"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_MI_033_unavailable_feedback_and_multimodal_browser_result"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_MI_033_RP_034_native_loop_warning_preserves_navigation_rejections"
         }
       ],
       "otherCoverage": [],

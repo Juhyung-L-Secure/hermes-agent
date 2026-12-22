@@ -1,4 +1,5 @@
 import importlib
+from io import StringIO
 import json
 from pathlib import Path
 import time
@@ -214,6 +215,27 @@ def test_RP_033_RP_035_multiline_blocker_stays_inside_dashboard_section(reportin
 def test_RP_035_malformed_blocker_payload_rejected_without_exception(reporting, args):
     assert json.loads(reporting._blocker(args)) == {'status': 'rejected',
         'reason': 'Expected set with key and message, or clear with key.'}
+
+
+def test_MI_033_unavailable_feedback_and_multimodal_browser_result(reporting, native_plugin):
+    from tests.signal_scout.support.model import FakeSession, dispatch
+
+    stream = StringIO()
+    console = importlib.import_module('plugins.signal-scout.missions.console').MissionConsole({}, stream=stream)
+    screenshot = {'action': 'screenshot', 'args': {}}
+    session = FakeSession({'status': 'success', 'reason': None, 'execution_started': False,
+                           'data': {'screenshot': {'mime_type': 'image/png', 'bytes': b'private image'}}})
+    malformed = [None, '{"status":"success"', '{"status":"success"}\n\nstray text', {'_multimodal': True}]
+    with reporting.MissionReports('Rice.', settings(interval_seconds=30), console) as reports, \
+            native_plugin.bind_browser(session, action_reference=native_plugin.load_action_reference(), on_fatal=pytest.fail):
+        complete = reports.callback('tool_complete')
+        for index, result in enumerate(malformed):
+            complete(str(index), 'browser_scout', screenshot, result)
+        complete('image', 'browser_scout', screenshot, dispatch(screenshot))
+        assert reports.finish('completed')
+    assert [line.rstrip() for line in stream.getvalue().splitlines() if line.startswith('Scout browser result')] == (
+        ['Scout browser result unavailable.'] * len(malformed) + ['Scout browser result screenshot success.'])
+    assert 'data:image/' not in stream.getvalue() + (reports.directory / 'report.json').read_text()
 
 
 def test_RP_034_RP_035_normal_page_conditions_not_technical_failures(reporting):

@@ -2,6 +2,7 @@ from base64 import b64decode
 from contextlib import contextmanager
 from copy import deepcopy
 import importlib
+from io import StringIO
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -346,6 +347,36 @@ def test_MI_037_native_transport_retry_replays_same_context_and_new_turn(tmp_pat
         users = [text for role, _, text in research_texts(wires[-1], mode) if role == 'user']
         assert users[-1] == 'Cancel that task. Discuss caching.'
         assert sum(text.count(research.action_reference) for text in users) == 1
+
+
+def test_MI_033_RP_034_native_loop_warning_preserves_navigation_rejections(tmp_path, monkeypatch, boundary, caplog):
+    reporting = importlib.import_module('plugins.signal-scout.reporting')
+    console = importlib.import_module('plugins.signal-scout.missions.console')
+    stream = StringIO()
+    config = boundary.browser.settings
+    progress = console.MissionConsole(config, stream=stream)
+    activities = ['Open source', 'Read history', 'Inspect archive', 'Inspect archive', 'Inspect archive']
+
+    def plan(index, _body):
+        if index <= len(activities):
+            return {'action': 'navigate', 'args': {}, 'activity': activities[index - 1]}
+        return 'No source reached.'
+
+    with native_research(tmp_path, monkeypatch, plan, browser_result=boundary.session.request) as (research, agent, wires, *_), \
+            reporting.MissionReports('Research rice.', config['scout_reporting'], progress) as reports:
+        agent.tool_complete_callback = reports.callback('tool_complete')
+        result = research.turn('Research rice.')
+        assert result['completed'] is True
+        assert reports.finish('completed', answer=result['final_response'])
+
+    reason = 'args for navigate must contain exactly: url.'
+    replies = [item['output'] for item in wires[-1]['input'] if item.get('type') == 'function_call_output']
+    assert 'Tool loop warning' in replies[-1] and reason in replies[-1]
+    assert [line for line in stream.getvalue().splitlines() if line.startswith('Scout browser result')] == [
+        f'Scout browser result navigate rejected. {reason}'] * len(activities)
+    assert 'Scout report tool result unavailable' not in caplog.text
+    dashboard = json.loads((reports.directory / 'report.json').read_text())['dashboard']
+    assert dashboard['operational_health']['technical_errors'] == 0
 
 
 @pytest.mark.parametrize('fail_refresh', [False, True])

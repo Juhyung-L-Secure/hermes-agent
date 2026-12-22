@@ -146,6 +146,11 @@
         },
         {
           "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_MI_033_RP_034_native_loop_warning_preserves_navigation_rejections"
+        },
+        {
+          "layer": "e2e",
           "file": "tests/signal_scout/reporting/test_reporting_integration.py",
           "test": "test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions"
         },
