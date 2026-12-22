@@ -118,13 +118,21 @@ class MissionControl:
     def finish(self, result=None):
         result = {} if result is None else result
         self.check()
-        incomplete = self.mode != 'research' or MissionOutcome.from_native(result) != MissionOutcome.SUCCESS
-        if not incomplete:
+        has_answer = MissionOutcome.from_native(result) == MissionOutcome.SUCCESS
+        if result.get('scout_incomplete') or (self.mode == 'research' and has_answer):
             return result
         answer = result.get('final_response')
-        if (result.get('completed') is not True or result.get('failed') or result.get('interrupted')
-                or not isinstance(answer, str) or not answer.strip()):
-            findings = [message['content'] for message in result.get('messages', [])
+        if not has_answer:
+            messages = result.get('messages', [])
+            # Hermes can close a tool sequence with a diagnostic or an interruption placeholder.
+            match messages[-2:]:
+                case [{'role': 'tool'}, {'role': 'assistant', 'content': content}]:
+                    response = answer.strip() if isinstance(answer, str) else ''
+                    error = result.get('error')
+                    if ((result.get('interrupted') and (not response or content == response))
+                            or (isinstance(error, str) and content == error.strip())):
+                        messages = messages[:-1]
+            findings = [message['content'] for message in messages
                         if message.get('role') == 'assistant' and not message.get('tool_calls')
                         and isinstance(message.get('content'), str) and message['content'].strip()]
             answer = findings[-1] if findings else 'No completed findings available.'
