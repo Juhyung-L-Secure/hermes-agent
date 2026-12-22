@@ -3,6 +3,7 @@ import subprocess
 
 import pytest
 
+from tests.signal_scout.security.test_browser_modes import configured_mode
 from tests.signal_scout.support.model_fixture import FAKE_MAIN
 
 
@@ -124,9 +125,7 @@ print('actual research first API and missing-reference barrier verified')
     assert inspected.returncode != 0 and b'no such object' in inspected.stderr.lower()
 
 
-def test_BR_008_BR_009_native_research_delivers_live_chrome_observations(fixture_web):
-    stack, _, _, _ = fixture_web
-    stack.browser_probe(SETUP + FAKE_MAIN + r'''
+LIVE_RESEARCH = SETUP + FAKE_MAIN + r'''
 import io
 mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
 runner = importlib.import_module('plugins.signal-scout.missions.__main__')
@@ -135,7 +134,6 @@ config['model'] = {'provider': 'openrouter', 'default': 'offline/scout'}
 runtime = {'provider': 'openrouter', 'api_mode': 'chat_completions',
            'base_url': 'https://openrouter.ai/api/v1', 'api_key': 'offline-test'}
 url = 'http://public.test/observation-controls'
-task = {'id': 'rice', 'content': 'Read rice sources', 'status': 'in_progress'}
 frame = '<untrusted_tool_result source="browser_scout">\n'
 closing = '\n</untrusted_tool_result>'
 
@@ -145,6 +143,24 @@ def observation(text):
     prefix = 'Selected page observation. '
     assert payload.startswith(prefix), payload
     return json.loads(payload.removeprefix(prefix))
+
+def run_research(plan):
+    with offline_main(plan) as (_, requests), \
+         patch('hermes_cli.runtime_provider.resolve_runtime_provider', return_value=runtime), \
+         patch.object(AIAgent, '_model_supports_vision', return_value=True):
+        with console_module.MissionConsole(config, stream=io.StringIO()) as console:
+            outcome = runner.research(mission.MissionRequest('Inspect the controlled rice sources.'), config, console)
+    assert outcome.get('completed')
+    for earlier, later in zip(requests, requests[1:]):
+        assert later['messages'][:len(earlier['messages'])] == earlier['messages']
+    return outcome, requests
+'''
+
+
+def test_BR_008_BR_009_native_research_delivers_live_chrome_observations(fixture_web):
+    stack, _, _, _ = fixture_web
+    stack.browser_probe(LIVE_RESEARCH + r'''
+task = {'id': 'rice', 'content': 'Read rice sources', 'status': 'in_progress'}
 
 def plan(index, request):
     if index == 1:
@@ -183,7 +199,8 @@ def plan(index, request):
         assert observation(frame + browser_data) == {
             'changes': ['Added link "Rice cultivation".', 'Added link "Rice history".'],
         }
-        page = observation(requests[1]['messages'][-1]['content'][1]['text'])
+        opened = next(item for item in messages if item.get('tool_call_id') == 'open-page')
+        page = observation(opened['content'][1]['text'])
         link = reference(page['snapshot'], 'Follow observed link')
         return response([tool({'action': 'click', 'args': {'ref': link}}, call_id='follow-link')])
 
@@ -193,16 +210,78 @@ def plan(index, request):
     assert 'Navigation attempt 1' in page['snapshot']
     return response(content='Live page observations received.')
 
-with offline_main(plan) as (_, requests), \
-     patch('hermes_cli.runtime_provider.resolve_runtime_provider', return_value=runtime), \
-     patch.object(AIAgent, '_model_supports_vision', return_value=True):
-    with console_module.MissionConsole(config, stream=io.StringIO()) as console:
-        outcome = runner.research(mission.MissionRequest('Inspect the controlled rice sources.'), config, console)
-    assert outcome.get('completed') and outcome.get('final_response') == 'Live page observations received.'
-    assert len(requests) == 4
-    for earlier, later in zip(requests, requests[1:]):
-        assert later['messages'][:len(earlier['messages'])] == earlier['messages']
+outcome, requests = run_research(plan)
+assert outcome.get('final_response') == 'Live page observations received.'
+assert len(requests) == 4
 ''', timeout=150)
+
+
+@pytest.mark.parametrize('mode', ['headless', 'headed'])
+def test_BR_008_BR_009_AG_006_native_research_discards_late_viewport(fixture_web, tmp_path, request, mode):
+    stack, _, _, _ = fixture_web
+    if mode == 'headed':
+        request.getfixturevalue('native_display')
+    with configured_mode(stack, tmp_path / 'browser', mode) as run, run:
+        evidence = stack.browser_probe(LIVE_RESEARCH + r'''
+fresh_url = 'http://public.test/cli-mission'
+release = threading.Event()
+held = []
+captures = []
+native_command = g._CDP.command
+
+def command(cdp, method, *args, **kwargs):
+    if method != 'Page.captureScreenshot':
+        return native_command(cdp, method, *args, **kwargs)
+    recv = cdp.connection.recv
+    def receive(**options):
+        raw = recv(**options)
+        if not held and json.loads(raw).get('id') == cdp.sequence:
+            held.append(cdp.authority)
+            print('Chrome screenshot reply held', cdp.sequence, time.monotonic())
+            assert release.wait(config['browser']['command_timeout'])
+        return raw
+    with patch.object(cdp.connection, 'recv', receive):
+        result = native_command(cdp, method, *args, **kwargs)
+    captures.append(result['data'])
+    return result
+
+def plan(index, request):
+    if index == 1:
+        return response([tool({'action': 'navigate', 'args': {'url': url}}, call_id='open-page')])
+    reply = request['messages'][-1]
+    if index == 2:
+        assert len(held) == 1 and held[0].revoked.is_set() and not held[0].done.is_set()
+        print('Observation revoked before model input', config['browser']['observation_timeout'], time.monotonic())
+        release.set()
+        assert held[0].done.wait(5) and len(captures) == 1
+        assert reply['tool_call_id'] == 'open-page'
+        original, separator, note = reply['content'].partition('\n\n' + frame)
+        assert separator and 'data:image/png;base64,' not in json.dumps(request['messages'])
+        navigation = model_result({**reply, 'content': original})
+        assert navigation['status'] == 'success' and navigation['execution_started'] is True
+        assert navigation['data']['operation']['action_acknowledged'] is True
+        assert navigation['data']['observation']['url'] == url
+        assert 'Observation controls' in navigation['data']['snapshot']
+        assert observation(frame + note) == {
+            'note': 'Selected page observation is unavailable. A later request may refresh the view.'}
+        return response([tool({'action': 'navigate', 'args': {'url': fresh_url}}, call_id='fresh-page')])
+
+    assert index == 3 and reply['tool_call_id'] == 'fresh-page'
+    assert model_result(reply)['data']['observation']['url'] == fresh_url
+    assert 'Controlled research source' in observation(reply['content'][1]['text'])['snapshot']
+    assert len(captures) == 2 and captures[0] not in json.dumps(request['messages'])
+    assert reply['content'][2]['image_url']['url'] == 'data:image/png;base64,' + captures[1]
+    return response()
+
+try:
+    with patch.object(g._CDP, 'command', command):
+        _, requests = run_research(plan)
+        assert len(requests) == 3
+finally:
+    release.set()
+print(config['browser']['mode'], 'late viewport discarded and fresh Chrome image delivered')
+''', run=run, timeout=150)
+    print(evidence)
 
 
 @pytest.mark.parametrize('earlier_guide', [True, False])

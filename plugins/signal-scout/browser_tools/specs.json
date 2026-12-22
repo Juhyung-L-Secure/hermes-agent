@@ -971,6 +971,11 @@
         },
         {
           "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_native_integration.py",
+          "test": "test_BR_008_BR_009_AG_006_native_research_discards_late_viewport"
+        },
+        {
+          "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_recovery_integration.py",
           "test": "test_BR_003_BR_004_AG_006_late_fatal_state_and_cleanup_are_private"
         },
@@ -1517,6 +1522,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_native_integration.py",
           "test": "test_BR_008_BR_009_native_research_delivers_live_chrome_observations"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_native_integration.py",
+          "test": "test_BR_008_BR_009_AG_006_native_research_discards_late_viewport"
         }
       ],
       "otherCoverage": [],
@@ -1566,6 +1576,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_native_integration.py",
           "test": "test_BR_008_BR_009_native_research_delivers_live_chrome_observations"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_native_integration.py",
+          "test": "test_BR_008_BR_009_AG_006_native_research_discards_late_viewport"
         }
       ],
       "otherCoverage": [],
