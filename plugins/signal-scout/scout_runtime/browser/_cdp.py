@@ -173,11 +173,12 @@ class _Observation:
 
 class _ProtocolError(Exception):
     def __init__(self, error):
-        self.frame_unavailable = error.get("code") in {-32602, -32000} and error.get("message") in {
+        code, message = error.get("code"), error.get("message")
+        self.frame_unavailable = code in {-32602, -32000} and message in {
             "No frame for given id found", "Frame with the given id was not found.",
             "No target with given id found",
-        }
-        self.stale = error.get("code") == -32000 and error.get("message") in {
+        } or (code, message) == (-32602, "Frame with the given frameId is not found.")
+        self.stale = code == -32000 and message in {
             "No node with given id found", "Node with given id does not belong to the document",
             "Could not find node with given id", "Cannot find context with specified id",
             "Cannot find context with specified id.", "Cannot find object with given id",
@@ -185,7 +186,7 @@ class _ProtocolError(Exception):
             "Node is detached from document", "Frame with the given id was not found.",
             "Node does not have a layout object",
         }
-        self.no_hit = error.get("code") == -32000 and error.get("message") == "No node found at given location"
+        self.no_hit = code == -32000 and message == "No node found at given location"
         super().__init__("Browser inspection protocol failed.")
 
 

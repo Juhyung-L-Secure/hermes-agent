@@ -614,11 +614,12 @@ with Browser(config) as browser:
     assert inspected.returncode != 0 and b'no such object' in inspected.stderr.lower()
 
 
-def test_AE_007_native_partial_frames_preserve_exact_effect_and_mission_continuation(fixture_web):
+@pytest.mark.parametrize('removal_method', ['Page.createIsolatedWorld', 'Accessibility.getFullAXTree'])
+def test_AE_007_native_partial_frames_preserve_exact_effect_and_mission_continuation(fixture_web, removal_method):
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:
         owned = run.container
-        stack.browser_probe(SETUP + FAKE_MAIN + r'''
+        stack.browser_probe(SETUP + FAKE_MAIN + f"\nremoval_method={removal_method!r}\n" + r'''
 with Browser(config) as browser:
     tab=open_fixture(browser)
     inspector=browser.session()
@@ -640,17 +641,17 @@ with Browser(config) as browser:
     lost_binding=inspector._refs[lost_ref]
     armed=[False];errors=[];effects=[]
     native_command=g._CDP.command
-    native_receive=g._CDP._receive
-    def receive(self,deadline):
-        message=native_receive(self,deadline)
-        if self.authority is not None and 'error' in message: errors.append(message['error'])
-        return message
     def command(self,method,params=None,session=None,**kwargs):
-        if self.authority is not None and method=='Page.createIsolatedWorld' and armed[0] and params['frameId']==lost_binding.frame:
+        if self.authority is not None and method==removal_method and armed[0] and params['frameId']==lost_binding.frame:
             armed[0]=False
             inspector._evaluate(cross,"document.querySelector('#transient').remove();true")
         if self.authority is not None and method=='Input.dispatchMouseEvent': effects.append(params['type'])
-        return native_command(self,method,params,session,**kwargs)
+        try:
+            return native_command(self,method,params,session,**kwargs)
+        except g._ProtocolError as error:
+            if self.authority is not None:
+                errors.append((method,(params or {}).get('frameId'),error.frame_unavailable))
+            raise
     gate=browser.session(target_id=tab)
     def plan(index,kwargs):
         if index==1:
@@ -662,7 +663,9 @@ with Browser(config) as browser:
             assert result['status']=='success'
             assert result['data']['snapshot'].startswith('[Scout inspection incomplete: 1 unavailable frame branch omitted.]\n')
             assert 'Transient nested action' not in result['data']['snapshot']
+            assert f'- button "Frame button" [{cross_ref}]' in result['data']['snapshot']
             root_ref=reference(result['data']['snapshot'],'Below fold')
+            assert root_ref==reference(observed,'Below fold')
             return response([tool({'action':'click','args':{'ref':root_ref}},call_id='intact-root')],content='')
         if index==3:
             assert result['status']=='success' and browser.command('eval','window.counts.click')['result']==1
@@ -685,12 +688,12 @@ with Browser(config) as browser:
         assert index==6 and result['status']=='success' and 'Below fold' in result['data']['snapshot']
         assert browser.command('eval','window.counts.click')['result']==1
         return response()
-    with patch.object(g._CDP,'command',command),patch.object(g._CDP,'_receive',receive), \
-         fake_main(plan,iterations=7) as (agent,requests):
+    with patch.object(g._CDP,'command',command),fake_main(plan,iterations=7) as (agent,requests):
         with adapter.bind_browser(gate,action_reference=action_reference,on_fatal=partial(agent.interrupt,hard_cancel=True)):
             outcome=agent.run_conversation('Inspect controlled sources and continue after unavailable embedded content.')
             assert outcome.get('completed') and not outcome.get('interrupted')
-        assert len(requests)==6 and len(errors)==1 and errors[0]['message']=='No frame for given id found'
+        assert len(requests)==6 and not armed[0]
+        assert errors==[(removal_method,lost_binding.frame,True)],errors
         assert effects==['mousePressed','mouseReleased']
         stable_requests(requests)
 ''', run=run, timeout=180)
