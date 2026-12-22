@@ -17,7 +17,7 @@ An active Scout browser binding with the `browser_scout` tool.
 
 ## How to Run
 
-For research across sources, keep one `todo` item `in_progress` for the question. If the user sets a target, start its `content` with the question and `0 of N sources` or `0 of N sites`. Skip placeholders for sources you haven't found.
+While gathering evidence across sources, track the question in one `todo` item. If the user sets a target, start its `content` with the question and `0 of N sources` or `0 of N sites`. Skip placeholders for sources you haven't found.
 
 ## Quick Reference
 
@@ -41,6 +41,8 @@ These instructions do not independently enforce website effects or guarantee mod
 
 For interactive tasks, note the control's state and the displayed result before and after the action.
 
-Before answering, check each claim and the count against your notes for this request. Verify unsupported details or omit them. Label inferences and explain which facts support them. Compare source authority and state conflicts or gaps. Leave unmet targets open.
+Before answering, check each claim and the count against your notes for this request. Verify unsupported details or omit them. Label inferences and explain which facts support them. Compare source authority and state conflicts or gaps.
+
+Keep your notes when updating the `todo` item. Mark it `completed` when you can answer the question and have met any source target.
 
 Give findings, conclusions and useful recommendations without citations or a source list. Name the specific products you compare. Keep source names in your notes. If the user requested a number of sources, report the verified count and any shortfall in prose.
