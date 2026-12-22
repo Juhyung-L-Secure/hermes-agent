@@ -499,7 +499,7 @@ def test_BR_004_AG_006_AG_010_MI_035_late_child_gates_all_admission(boundary, na
                 abort_entered.set()
                 assert abort_release.wait(10)
                 raise OSError('Late handoff abort failed')
-        resource = SimpleNamespace(capture_deadline=None, abort=abort, close=lambda: None)
+        resource = SimpleNamespace(capture_deadline=None, abort=abort, close=lambda: None, reusable=False)
         if late:
             token.generation = child_generation
             old.append(token)
