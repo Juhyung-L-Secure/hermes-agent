@@ -12,6 +12,8 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -243,7 +245,10 @@ def analyze(directory: Path) -> dict:
         "stop_reason": STOP_REASONS.get(reason, "unknown") if isinstance(reason, str) else "unknown",
         "exit_code": exit_code, "cleanup": cleanup, "elapsed_seconds": elapsed,
         "trial_elapsed_seconds": trial_elapsed,
-        "cancellation": known(receipt.get("cancellation"), ("timeout", "interrupt"), None),
+        "cancellation": known(receipt.get("cancellation"), ("timeout", "interrupt", "budget"), None),
+        "browser_results": Counter(item["status"] for item in timeline if item["kind"] == "result") or None,
+        "screenshot_commands": Counter(item["status"] for item in timeline
+                                       if item.get("method") == "Page.captureScreenshot") or None,
         "health": health, "usage": usage, "blockers": len(blockers) if isinstance(blockers, list) else None,
         "tasks": Counter(known(mapping(task).get("status"), ("completed", "in_progress", "pending", "cancelled"))
                          for task in tasks) if isinstance(tasks, list) else None,
@@ -269,35 +274,64 @@ def load_runtime(environment: Path):
     return verify, replace(selected, path=environment.resolve()), locked
 
 
-def launch(environment, request, out, seconds):
+def launch(environment, request, out, seconds, *, monitor=None, poll_seconds=60):
     command = [sys.executable, str(environment.source_root / "docker/signal-scout/mission_run.py"),
                "--environment", str(environment.path), "--verbose", "--", request]
     child = None
     cancellation = None
+    notified = False
+
+    def cancel(reason, signum=signal.SIGINT):
+        nonlocal cancellation, notified
+        if cancellation is None:
+            cancellation = reason
+        if child is not None and not notified:
+            notified = True
+            child.send_signal(signum)
 
     def interrupt(signum, _frame):
-        nonlocal cancellation
-        if cancellation is None:
-            cancellation = "interrupt"
-            if child is not None:
-                child.send_signal(signum)
+        cancel("interrupt", signum)
 
     previous = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
-        with (out / "answer.md").open("xb") as stdout, (out / "mission.stderr").open("xb") as stderr:
+        with (
+            (out / "answer.md").open("xb") as stdout,
+            (out / "mission.stderr").open("xb") as stderr,
+            ThreadPoolExecutor(max_workers=1) as probes,
+        ):
             child = subprocess.Popen(command, cwd=environment.source_root, stdout=stdout, stderr=stderr,
                                      start_new_session=True)
             if cancellation:
-                child.send_signal(signal.SIGINT)
-            try:
-                code = child.wait(timeout=seconds)
-            except subprocess.TimeoutExpired:
-                if cancellation is None:
-                    cancellation = "timeout"
-                    child.send_signal(signal.SIGINT)
-                code = child.wait()
-            return code, cancellation
+                cancel(cancellation)
+            deadline = time.monotonic() + seconds
+            remaining = seconds
+            while not cancellation:
+                interval = min(remaining, poll_seconds) if monitor else remaining
+                try:
+                    return child.wait(timeout=interval), cancellation
+                except subprocess.TimeoutExpired:
+                    pass
+                if interval == remaining or time.monotonic() >= deadline:
+                    cancel("timeout")
+                    break
+                if cancellation or child.poll() is not None:
+                    break
+                try:
+                    reason = probes.submit(monitor).result(timeout=deadline - time.monotonic())
+                except Exception:
+                    reason = "budget"
+                if child.poll() is not None:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    cancel("timeout")
+                elif reason:
+                    cancel({"operator stop": "interrupt", "deadline": "timeout"}.get(reason, "budget"))
+            return child.wait(), cancellation
     finally:
+        if child is not None and child.returncode is None:
+            cancel("interrupt")
+            child.wait()
         for sig, handler in previous.items():
             signal.signal(sig, handler)
 
@@ -321,7 +355,10 @@ def save(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
 
 
-def run(environment: Path, request_file: Path, out: Path, seconds: int) -> int:
+def run(
+    environment: Path, request_file: Path, out: Path, seconds: int, *,
+    monitor: Callable[[], str | None] | None = None, poll_seconds: int = 60, deadline: int | None = None,
+) -> int:
     request = request_file.read_text(encoding="utf-8")
     if seconds <= 0 or not request.strip() or "\0" in request:
         raise ValueError("Supply a nonempty request and a positive timeout.")
@@ -347,11 +384,15 @@ def run(environment: Path, request_file: Path, out: Path, seconds: int) -> int:
         started = time.monotonic()
         stage = "launch"
         try:
-            code, cancellation = launch(env, request, out, seconds)
-            receipt.update(exit_code=code, cancellation=cancellation)
-            (out / "mission.exit").write_text(f"{code}\n", encoding="utf-8")
-            stage = "report"
-            collect_report(env, receipt, out, request)
+            timeout = seconds if deadline is None else min(seconds, deadline - time.time())
+            if timeout <= 0:
+                receipt["cancellation"] = "timeout"
+            else:
+                code, cancellation = launch(env, request, out, timeout, monitor=monitor, poll_seconds=poll_seconds)
+                receipt.update(exit_code=code, cancellation=cancellation)
+                (out / "mission.exit").write_text(f"{code}\n", encoding="utf-8")
+                stage = "report"
+                collect_report(env, receipt, out, request)
         except Exception:
             receipt["failure"] = stage
         finally:
@@ -365,7 +406,7 @@ def run(environment: Path, request_file: Path, out: Path, seconds: int) -> int:
     print(json.dumps(summary))
     if receipt.get("cancellation") == "timeout":
         return 124
-    if receipt.get("cancellation") == "interrupt" or summary["exit_code"] == 130:
+    if receipt.get("cancellation") in ("interrupt", "budget") or summary["exit_code"] == 130:
         return 130
     return int(summary["exit_code"] != 0 or summary["outcome"] != "completed" or summary["cleanup"] != "verified"
                or "failure" in receipt or not read(out / "answer.md").strip())
