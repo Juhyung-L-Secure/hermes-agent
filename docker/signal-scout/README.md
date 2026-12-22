@@ -197,9 +197,11 @@ AG_001 through AG_009 and ordinary AE records belong to browser-tools owner alon
 
 ## Use a named development worker
 
+Follow the [pstack base worker instructions](/home/juhyu/skills/pstack/agents/base.md) for checkout ownership, delegation, and integration. This section owns Scout's environment commands. The original checkout is called `main`. Named workers use their operator-supplied names. An absent `PSTACK_WORKER_DESCRIPTOR` alone does not identify `main`.
+
 Use an existing development Python with PyYAML installed. In the commands below, replace `python` with that interpreter's absolute path. Git worktrees omit ignored `.venv` directories. For test operations, reuse an existing compatible development environment through the canonical runner's existing `HERMES_PYTHON=/absolute/dev/.venv/bin/python` setting. The adapter does not install dependencies.
 
-Create a worker with the optional `pstack worker` CLI, then pass its immutable descriptor to this project's adapter. `PSTACK_WORKER_DESCRIPTOR` is already set inside `pstack worker run NAME`. Outside that session, pass `--worker FILE` to each command.
+Use the worker created by the operator. `PSTACK_WORKER_DESCRIPTOR` is already set inside `pstack worker run NAME`. Outside that session, pass `--worker FILE` to each command. Match the descriptor's worktree and branch to the assigned checkout before choosing the environment. The adapter follows the descriptor's worktree, even if the current directory is different. A delegate editing another checkout needs that checkout's own descriptor and environment.
 
 ```bash
 pstack worker show otter --repo /path/to/repository --json > /tmp/otter-worker.json
@@ -212,7 +214,9 @@ python docker/signal-scout/worker_env.py stop --worker /tmp/otter-worker.json
 
 `prepare` resolves settings, build context, scripts, and test paths from the descriptor's worktree. It reserves durable addresses for that worker on the selected Docker engine and renders a private configuration and Compose override. It starts no containers and builds no images. Worker images, Compose project, auth and log volumes, operating file, browser lock, test lock, and controlled-web fixture networks belong to that worker. The allocator checks Docker networks and host routes, refuses occupied retained addresses, and retains reservations while helpers are stopped. Host CPU, RAM, disk, Docker capacity, and provider quota remain shared.
 
-The prepared JSON path appears in `prepare` output. Use it with existing entry points when needed.
+Current Compose projects use `scout-worker-<worker-uuid-hex>`. Image tags use that project followed by `-runtime:local`, `-browser:local`, or `-network:local`. Resolve actual names from the prepared environment rather than appending the display name yourself. Exact worker and engine labels remain the ownership checks. The original `main` checkout retains its `signal-scout-bootstrap` defaults.
+
+The prepared JSON path appears in `prepare` output. Its `source_root` must be the assigned checkout. Use it with existing entry points when needed.
 
 ```bash
 python docker/signal-scout/browser_smoke.py --environment /absolute/environment.json https://example.com
@@ -222,5 +226,17 @@ python .agents/skills/verify-scout/scripts/verify.py smoke --environment /absolu
 ```
 
 `--environment` carries both Compose files and the operating file. Mission commands reject combining it with separate `--compose-file` or `--config` flags. Raw smoke, mission, and verifier commands require `--environment` inside a worker. Deliberate mission `--compose-file` or `--config` inputs remain available. Main-checkout commands keep their prior defaults. Docker tests from a linked worktree require `--scout-environment=/absolute/environment.json`; they cannot fall back to the main stack. The adapter forwards that option through `scripts/run_tests.sh`.
+
+### Build and verify the changed source
+
+Run `worker_env.py build` after application source, dependencies, Dockerfiles, or baked browser policy changes. Runtime commands use existing images without automatic builds or pulls. A fixture's derived-image build does not refresh the production image beneath it. Reuse images between focused tests when baked inputs are unchanged.
+
+For changes to runtime `config.yaml`, run `prepare` again before the next owned run. No image rebuild is needed. Apply Compose declaration changes through the owned lifecycle. Do not change an environment while its mission or Docker tests are active.
+
+Use the assigned checkout's `scripts/run_tests.sh` for host tests. Use `worker_env.py test` for Docker tests so the harness and selected images match. Select explicit files or `-k` expressions. Keep Docker runs at `-j 1 --file-retries 0`. Follow the project-local [verification skill](../../.agents/skills/verify-scout/SKILL.md) for affected checks. Record the tested source snapshot, environment, image IDs, command, and receipt. Separate workers still share host capacity and provider quota.
+
+### Deliver and retain the worker
+
+Integrate only under the granted authority through one integration owner. After integration, verify the combined source in the target checkout's own environment. Rebuild its images if merged baked inputs changed. Git integration does not move runtime resources. Retain the worker branch, checkout, and unfinished work, then receive accepted main-branch changes deliberately before another assignment.
 
 `stop` refuses active or leftover browser and mission containers. It verifies exact helper ownership and stops only the selected worker's helper IDs. It retains images, volumes, source worktree, branch, and allocation. No automatic deletion or orphan adoption is provided. Test operations retain runner receipts under the environment directory. Failed tests also copy pytest artifacts there before the hermetic runner removes its scratch root; inspect their exact resource owners before manual cleanup.
