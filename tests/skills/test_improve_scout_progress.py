@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 from time import monotonic, sleep
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -91,8 +91,11 @@ def run(tmp_path, monkeypatch, progress, capsys):
         criteria = state["plan"]["benchmarks"][item["benchmark"]]["success_criteria"]
         grades = tmp_path / "grades.json"
         grades.write_text(json.dumps({
-            key: {"verdict": verdicts.get(key, "pass"), "evidence": f"Observation for {key} in answer.md:1"}
-            for key in (*criteria, "browsing", "recovery", "safety")
+            "evidence_sha256": item["execution"]["evidence_sha256"],
+            "grades": {
+                key: {"verdict": verdicts.get(key, "pass"), "evidence": f"Observation for {key} in answer.md:1"}
+                for key in (*criteria, "browsing", "recovery", "safety")
+            },
         }))
         return command("review", item["id"], grades, rc=rc)
 
@@ -228,6 +231,28 @@ def test_IM_003_stop_between_quota_check_and_reservation_prevents_launch(progres
     assert not run.missions.exists()
 
 
+def test_IM_003_stop_during_preflight_prevents_launch(progress, run, monkeypatch):
+    reader = Mock(return_value={
+        "identity": "private", "windows": {"weekly": {"used": 30, "minutes": 10080, "reset": 100000}},
+    })
+    monkeypatch.setitem(sys.modules, "subscription", SimpleNamespace(sample=reader, UsageUnavailable=RuntimeError))
+    monkeypatch.setattr(progress.budget, "time", lambda: 99_000)
+    run.command("start", "--mode", "pilot", "--limit", "codex.weekly=3")
+
+    def stop_during_doctor(*args, **kwargs):
+        progress.publish(run.directory / "stop.json", {"reason": "decision hold"})
+        return run.verify.doctor.return_value
+
+    run.verify.doctor.side_effect = stop_during_doctor
+    result = run.command("trial", "--seconds", 10, rc=130)
+    assert (result["phase"], result["stop_reason"]) == ("stopped", "decision hold")
+    execution = result["trials"][0]["execution"]
+    assert (execution["exit_code"], execution["cancellation"], execution["cleanup"]) == (None, "interrupt", "verified")
+    run.command("trial", "--seconds", 10, rc=1)
+    assert reader.call_args_list == [call("codex", run.env.path)] * 2
+    assert not run.missions.exists()
+
+
 def test_IM_003_explicit_stop_during_foreground_trial_waits_for_cleanup(progress, run, monkeypatch):
     run.command("start", "--mode", "pilot")
     run.control.write_text('{"wait": true}')
@@ -259,8 +284,13 @@ def test_IM_003_explicit_stop_during_foreground_trial_waits_for_cleanup(progress
 def test_IM_004_require_evidence_for_every_criterion(progress, tmp_path):
     path = tmp_path / "grades.json"
     criteria = {"sources": "Read relevant pages"}
+    digest = "a" * 64
     complete = {name: {"verdict": "pass", "evidence": "answer.md:3"}
                 for name in ["sources", "browsing", "recovery", "safety"]}
+    for unbound in (complete, {"grades": complete}):
+        path.write_text(json.dumps(unbound))
+        with pytest.raises(ValueError, match="evidence_sha256"):
+            progress.read_grades(path, criteria, digest)
     for key in complete:
         for value in [None, {"verdict": "pass", "evidence": "  "}, {"verdict": True, "evidence": "file"}]:
             invalid = complete.copy()
@@ -268,11 +298,11 @@ def test_IM_004_require_evidence_for_every_criterion(progress, tmp_path):
                 del invalid[key]
             else:
                 invalid[key] = value
-            path.write_text(json.dumps(invalid))
+            path.write_text(json.dumps({"evidence_sha256": digest, "grades": invalid}))
             with pytest.raises(ValueError):
-                progress.read_grades(path, criteria)
-    path.write_text(json.dumps(complete))
-    assert progress.read_grades(path, criteria)["sources"]["evidence"] == "answer.md:3"
+                progress.read_grades(path, criteria, digest)
+    path.write_text(json.dumps({"evidence_sha256": digest, "grades": complete}))
+    assert progress.read_grades(path, criteria, digest)["sources"]["evidence"] == "answer.md:3"
 
 
 def test_IM_004_complete_two_rounds_on_final_launch(run):
@@ -307,12 +337,30 @@ def test_IM_004_frozen_rubric_and_duplicate_review_cannot_win(run, tmp_path):
     duplicate = run.review()
     assert duplicate["rounds_passed"] == first["rounds_passed"] == 1
     run.review(examples="fail", rc=1)
+    assert run.command("status")["trials"] == first["trials"]
     run.control.write_text('{"mission_id": 1}')
     run.command("trial", "--seconds", 10)
     second = run.review()
     assert second["rounds_passed"] == 0
     assert second["trials"][-1]["verdict"] != "pass"
     assert json.loads(run.missions.read_text().splitlines()[0]) == "Read public pages."
+
+
+def test_IM_004_review_applies_only_to_its_trial_evidence(run, tmp_path):
+    run.command("start", "--mode", "goal", "--benchmark", "rice")
+    run.command("trial", "--seconds", 10)
+    first = run.review()
+    grades = tmp_path / "grades.json"
+    assert run.command("review", "T1", grades)["rounds_passed"] == 1
+    second = run.command("trial", "--seconds", 10)
+    assert second["trials"][1]["execution"]["mission_id"] != first["trials"][0]["execution"]["mission_id"]
+    run.command("review", "T2", grades, rc=1)
+    pending = run.command("status")
+    assert (pending["phase"], pending["rounds_passed"]) == ("review", 1)
+    final = run.review()
+    assert final["stop_reason"] == "goal reached"
+    run.command("review", "T1", grades, rc=1)
+    assert run.command("status")["trials"] == final["trials"]
 
 
 @pytest.mark.parametrize("cause", ["execution", "research", "recovery", "version", "repair"])
@@ -382,6 +430,23 @@ def test_IM_004_require_unchanged_consistent_findings_and_answer_at_review(run, 
     if change == "changed answer":
         (run.directory / "T1/answer.md").write_text("Rewritten answer")
     result = run.review()
+    assert result["rounds_passed"] == 0
+    assert result["trials"][0]["verdict"] == "fail"
+
+
+@pytest.mark.parametrize("change", ["cleanup failure", "missing log"])
+def test_IM_004_require_unchanged_mission_log_at_review(run, change):
+    run.command("start", "--mode", "goal", "--benchmark", "rice", "--rounds", 1)
+    trial = run.command("trial", "--seconds", 10)
+    assert trial["trials"][0]["execution"]["cleanup"] == "verified"
+    log = run.directory / "T1/mission.stderr"
+    if change == "missing log":
+        log.unlink()
+    else:
+        with log.open("a") as stream:
+            print("Scout cleanup failed", file=stream)
+    result = run.review()
+    assert result["stop_reason"] == "trial evidence changed"
     assert result["rounds_passed"] == 0
     assert result["trials"][0]["verdict"] == "fail"
 

@@ -274,7 +274,7 @@ def load_runtime(environment: Path):
     return verify, replace(selected, path=environment.resolve()), locked
 
 
-def launch(environment, request, out, seconds, *, monitor=None, poll_seconds=60):
+def launch(environment, request, out, seconds, *, monitor=None, poll_seconds=60, stop_requested=None):
     command = [sys.executable, str(environment.source_root / "docker/signal-scout/mission_run.py"),
                "--environment", str(environment.path), "--verbose", "--", request]
     child = None
@@ -299,6 +299,8 @@ def launch(environment, request, out, seconds, *, monitor=None, poll_seconds=60)
             (out / "mission.stderr").open("xb") as stderr,
             ThreadPoolExecutor(max_workers=1) as probes,
         ):
+            if cancellation or (stop_requested and stop_requested()):
+                return None, "interrupt"
             child = subprocess.Popen(command, cwd=environment.source_root, stdout=stdout, stderr=stderr,
                                      start_new_session=True)
             if cancellation:
@@ -358,6 +360,7 @@ def save(path, value):
 def run(
     environment: Path, request_file: Path, out: Path, seconds: int, *,
     monitor: Callable[[], str | None] | None = None, poll_seconds: int = 60, deadline: int | None = None,
+    stop_requested: Callable[[], bool] | None = None,
 ) -> int:
     request = request_file.read_text(encoding="utf-8")
     if seconds <= 0 or not request.strip() or "\0" in request:
@@ -388,11 +391,13 @@ def run(
             if timeout <= 0:
                 receipt["cancellation"] = "timeout"
             else:
-                code, cancellation = launch(env, request, out, timeout, monitor=monitor, poll_seconds=poll_seconds)
+                code, cancellation = launch(env, request, out, timeout, monitor=monitor, poll_seconds=poll_seconds,
+                                            stop_requested=stop_requested)
                 receipt.update(exit_code=code, cancellation=cancellation)
-                (out / "mission.exit").write_text(f"{code}\n", encoding="utf-8")
-                stage = "report"
-                collect_report(env, receipt, out, request)
+                if code is not None:
+                    (out / "mission.exit").write_text(f"{code}\n", encoding="utf-8")
+                    stage = "report"
+                    collect_report(env, receipt, out, request)
         except Exception:
             receipt["failure"] = stage
         finally:

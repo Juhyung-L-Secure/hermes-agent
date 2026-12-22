@@ -45,8 +45,11 @@ def read_benchmarks(choices):
     return benchmarks
 
 
-def read_grades(path, criteria):
-    grades = trial.document(path)
+def read_grades(path, criteria, evidence_sha256):
+    review = trial.document(path)
+    if review.get("evidence_sha256") != evidence_sha256:
+        raise Rejected("Use this trial's execution.evidence_sha256 in the review file.")
+    grades = trial.mapping(review.get("grades"))
     if set(grades) != COMMON.union(criteria) or any(
         not isinstance(grade, dict) or grade.get("verdict") not in ("pass", "fail", "unverified")
         or not text(grade.get("evidence")) for grade in grades.values()
@@ -164,7 +167,7 @@ def digest(value):
 
 
 def evidence_digest(out):
-    files = ("receipt.json", "request.txt", "mission.exit", "report.json", "answer.md")
+    files = ("receipt.json", "request.txt", "mission.exit", "mission.stderr", "report.json", "answer.md")
     return digest("".join(digest(trial.read(out / name)) for name in files))
 
 
@@ -211,9 +214,13 @@ def reconcile(directory, run, code=None):
 
 
 def launch(directory, run, args):
+    stop = directory / "stop.json"
+
     def monitor():
+        if stop.exists():
+            return "operator stop"
         reason = sample(directory, run)
-        if reason and (directory / "stop.json").exists():
+        if reason and stop.exists():
             return "operator stop"
         return reason
 
@@ -236,14 +243,18 @@ def launch(directory, run, args):
             request.flush()
             with redirect_stdout(None):
                 code = trial.run(Path(run["plan"]["environment"]), Path(request.name), directory / item["id"],
-                                 seconds, monitor=monitor, deadline=run["plan"]["deadline"])
+                                 seconds, monitor=monitor, deadline=run["plan"]["deadline"], stop_requested=stop.exists)
     except KeyboardInterrupt:
         code = 130
     except Exception:
         code = 1
         run["stop_reason"] = "trial unavailable"
+    if stop.exists():
+        refresh(directory, run)
     reconcile(directory, run, code)
-    sample(directory, run)
+    execution = item["execution"]
+    if execution["cancellation"] != "interrupt" or execution["exit_code"] is not None:
+        sample(directory, run)
     return code
 
 
@@ -251,12 +262,13 @@ def review(directory, run, args):
     item = next((t for t in run["trials"] if t["id"] == args.id), None)
     if not item or "execution" not in item:
         raise Rejected("Review requires a finished trial. Resume interrupted work first.")
-    grades = read_grades(args.grades, run["plan"]["benchmarks"][item["benchmark"]]["success_criteria"])
+    evidence = item["execution"]
+    criteria = run["plan"]["benchmarks"][item["benchmark"]]["success_criteria"]
+    grades = read_grades(args.grades, criteria, evidence["evidence_sha256"])
     if "grades" in item:
         if grades != item["grades"]:
             raise Rejected("A different review is already recorded.")
         return
-    evidence = item["execution"]
     if evidence_digest(directory / item["id"]) != evidence["evidence_sha256"]:
         run["stop_reason"] = run["stop_reason"] or "trial evidence changed"
         evidence["success"] = False

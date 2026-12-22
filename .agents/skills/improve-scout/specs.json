@@ -42,6 +42,11 @@
           "layer": "e2e",
           "file": "tests/skills/test_improve_scout_subscription.py",
           "test": "test_IM_001_rpc_failure_or_partial_line_is_private_and_reaped"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_subscription.py",
+          "test": "test_IM_001_cli_rejects_conflicting_codex_bucket"
         }
       ],
       "otherCoverage": [],
@@ -71,6 +76,26 @@
           "layer": "unit",
           "file": "tests/skills/test_improve_scout_budget.py",
           "test": "test_IM_002_early_limit_keeps_both_role_readings_separate"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_shared_account_applies_fresh_usage_to_both_limits"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_shared_allowance_starts_at_first_reading_and_survives_reset"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_shared_reserve_uses_other_sign_in_reported_windows"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_shared_usage_cannot_mask_bad_readings"
         },
         {
           "layer": "unit",
@@ -175,6 +200,16 @@
           "layer": "e2e",
           "file": "tests/skills/test_improve_scout_progress.py",
           "test": "test_IM_003_explicit_stop_during_foreground_trial_waits_for_cleanup"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_stop_during_preflight_prevents_launch"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_deadline_during_preflight_preserves_cleanup"
         }
       ],
       "otherCoverage": [],
@@ -219,6 +254,16 @@
           "layer": "e2e",
           "file": "tests/skills/test_improve_scout_progress.py",
           "test": "test_IM_004_require_unchanged_consistent_findings_and_answer_at_review"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_review_applies_only_to_its_trial_evidence"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_require_unchanged_mission_log_at_review"
         }
       ],
       "otherCoverage": [],
