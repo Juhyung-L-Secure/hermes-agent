@@ -105,6 +105,35 @@ def test_RP_030_RP_036_actual_cancel_and_model_failure_save_truthful_terminal_re
     assert_clean(stack)
 
 
+def test_RP_030_cli_interrupted_retry_reports_no_completed_findings(cli_stack, cli_images, tmp_path):
+    stack, command, _counts, _baseline = cli_stack
+    config = yaml.safe_load(stack.browser_config_path.read_bytes())
+    config['scout_mission']['finalization_model_requests'] = 1
+    config['agent']['api_max_retries'] = 2
+    operating_file = tmp_path / 'interrupted.yaml'
+    operating_file.write_text(yaml.safe_dump(config))
+    command = list(command)
+    command[command.index('--config') + 1] = str(operating_file)
+    before = set(_saved(stack, cli_images))
+    result = subprocess.run([*command, 'CLI fixture interrupted'], text=True, capture_output=True, timeout=120)
+    receipt(tmp_path, result)
+    assert result.returncode == 1, result.stderr
+    assert 'browser result snapshot incomplete' in result.stderr
+    saved = _saved(stack, cli_images)
+    added = set(saved) - before
+    assert len(added) == 1
+    files = saved[added.pop()]
+    final = json.loads(files['report.json'])
+    reason = 'Browser ownership verification failed.'
+    report = f'Partial research report\n\nNo completed findings available.\n\nResearch incomplete. {reason}'
+    assert final['dashboard']['operational_health']['model_calls'] == 2
+    assert final['outcome'] == 'incomplete' and final['stop_reason'] == reason
+    assert result.stdout.strip() == report
+    assert final['findings'] == report
+    assert f'Outcome: incomplete\n\nStop reason: {reason}\n\n{report}' in files['report.md']
+    assert_clean(stack)
+
+
 def test_RP_034_native_retry_metrics_match_actual_cli_attempts(cli_stack, cli_images, tmp_path):
     stack, command, _counts, _baseline = cli_stack
     before = set(_saved(stack, cli_images))

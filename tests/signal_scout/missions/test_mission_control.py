@@ -48,7 +48,13 @@ def test_MI_035_no_model_answer_has_truthful_fallback_and_nonzero_outcome():
     assert mission.MissionOutcome.from_native(healthy) == mission.MissionOutcome.SUCCESS
 
 
-def test_MI_032_MI_035_real_native_middleware_short_circuits_denied_nonstreaming_provider(native_plugin):
+@pytest.mark.parametrize('max_attempts,finding', [
+    pytest.param(1, None, id='no-retry'),
+    pytest.param(2, None, id='interrupted-retry-without-findings'),
+    pytest.param(2, 'Verified fixture finding.', id='interrupted-retry-with-finding'),
+])
+def test_MI_032_MI_035_real_native_middleware_short_circuits_denied_nonstreaming_provider(
+        native_plugin, max_attempts, finding):
     import json
     from functools import partial
     from hermes_cli.plugins import get_plugin_manager
@@ -59,34 +65,59 @@ def test_MI_032_MI_035_real_native_middleware_short_circuits_denied_nonstreaming
     exec(FAKE_MAIN, scope)
     state = control(finalization_model_requests=1)
     gate = FakeSession()
+    history = [{'role': 'user', 'content': 'Check the first source.'},
+               {'role': 'assistant', 'content': finding}] if finding else []
     def plan(index, kwargs):
         assert index <= 2, 'Denied logical request reached provider'
         assert kwargs.get('stream') is not True
         return scope['response']([scope['tool']({'action': 'snapshot', 'args': {}}, call_id=str(index))], content='')
     plugin_models = get_plugin_manager()._plugins['signal-scout'].module.model_requests
     with scope['fake_main'](plan, iterations=8) as (agent, requests):
-        agent._api_max_retries = 1
+        agent._api_max_retries = max_attempts
         with native_plugin.bind_browser(gate, action_reference=native_plugin.load_action_reference(),
                 on_fatal=partial(agent.interrupt, hard_cancel=True), control=state), \
-             plugin_models.bind_model_requests(agent, max_attempts=1, control=state):
-            result = state.finish(agent.run_conversation('Inspect fixture then report within budget.'))
+             plugin_models.bind_model_requests(agent, max_attempts=max_attempts, control=state):
+            native = agent.run_conversation('Inspect fixture then report within budget.', conversation_history=history)
+            result = state.finish(native)
         assert len(requests) == 2 and len(gate.requests) == 1
+        if max_attempts > 1:
+            assert native['interrupted'] is True
         assert state.mode == 'stopped'
         assert result['scout_incomplete'] is True
         assert mission.MissionOutcome.from_native(result) == mission.MissionOutcome.FAILURE
+        expected = finding or 'No completed findings available.'
+        assert result['final_response'] == (f'Partial research report\n\n{expected}\n\n'
+            'Research incomplete. Research model request allowance reached.')
         assert requests[1]['tools'] == requests[0]['tools']
         assert requests[1]['messages'][0] == requests[0]['messages'][0]
 
 
 def test_MI_035_failed_native_diagnostic_keeps_visible_findings_and_incomplete_answer_fails():
-    state = control()
-    result = state.finish({'completed': False, 'failed': True,
-        'final_response': 'API call failed: diagnostic, not findings.',
-        'messages': [{'role': 'assistant', 'content': 'Verified fixture finding.', 'reasoning': 'Hidden reasoning.'},
-                     {'role': 'tool', 'content': 'Raw tool content.'}]})
-    assert result['final_response'] == ('Partial research report\n\nVerified fixture finding.\n\n'
-        'Research incomplete. Native model conversation could not complete.')
+    from agent.message_sanitization import close_interrupted_tool_sequence
+
+    messages = [{'role': 'assistant', 'content': 'Verified fixture finding.', 'reasoning': 'Hidden reasoning.'},
+                {'role': 'tool', 'content': 'Raw tool content.'}]
+    failure = {'completed': False, 'failed': True, 'final_response': 'API call failed: diagnostic, not findings.'}
+    reason = 'Research incomplete. Native model conversation could not complete.'
+    expected = 'Partial research report\n\nVerified fixture finding.\n\n' + reason
+    result = control().finish({**failure, 'messages': messages})
+    assert result['final_response'] == expected
     assert 'diagnostic' not in result['final_response'] and 'Hidden reasoning' not in result['final_response']
+
+    answer = {'role': 'assistant', 'content': 'A second verified finding.'}
+    result = control().finish({**failure, 'error': failure['final_response'], 'messages': [*messages, answer]})
+    assert result['final_response'] == 'Partial research report\n\nA second verified finding.\n\n' + reason
+
+    error = 'Unknown tool.'
+    reports = []
+    for native in ({'interrupted': True, 'final_response': ''},
+                   {'partial': True, 'error': error, 'final_response': error}):
+        closed = messages.copy()
+        assert close_interrupted_tool_sequence(closed, native['final_response'])
+        result = control().finish({**native, 'completed': False, 'messages': closed})
+        reports.append(result['final_response'])
+    assert reports == [expected, expected]
+
     assert mission.MissionOutcome.from_native({'completed': True, 'failed': False,
         'final_response': 'Useful partial finding.', 'scout_incomplete': True}) == mission.MissionOutcome.FAILURE
 

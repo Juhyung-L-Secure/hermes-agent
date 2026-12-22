@@ -86,7 +86,8 @@ def _send(self, request, **kwargs):
     if _main_calls == 1:
         assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0), "Research inherited a process alarm"
         initial = json.dumps(body["input"], ensure_ascii=False)
-        for scenario in ("success", "exhaust", "fatal", "blocked", "cancel", "headed", "startupfail", "budgetsuccess", "budgetexhaust", "reporting"):
+        for scenario in ("success", "exhaust", "fatal", "interrupted", "blocked", "cancel", "headed",
+                         "startupfail", "budgetsuccess", "budgetexhaust", "reporting"):
             if "CLI fixture " + scenario in initial:
                 _scenario = scenario
                 break
@@ -107,7 +108,7 @@ def _send(self, request, **kwargs):
             time.sleep(90)
         if _scenario == 'reporting':
             time.sleep(0.3)
-        if _scenario == "fatal":
+        if _scenario in {"fatal", "interrupted"}:
             import importlib
             evidence = importlib.import_module('plugins.signal-scout.scout_runtime.browser.session')
             native = evidence.BrowserSession._command
@@ -144,9 +145,12 @@ def _send(self, request, **kwargs):
         assert _main_calls == 5 and json.loads(_output_text(body, 'task-clear'))['todos'] == []
         return _reply(request, body, [_message('Controlled rice findings. Irrigation and cultivation supported staple use.')])
     latest = _result(body)
-    if _scenario == 'fatal':
+    if _scenario in {'fatal', 'interrupted'}:
         assert latest['status'] == 'incomplete'
         assert latest['data']['triage']['mission'] == 'report_only'
+        if _scenario == 'interrupted':
+            assert _main_calls == 2
+            return _reply(request, body, [_tool('snapshot', {}, 'Inspect the source again')])
         return _reply(request, body, [_message('Controlled incomplete report. Browser control is blocked.')])
     if _scenario == "blocked":
         assert latest["status"] == "rejected" and latest["execution_started"] is False

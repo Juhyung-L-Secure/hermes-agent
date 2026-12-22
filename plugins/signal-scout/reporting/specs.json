@@ -37,6 +37,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/reporting/test_reporting_integration.py",
           "test": "test_RP_030_RP_036_actual_cancel_and_model_failure_save_truthful_terminal_reports"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_030_cli_interrupted_retry_reports_no_completed_findings"
         }
       ],
       "otherCoverage": [],
