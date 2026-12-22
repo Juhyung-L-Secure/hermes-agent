@@ -126,7 +126,9 @@ sys.modules["httpx"] = types.SimpleNamespace(get=get)
 @pytest.mark.parametrize("shared", [True, False])
 def test_IM_001_cli_reads_separate_subscriptions(subscription, worker, tmp_path, capsys, shared):
     account = "scout-" + PRIVATE if shared else PRIVATE
-    app_server(tmp_path, {"result": codex_reply(accountId=account)})
+    reply = codex_reply(accountId=account)
+    reply["rateLimitsByLimitId"]["codex"] = {**reply["rateLimits"], "spendControlReached": False}
+    app_server(tmp_path, {"result": reply})
     assert subscription.main(["--account", "both", "--environment", str(tmp_path)]) == 0
     out, err = capsys.readouterr()
     assert err == ("Codex and Scout share one subscription. Both limits track the same usage.\n" if shared else "")
@@ -146,12 +148,26 @@ def test_IM_001_cli_reads_separate_subscriptions(subscription, worker, tmp_path,
     assert argv[-5:-1] == ["--entrypoint", "python", "mine-runtime:local", "-c"]
 
 
+@pytest.mark.linux_only
+@pytest.mark.parametrize("conflict", [
+    {"spendControlReached": True}, {"rateLimitReachedType": "usageLimit"}, {"limitId": "other"},
+])
+def test_IM_001_cli_rejects_conflicting_codex_bucket(subscription, tmp_path, capsys, conflict):
+    reply = codex_reply()
+    reply["rateLimitsByLimitId"]["codex"] = {**reply["rateLimits"], **conflict}
+    app_server(tmp_path, {"result": reply})
+    assert subscription.main(["--account", "codex"]) == 1
+    out, err = capsys.readouterr()
+    assert json.loads(out) == {"codex": None}
+    assert err == "codex subscription reading unavailable.\n"
+
+
 @pytest.mark.parametrize("changes", [
     {"accountId": ""}, {"ordinaryUsageAllowed": False},
     {"rateLimits": {"limitId": "codex", "primary": WEEK, "secondary": WEEK}, "rateLimitsByLimitId": None},
     {"rateLimits": {"limitId": "codex", "primary": WEEK, "spendControlReached": True}},
     {"rateLimitsByLimitId": {"other": {"primary": WEEK}}},
-    {"rateLimitsByLimitId": {"codex": {"primary": {**WEEK, "usedPercent": 20}}}},
+    {"rateLimitsByLimitId": {"codex": {"limitId": "codex", "primary": {**WEEK, "usedPercent": 20}}}},
 ])
 def test_IM_001_ambiguous_or_denied_accounts_stop(subscription, monkeypatch, changes):
     monkeypatch.setattr(subscription, "_codex", lambda: codex_reply(**changes))

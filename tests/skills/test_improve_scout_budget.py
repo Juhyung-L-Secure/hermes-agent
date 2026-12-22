@@ -105,6 +105,63 @@ def test_IM_002_early_limit_keeps_both_role_readings_separate(budget, probe, tmp
     assert summary["scout.weekly"]["allowance"] == 3
 
 
+@pytest.mark.parametrize("first, second", [(11, 12), (12, 11)])
+def test_IM_002_shared_account_applies_fresh_usage_to_both_limits(budget, probe, tmp_path, first, second):
+    state = budget.create(["codex.weekly=2", "scout.weekly=10"], [])
+    probe.side_effect = [reading(10), reading(10), reading(first), reading(second)]
+    assert budget.check(state, tmp_path) is None
+    assert budget.check(state, tmp_path) == "codex.weekly limit reached"
+    summary = budget.summary(state)
+    assert "private" not in json.dumps(summary)
+    assert summary["codex.weekly"]["allowance"] == 0
+    assert summary["scout.weekly"]["allowance"] == 8
+    for rule in summary.values():
+        assert (rule["used"], rule["spent"], rule["remaining"]) == (12, 2, 88)
+
+
+def test_IM_002_shared_allowance_starts_at_first_reading_and_survives_reset(budget, probe, tmp_path, monkeypatch):
+    state = budget.create(["codex.weekly=10", "scout.weekly=3"], [])
+    next_reset = RESET + WEEK * 60
+    probe.side_effect = [reading(10), reading(11), reading(1, reset=next_reset), reading(2, reset=next_reset)]
+    assert budget.check(state, tmp_path) is None
+    for rule in budget.summary(state).values():
+        assert (rule["start"], rule["used"], rule["spent"]) == (10, 11, 1)
+    state = json.loads(json.dumps(state))
+    monkeypatch.setattr(budget, "time", lambda: RESET)
+    assert budget.check(state, tmp_path) == "scout.weekly limit reached"
+    summary = budget.summary(state)
+    assert summary["codex.weekly"]["allowance"] == 7
+    assert summary["scout.weekly"]["allowance"] == 0
+
+
+def test_IM_002_shared_reserve_uses_other_sign_in_reported_windows(budget, probe, tmp_path):
+    state = budget.create([], ["codex.session=20", "scout.weekly=70"])
+    codex = reading(10)
+    codex["windows"].update(reading(79, window="session", minutes=300)["windows"])
+    scout = reading(15)
+    scout["windows"].update(reading(80, window="session", minutes=300)["windows"])
+    probe.side_effect = [codex, scout]
+    assert budget.check(state, tmp_path) == "codex.session reserve reached"
+    summary = budget.summary(state)
+    assert summary["scout.weekly"]["spent"] == 5
+    assert summary["codex.session"]["remaining"] == 20
+
+
+@pytest.mark.parametrize("first, second, reason, used", [
+    (reading(9), reading(11), "codex.weekly usage decreased", 10),
+    (reading(11), reading(10), "codex.weekly usage decreased", 11),
+    (reading(11), reading(11, reset=RESET + 1), "codex.weekly reset uncertain", 10),
+    (reading(11), reading(11, minutes=300), "codex.weekly duration changed", 10),
+    (reading(1, window="session", minutes=300), reading(11), "codex.weekly usage unavailable", 10),
+])
+def test_IM_002_shared_usage_cannot_mask_bad_readings(budget, probe, tmp_path, first, second, reason, used):
+    state = budget.create(["codex.weekly=2", "scout.weekly=10"], [])
+    probe.side_effect = [reading(10), reading(10), first, second]
+    assert budget.check(state, tmp_path) is None
+    assert budget.check(state, tmp_path) == reason
+    assert budget.summary(state)["codex.weekly"]["used"] == used
+
+
 @pytest.mark.parametrize("limits, reserves, used, reason", [
     (["codex.weekly=0"], [], 0, "limit reached"),
     ([], ["codex.weekly=100"], 0, "reserve reached"),

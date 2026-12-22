@@ -68,19 +68,24 @@ def _codex():
                 os.killpg(child.pid, signal.SIGKILL)
 
 
+def _codex_bucket(limits):
+    if (limits.get("limitId") != "codex" or limits.get("rateLimitReachedType")
+            or limits.get("spendControlReached")):
+        raise ValueError
+    return limits.get("primary"), limits.get("secondary")
+
+
 def _codex_windows():
     result = _codex()
     account = result["accountId"]
-    limits = result["rateLimits"]
-    if (not isinstance(account, str) or not account.strip() or result["ordinaryUsageAllowed"] is not True
-            or limits.get("limitId") != "codex" or limits.get("rateLimitReachedType")
-            or limits.get("spendControlReached")):
+    if not isinstance(account, str) or not account.strip() or result["ordinaryUsageAllowed"] is not True:
         raise ValueError
+    reported = _codex_bucket(result["rateLimits"])
     buckets = result.get("rateLimitsByLimitId")
-    if buckets is not None and any(buckets["codex"].get(k) != limits.get(k) for k in ("primary", "secondary")):
+    if buckets is not None and _codex_bucket(buckets["codex"]) != reported:
         raise ValueError
     windows = [(w["windowDurationMins"], w["usedPercent"], w["resetsAt"])
-               for w in (limits.get("primary"), limits.get("secondary")) if w is not None]
+               for w in reported if w is not None]
     return hashlib.sha256(account.encode()).hexdigest(), windows
 
 

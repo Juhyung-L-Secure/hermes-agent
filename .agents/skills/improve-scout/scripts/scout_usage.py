@@ -1,5 +1,3 @@
-"""Read the dedicated sign-in inside the worker's disposable container."""
-
 import hashlib
 import json
 import signal

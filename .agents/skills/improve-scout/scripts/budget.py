@@ -1,5 +1,3 @@
-"""Track the additional percentage points used in each selected subscription window."""
-
 import re
 from decimal import Decimal
 from pathlib import Path
@@ -22,28 +20,34 @@ def create(limits: list[str], reserves: list[str]) -> dict:
     return state
 
 
-def _observe(rule: dict, sample: dict | None, now: float) -> str | None:
-    if sample is None:
-        return "usage unavailable"
-    used, reset, minutes = sample["used"], sample["reset"], sample["minutes"]
-    if reset <= now:
-        return "usage expired"
-    current = Decimal(str(used))
-    if "reset" not in rule:
-        rule["start"] = used
-        spent = Decimal(0)
-    else:
-        if minutes != rule["minutes"]:
+def _observe(rule: dict, samples: list[dict], now: float) -> str | None:
+    reset = samples[0]["reset"]
+    minutes = rule.get("minutes", samples[0]["minutes"])
+    usage = []
+    for sample in samples:
+        if sample["reset"] <= now:
+            return "usage expired"
+        if sample["minutes"] != minutes:
             return "duration changed"
+        if sample["reset"] != reset:
+            return "reset uncertain"
+        usage.append(sample["used"])
+
+    if "reset" not in rule:
+        previous = usage[0]
+        rule.update(start=previous, spent=0)
+    else:
         previous = rule["used"]
         if reset != rule["reset"]:
             if now < rule["reset"] or reset != rule["reset"] + minutes * 60:
                 return "reset uncertain"
             previous = 0
-        if used < previous:
+        if min(usage) < previous:
             return "usage decreased"
-        spent = Decimal(str(rule["spent"])) + current - Decimal(str(previous))
 
+    used = max(usage)
+    current = Decimal(str(used))
+    spent = Decimal(str(rule["spent"])) + current - Decimal(str(previous))
     remaining = float(100 - current)
     rule.update(used=used, spent=float(spent), remaining=remaining, reset=reset, minutes=minutes)
     if "limit" in rule:
@@ -54,6 +58,8 @@ def _observe(rule: dict, sample: dict | None, now: float) -> str | None:
         return "reserve reached"
     if remaining == 0:
         return "quota exhausted"
+    if usage[-1] < used:
+        return "usage decreased"
     return None
 
 
@@ -62,7 +68,7 @@ def check(state: dict, environment: Path) -> str | None:
         return None
     import subscription
 
-    samples = {}
+    readings = {}
     reasons = []
     for account, tracker in state.items():
         try:
@@ -73,12 +79,19 @@ def check(state: dict, environment: Path) -> str | None:
         if tracker.setdefault("identity", reading["identity"]) != reading["identity"]:
             reasons.append(f"{account} account changed")
             continue
-        samples[account] = reading["windows"]
+        readings[account] = reading
 
     now = time()
-    for account, windows in samples.items():
+    for account, reading in readings.items():
         for window, rule in state[account]["windows"].items():
-            if reason := _observe(rule, windows.get(window), now):
+            if window not in reading["windows"]:
+                reasons.append(f"{account}.{window} usage unavailable")
+                continue
+            samples = [
+                report["windows"][window] for report in readings.values()
+                if report["identity"] == reading["identity"] and window in report["windows"]
+            ]
+            if reason := _observe(rule, samples, now):
                 reasons.append(f"{account}.{window} {reason}")
     return reasons[0] if reasons else None
 
