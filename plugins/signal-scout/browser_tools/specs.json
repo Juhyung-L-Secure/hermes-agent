@@ -749,6 +749,11 @@
           "test": "test_AG_002_AG_005_SR_005_SR_006_SR_010_native_download_navigation_keeps_browser_healthy"
         },
         {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_recovery_observation.py",
+          "test": "test_AG_002_AG_008_selected_crashed_renderer_navigate_once"
+        },
+        {
           "layer": "unit",
           "file": "tests/signal_scout/security/test_actions.py",
           "test": "test_AG_002_AG_003_AG_004_AG_007_copied_request_and_policy_keep_original_effect"
@@ -1201,6 +1206,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/security/test_actions_browser.py",
           "test": "test_AG_008_dropdown_link_enter_history_and_pending_old_document"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_recovery_observation.py",
+          "test": "test_AG_002_AG_008_selected_crashed_renderer_navigate_once"
         },
         {
           "layer": "unit",
