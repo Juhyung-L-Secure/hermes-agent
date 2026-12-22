@@ -259,15 +259,21 @@ class BrowserSession:
         return frame, obj
 
 
-    def _observe_effect(self, action, root, effect, invoke, *, baseline):
-        self._command("Page.enable", session=root.session)
-        self._command("Page.setLifecycleEventsEnabled", {"enabled": True}, root.session)
+    def _observe_effect(self, action, origin, effect, invoke):
+        explicit = action == "navigate"
+        session = origin if explicit else origin.session
+        def enable_lifecycle():
+            self._command("Page.enable", session=session)
+            self._command("Page.setLifecycleEventsEnabled", {"enabled": True}, session)
+        if not explicit:
+            enable_lifecycle()
         connection = self._cdp
-        return invoke(lambda: connection.observe(effect, baseline,
+        return invoke(lambda: connection.observe(effect, origin,
             lambda: invoke(lambda: self._document_key(self._frames(self._selected, root_only=True).frames),
                            phase_name="observation"),
             lambda: invoke(lambda: self._navigation_page(connection), phase_name="observation"),
-            explicit=action == "navigate", interaction=action in {"click", "keypress"}, authority=self._authority))
+            after_ack=(lambda: invoke(enable_lifecycle, phase_name="observation")) if explicit else None,
+            explicit=explicit, interaction=action in {"click", "keypress"}, authority=self._authority))
 
 
     def _navigation_page(self, connection):
@@ -286,7 +292,7 @@ class BrowserSession:
         page = result.page
         data = {"snapshot": page.snapshot, "target_id": self._selected,
             "observation": {"url": page.url, "ready_state": page.ready_state,
-                "document_relation": "same" if page.key == result.baseline else "changed",
+                "document_relation": result.document_relation,
                 "state": result.outcome.value, "commands_acknowledged": True,
                 "action_completed": result.outcome not in {
                     _NavigationOutcome.OBSERVATION_TIMEOUT, _NavigationOutcome.LOADING_ERROR},
@@ -309,6 +315,11 @@ class BrowserSession:
             self._authority.action_acknowledged = True
             return {'snapshot': invoke(lambda: self._inspect_snapshot(tab), phase_name='observation'),
                     'target_id': tab}
+        if action == "navigate":
+            self._page_targets(tab)
+            session = self._session(tab)
+            return self._observe_effect(action, session,
+                lambda: self._command("Page.navigate", {"url": args["url"]}, session), invoke)
         scan = self._frames(tab)
         frames = scan.frames
         root = next(frame for frame in frames.values() if frame.parent is None)
@@ -326,18 +337,14 @@ class BrowserSession:
         if focus_chain is not None and self._focus(tab, frames) != (binding, focus_chain):
             raise ActionRejected("Exact browser keyboard focus changed.")
         command = lambda method, params: invoke(lambda: self._command(method, params, root.session))
-        if action == "navigate":
-            return self._observe_effect(action, root,
-                lambda: self._command("Page.navigate", {"url": args["url"]}, root.session), invoke,
-                baseline=self._document_key(frames))
-        elif action == "click":
+        if action == "click":
             x, y = point
             def click():
                 for kind, buttons in (("mousePressed", 1), ("mouseReleased", 0)):
                     self._live()
                     self._command("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y,
                         "button": "left", "buttons": buttons, "clickCount": 1}, root.session)
-            return self._observe_effect(action, root, click, invoke, baseline=self._document_key(frames))
+            return self._observe_effect(action, self._document_key(frames), click, invoke)
         elif action == "type":
             frame, obj = self._type_target(binding, frames)
             try:
@@ -363,15 +370,14 @@ class BrowserSession:
                 self._live()
                 self._command("Input.dispatchKeyEvent", {"type": "keyUp", **{
                     key: value for key, value in params.items() if key not in {"text", "unmodifiedText"}}}, root.session)
-            return self._observe_effect(action, root, keypress, invoke, baseline=self._document_key(frames))
+            return self._observe_effect(action, self._document_key(frames), keypress, invoke)
         elif action == "back":
             history = self._command("Page.getNavigationHistory", session=root.session)
             if history["currentIndex"] == 0:
                 raise ActionRejected("Browser history is unavailable.")
             params = {"entryId": history["entries"][history["currentIndex"] - 1]["id"]}
-            return self._observe_effect(action, root,
-                lambda: self._command("Page.navigateToHistoryEntry", params, root.session), invoke,
-                baseline=self._document_key(frames))
+            return self._observe_effect(action, self._document_key(frames),
+                lambda: self._command("Page.navigateToHistoryEntry", params, root.session), invoke)
         elif action == "scroll":
             pixels = self._scroll_pixels * (1 if args["direction"] == "down" else -1)
             invoke(lambda: self._evaluate(root, f"window.scrollBy(0, {pixels})", intent=Intent.MUTATE))
@@ -465,7 +471,7 @@ class BrowserSession:
             nonlocal phase
             phase = "observation"
             page = self._navigation_page(connection)
-            current = _ObservedEffect(_NavigationOutcome.LOADING_ERROR, last_observation.baseline, page,
+            current = _ObservedEffect(_NavigationOutcome.LOADING_ERROR, "unknown", page,
                 last_observation.timeout, last_observation.elapsed)
             return self._result("incomplete", reason, started=True,
                 data=self._effect_data(current, action, request["args"]))
@@ -630,8 +636,11 @@ class BrowserSession:
             self._connect()
         sessions = self._cdp._connection.sessions
         if target not in sessions:
-            sessions[target] = self._command("Target.attachToTarget",
+            session = self._command("Target.attachToTarget",
                 {"targetId": target, "flatten": True})["sessionId"]
+            if not isinstance(session, str) or not session:
+                raise ValueError("Invalid browser target session.")
+            sessions[target] = session
         return sessions[target]
 
 
@@ -643,10 +652,15 @@ class BrowserSession:
         return result["result"]
 
 
-    def _frames(self, tab, *, root_only=False):
+    def _page_targets(self, tab):
         targets = self._command("Target.getTargets")["targetInfos"]
         if not any(t["targetId"] == tab and t["type"] == "page" for t in targets):
             raise ActionRejected("Original browser tab is unavailable.")
+        return targets
+
+
+    def _frames(self, tab, *, root_only=False):
+        targets = self._page_targets(tab)
         try:
             root_session = self._session(tab)
             trees = [(tab, root_session, self._command("Page.getFrameTree", session=root_session)["frameTree"])]

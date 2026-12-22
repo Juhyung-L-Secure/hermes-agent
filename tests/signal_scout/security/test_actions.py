@@ -9,6 +9,7 @@ owner_module = importlib.import_module('plugins.signal-scout.scout_runtime.brows
 import yaml
 
 from tools.interrupt import set_interrupt
+from tests.signal_scout.support.unit_browser import page_transport, transport
 
 session_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser.session')
 settings = importlib.import_module('plugins.signal-scout.scout_runtime.settings')
@@ -107,27 +108,17 @@ def test_AG_005_AG_006_SR_010_only_completed_download_enforcement_keeps_gate_hea
         return '- heading "Fresh selected observation"'
     boundary.session._inspect_snapshot = snapshot
     boundary.session._navigation_retries = 0
-    boundary.session._cdp = SimpleNamespace(capture_deadline=None)
-    boundary.browser.verify_control = lambda: None
-    def navigation(action, root, effect, invoke, *, baseline):
-        assert baseline == cdp_module._DocumentKey('owned','root','old',1)
-        args = {"url":"http://public.test/attachment/fixture.bin"}
-        def operation():
-            boundary.effects.append(("Page.navigate", args))
-            if response is None:
-                raise RuntimeError('private-transport-failure')
-            if type(response.get('isDownload', False)) is not bool:
-                raise ValueError('Invalid browser navigation result.')
-            outcome = (cdp_module._NavigationOutcome.DOWNLOAD_DENIED if response == {
-                'isDownload':True,'errorText':'net::ERR_ABORTED'} else cdp_module._NavigationOutcome.LOADING_ERROR)
-            key = cdp_module._DocumentKey('owned','root','old',1)
-            page = cdp_module._Page(key, snapshot('owned-page'), 'http://public.test/current', 'complete')
-            return cdp_module._ObservedEffect(outcome, key, page, 5, 0)
-        return invoke(operation)
-    monkeypatch.setattr(boundary.session, '_observe_effect', navigation)
-    result = boundary.session.dispatch({'action':'navigate','args':{'url':'http://public.test/attachment/fixture.bin'},
+    boundary.session._page = lambda tab: cdp_module._Page(
+        cdp_module._DocumentKey('owned', 'root', 'old', 1), snapshot(tab), 'http://public.test/current', 'complete')
+    messages = []
+    if response is not None:
+        messages.append({'id': 3, 'sessionId': 'owned', 'result': {'frameId': 'root', **response}})
+    boundary.session._cdp, sent = page_transport(messages, receive_error=RuntimeError('private-transport-failure'))
+    args = {'url': 'http://public.test/attachment/fixture.bin'}
+    result = boundary.session.dispatch({'action':'navigate','args':args,
                                     'activity':'Inspect controlled download enforcement'})
-    assert result['execution_started'] is True and len(boundary.effects) == 1
+    assert result['execution_started'] is True
+    assert [row['params'] for row in sent if row['method'] == 'Page.navigate'] == [args]
     if response == {'isDownload':True,'errorText':'net::ERR_ABORTED'}:
         assert result['status']=='success' and result['reason'] is None
         assert result['data']['snapshot']=='- heading "Fresh selected observation"'
@@ -142,7 +133,9 @@ def test_AG_005_AG_006_SR_010_only_completed_download_enforcement_keeps_gate_hea
         assert not boundary.closed and snapshots == ['owned-page']
     else:
         assert result['status'] == 'incomplete'
-        assert result['data']['failure']['kind'] == 'unknown'
+        failure = result['data']['failure']
+        assert failure['kind'] == 'unknown' and failure['action_acknowledged'] is False
+        assert failure['effect_commands_sent'] == 1 and failure['effect_commands_acknowledged'] == 0
         assert result['data']['capture']['state'] == 'unavailable'
         assert not snapshots and not boundary.closed
 
@@ -175,7 +168,6 @@ def test_AG_002_browser_key_mapping_preserves_native_default_actions(key, expect
 
 @pytest.mark.parametrize('case', ['before_response','after_response','same_document','history','history_hash','bfcache','error'])
 def test_AG_005_navigation_observation_matches_native_document(case):
-    from tests.signal_scout.support.unit_browser import transport
     c = importlib.import_module('plugins.signal-scout.scout_runtime.browser._cdp')
     load = {'method':'Page.lifecycleEvent','sessionId':'owned','params':{'frameId':'root','loaderId':'new','name':'DOMContentLoaded'}}
     response = {'id':1,'sessionId':'owned','result':{'frameId':'root','loaderId':'new'}}
@@ -195,11 +187,15 @@ def test_AG_005_navigation_observation_matches_native_document(case):
     cdp, sent = transport(messages)
     baseline=c._DocumentKey('owned','root','old',1)
     key=baseline if case in {'same_document','history_hash'} else c._DocumentKey('owned','root','new',2)
-    result=cdp.observe(lambda: cdp.command(method, {}, 'owned'), baseline, lambda: key,
+    origin = 'owned' if method == 'Page.navigate' else baseline
+    params = {'url': 'http://public.test/current'} if method == 'Page.navigate' else {'entryId': 2}
+    result=cdp.observe(lambda: cdp.command(method, params, 'owned'), origin, lambda: key,
         lambda: c._Page(key,'- heading "Current"','http://public.test/current','complete'), explicit=method=='Page.navigate')
     assert len(sent)==1
     assert result.outcome.value=={'same_document':'same_document','history_hash':'same_document',
         'bfcache':'restored','error':'loading_error'}.get(case,'ready')
+    if case in {'same_document', 'history_hash'}:
+        assert result.document_relation == 'same'
 
 
 def test_AG_002_AG_003_AG_004_AG_007_copied_request_and_policy_keep_original_effect(boundary, monkeypatch):

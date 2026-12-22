@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.signal_scout.support.unit_browser import transport, navigation
+from tests.signal_scout.support.unit_browser import transport, navigation, page_transport
 
 
 cdp_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser._cdp')
@@ -98,19 +98,15 @@ def test_SR_022_actual_gate_phases_preserve_result_and_browser_availability(boun
         monkeypatch.setattr(boundary.session, '_execute', fail)
     else:
         monkeypatch.setattr(boundary.session, '_execute', session_module.BrowserSession._execute.__get__(boundary.session))
-        boundary.session._frames = lambda _: session_module._FrameScan({'root':SimpleNamespace(parent=None,session='owned',loader='old',document=1)})
-        boundary.session._document_key = session_module.BrowserSession._document_key
-        boundary.session._command = lambda *_, **__: {}
-        def observe(effect, baseline, inspect, capture, **kwargs):
-            if phase == 'execution':
-                fail()
-            return capture()
-        boundary.session._cdp = SimpleNamespace(observe=observe)
-        boundary.browser.verify_control = lambda: None
+        boundary.session._frames = lambda _, **kwargs: session_module._FrameScan({
+            'root': SimpleNamespace(parent=None, session='owned', loader='old', document=1)})
+        messages = []
+        if phase == 'observation':
+            messages.append({'id': 3, 'sessionId': 'owned', 'result': {'frameId': 'root'}})
+        boundary.session._cdp, _ = page_transport(messages, receive_error=error)
         boundary.session._page = fail
         boundary.session._inspect_snapshot = fail
         boundary.session._snapshot = fail
-        boundary.session._run = lambda operation: operation()
     monkeypatch.setattr(session_module, 'time', SimpleNamespace(monotonic=lambda: 100.0))
     request = {'action':'snapshot','args':{}} if phase == 'explicit_snapshot' else {
         'action':'navigate','args':{'url':'https://bulk-proposal-marker.test/'},'activity':'bulk-activity-marker'}

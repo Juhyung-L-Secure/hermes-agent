@@ -6,6 +6,7 @@ import json
 import logging
 import socket
 import time
+from urllib.parse import urlsplit
 
 from websockets.sync.client import connect
 from websockets.exceptions import ConnectionClosed
@@ -16,6 +17,12 @@ from ._errors import RequestRevoked
 
 logger = logging.getLogger(__name__)
 EVIDENCE_WORLD = 'scout-evidence'
+
+
+def _destination(url):
+    parts = urlsplit(url)
+    port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+    return parts.scheme, parts.hostname, port, parts.path or "/", parts.query, parts.fragment
 
 
 class _NavigationOutcome(Enum):
@@ -47,7 +54,7 @@ class _Page:
 @dataclass(frozen=True)
 class _ObservedEffect:
     outcome: _NavigationOutcome
-    baseline: _DocumentKey
+    document_relation: str
     page: _Page
     timeout: float
     elapsed: float
@@ -55,52 +62,62 @@ class _ObservedEffect:
 
 @dataclass
 class _Observation:
-    baseline: _DocumentKey
-    explicit: bool
-    interaction: bool
+    session: str
+    frame: str | None = None
+    baseline: _DocumentKey | None = None
+    interaction: bool = False
     effects: set[int] = field(default_factory=set)
     replies: set[int] = field(default_factory=set)
-    ready: dict[str, float] = field(default_factory=dict)
+    ready: dict[tuple[str, str], float] = field(default_factory=dict)
     deadline: float | None = None
     starts: set[str] = field(default_factory=set)
     commits: set[str] = field(default_factory=set)
     restorations: set[str] = field(default_factory=set)
     confirmed: _DocumentKey | None = None
     expected: str | None = None
+    requested_url: str | None = None
     native: _NavigationOutcome | None = None
     executing: bool = True
     sent: bool = False
-    navigation: bool = False
+    navigation: bool = True
     same_document: bool = False
     acknowledged: float | None = None
 
     def event(self, response):
-        if not self.sent or response.get("sessionId") != self.baseline.session:
+        if not self.sent or response.get("sessionId") != self.session:
             return
         values = response.get("params", {})
         if not isinstance(values, dict):
             raise ValueError("Invalid browser protocol event.")
         method = response.get("method")
+        if method == "Page.lifecycleEvent" and values.get("name") == "DOMContentLoaded":
+            frame = values.get("frameId")
+            if not isinstance(frame, str) or not frame or self.frame is not None and frame != self.frame:
+                return
+            loader = values.get("loaderId")
+            if not isinstance(loader, str) or not loader:
+                raise ValueError("Invalid browser readiness event.")
+            if self.expected is None or loader == self.expected or loader in self.commits:
+                self.ready.setdefault((frame, loader), time.monotonic())
+            return
+        if self.frame is None:
+            return
         if method == "Page.frameNavigated":
             frame = values.get("frame")
             if not isinstance(frame, dict):
                 raise ValueError("Invalid browser navigation event.")
-            if frame.get("id") == self.baseline.frame:
+            if frame.get("id") == self.frame:
                 loader = frame.get("loaderId")
                 if not isinstance(loader, str) or not loader:
                     raise ValueError("Invalid browser document loader.")
-                self.commits.add(loader)
-                if loader != self.baseline.loader:
+                if self.expected is None or loader in self.starts:
+                    self.commits.add(loader)
+                if self.baseline is None or loader != self.baseline.loader:
                     self.navigation = True
                 if values.get("type") == "BackForwardCacheRestore":
                     self.restorations.add(loader)
-        elif values.get("frameId") == self.baseline.frame:
-            if method == "Page.lifecycleEvent" and values.get("name") == "DOMContentLoaded":
-                loader = values.get("loaderId")
-                if not isinstance(loader, str) or not loader:
-                    raise ValueError("Invalid browser readiness event.")
-                self.ready.setdefault(loader, time.monotonic())
-            elif method == "Page.frameStartedNavigating":
+        elif values.get("frameId") == self.frame:
+            if method == "Page.frameStartedNavigating":
                 loader = values.get("loaderId")
                 if isinstance(loader, str) and loader:
                     self.starts.add(loader)
@@ -110,29 +127,48 @@ class _Observation:
             elif method == "Page.navigatedWithinDocument":
                 self.same_document = True
 
+    def ready_loaders(self):
+        anchored = self.starts & self.commits
+        if self.expected is not None:
+            anchored.add(self.expected)
+        return {loader for loader in anchored - self.restorations
+                if (self.frame, loader) in self.ready and self.ready[self.frame, loader] <= self.deadline}
+
     def candidate(self, key):
-        if (key.session, key.frame) != (self.baseline.session, self.baseline.frame):
+        if (key.session, key.frame) != (self.session, self.frame):
             return _NavigationOutcome.OBSERVATION_TIMEOUT
-        if self.native in {_NavigationOutcome.DOWNLOAD_DENIED, _NavigationOutcome.LOADING_ERROR}:
+        if self.native is not None:
             return self.native
         if key == self.baseline:
-            if self.native is _NavigationOutcome.SAME_DOCUMENT or (not self.explicit and self.same_document):
+            if self.same_document:
                 return _NavigationOutcome.SAME_DOCUMENT
             if self.interaction and not self.navigation:
                 return _NavigationOutcome.CURRENT
             return _NavigationOutcome.OBSERVATION_TIMEOUT
-        if key.loader in self.restorations:
+        if self.baseline is not None and key.loader in self.restorations:
             return _NavigationOutcome.RESTORED
-        anchored = key.loader == self.expected or key.loader in self.starts & self.commits
-        if anchored and key.loader in self.ready and self.ready[key.loader] <= self.deadline:
+        if key.loader in self.ready_loaders():
             return _NavigationOutcome.READY
         return _NavigationOutcome.OBSERVATION_TIMEOUT
 
-    def classify(self, key):
+    def classify(self, page):
+        key = page.key
         outcome = self.candidate(key)
         if outcome in {_NavigationOutcome.READY, _NavigationOutcome.RESTORED} and key != self.confirmed:
-            return _NavigationOutcome.OBSERVATION_TIMEOUT
-        return outcome
+            outcome = _NavigationOutcome.OBSERVATION_TIMEOUT
+        if self.baseline is not None:
+            return outcome, "same" if key == self.baseline else "changed"
+        if outcome is _NavigationOutcome.SAME_DOCUMENT:
+            if self.commits or key != self.confirmed or _destination(page.url) != _destination(self.requested_url):
+                return _NavigationOutcome.OBSERVATION_TIMEOUT, "unknown"
+            return outcome, "same"
+        if self.expected is not None and not page.url.startswith(("http://", "https://")):
+            return _NavigationOutcome.OBSERVATION_TIMEOUT, "unknown"
+        if outcome is _NavigationOutcome.READY or (
+                self.confirmed is None and self.expected is not None and key.loader not in self.restorations
+                and (key.session, key.frame, key.loader) == (self.session, self.frame, self.expected)):
+            return outcome, "changed"
+        return outcome, "unknown"
 
 
 class _ProtocolError(Exception):
@@ -336,11 +372,15 @@ class _CDP:
                         self.timeout, int((time.monotonic() - began) * 1000), response_received, wait_state,
                         details.get("text"), exception.get("description"), exception.get("className"))
                 if effect and method == "Page.navigate":
-                    if (result.get("frameId") != observation.baseline.frame
+                    frame = result.get("frameId")
+                    if (session != observation.session or "exceptionDetails" in result
+                            or not isinstance(frame, str) or not frame
                             or "loaderId" in result and (not isinstance(result["loaderId"], str) or not result["loaderId"])
-                            or "errorText" in result and not isinstance(result["errorText"], str)
-                            or "isDownload" in result and type(result["isDownload"]) is not bool):
+                            or "errorText" in result and (not isinstance(result["errorText"], str) or not result["errorText"])
+                            or "isDownload" in result and type(result["isDownload"]) is not bool
+                            or result.get("isDownload") and "errorText" not in result):
                         raise ValueError("Invalid browser navigation result.")
+                    observation.frame = frame
                     if result.get("errorText"):
                         observation.native = (_NavigationOutcome.DOWNLOAD_DENIED if result.get("isDownload") is True
                             and result["errorText"] == "net::ERR_ABORTED" else _NavigationOutcome.LOADING_ERROR)
@@ -349,8 +389,11 @@ class _CDP:
                                 command_id, method, session, result["errorText"])
                     elif "loaderId" not in result:
                         observation.native = _NavigationOutcome.SAME_DOCUMENT
+                        observation.requested_url = params["url"]
                     else:
                         observation.expected = result["loaderId"]
+                        observation.ready = {key: stamp for key, stamp in observation.ready.items()
+                                             if key == (frame, observation.expected)}
                 replied = time.monotonic()
                 if effect:
                     observation.replies.add(command_id)
@@ -370,13 +413,15 @@ class _CDP:
                 response_received, wait_state, protocol_code, protocol_message, exc_info=True)
             raise
 
-    def observe(self, effect, baseline, inspect, capture, *, explicit=False, interaction=False, authority=None):
+    def observe(self, effect, origin, inspect, capture, *, explicit=False, interaction=False, authority=None,
+                after_ack=None):
         if self._observation is not None:
             raise RuntimeError("Browser observation is already active.")
         authority = authority or self.authority or getattr(self, '_local_authority', None)
         if authority is not None:
             authority.action_acknowledged = False
-        observation = _Observation(baseline, explicit, interaction, navigation=not interaction)
+        observation = (_Observation(origin) if explicit else
+                       _Observation(origin.session, origin.frame, origin, interaction, navigation=not interaction))
         connection = self.connection
         self._observation = observation
         try:
@@ -390,11 +435,15 @@ class _CDP:
             deadline = began + self.observation_timeout
             observation.deadline = deadline
             short_deadline = began + self.interaction_observation_timeout
+            if after_ack is not None and observation.expected is not None:
+                after_ack()
             while observation.native not in {_NavigationOutcome.DOWNLOAD_DENIED, _NavigationOutcome.LOADING_ERROR}:
-                if observation.native is _NavigationOutcome.SAME_DOCUMENT or (not explicit and observation.same_document):
+                if observation.native is _NavigationOutcome.SAME_DOCUMENT:
+                    observation.confirmed = inspect()
                     break
-                candidates = observation.ready.keys() & ({observation.expected} | observation.starts & observation.commits)
-                if candidates or observation.restorations:
+                if not explicit and observation.same_document:
+                    break
+                if observation.ready_loaders() or (not explicit and observation.restorations):
                     key = inspect()
                     if observation.candidate(key) is not _NavigationOutcome.OBSERVATION_TIMEOUT:
                         observation.confirmed = key
@@ -409,12 +458,12 @@ class _CDP:
             page = capture()
             if self.connection is not connection:
                 raise RuntimeError("Browser control connection changed.")
-            outcome = observation.classify(page.key)
+            outcome, relation = observation.classify(page)
             elapsed = time.monotonic() - began
             if outcome is _NavigationOutcome.OBSERVATION_TIMEOUT:
                 self._log(logging.INFO, "Browser observation deadline timeout_seconds=%s elapsed_ms=%d "
                     "response_received=True wait_state=document_observation", self.observation_timeout, int(elapsed * 1000))
-            return _ObservedEffect(outcome, baseline, page, self.observation_timeout, elapsed)
+            return _ObservedEffect(outcome, relation, page, self.observation_timeout, elapsed)
         except (ValueError, ConnectionClosed, OSError):
             self._connection.reusable = False
             raise

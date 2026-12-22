@@ -181,6 +181,14 @@ with Browser(config) as browser:
         result=dispatch(gate,'navigate',{'url':url})
         assert result['status']=='success',result
         assert heading in result['data']['snapshot'] and result['data']['target_id']==tab
+    assert result['data']['observation']['url']=='http://v6.test/safe'
+    browser.command('eval',"document.body.insertAdjacentHTML('beforeend','<h1 id=section>Retained fragment target</h1>');true")
+    destination='http://v6.test/safe#section'
+    same=successful(gate,'navigate',{'url':destination})
+    state=same['observation']
+    assert state['state']=='same_document' and state['document_relation']=='same',same
+    assert state['url']==same['requested_url']==destination
+    assert same['target_id']==tab and 'Retained fragment target' in same['snapshot']
     assert browser.ready and not browser.failed
 ''', timeout=120)
 

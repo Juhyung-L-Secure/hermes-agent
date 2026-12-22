@@ -734,6 +734,11 @@
           "test": "test_AG_002_browser_key_mapping_preserves_native_default_actions"
         },
         {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_navigation_recovery.py",
+          "test": "test_AG_002_AG_008_navigation_requires_selected_page"
+        },
+        {
           "layer": "e2e",
           "file": "tests/signal_scout/security/test_actions_browser.py",
           "test": "test_AG_002_AG_003_same_and_cross_origin_exact_nodes_focus_and_movement"
@@ -864,6 +869,11 @@
           "layer": "unit",
           "file": "tests/signal_scout/security/test_triage_facts.py",
           "test": "test_AE_006_AG_005_navigation_retry_ack_is_scoped_to_current_effect_attempt"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_navigation_recovery.py",
+          "test": "test_AG_005_AG_008_navigation_setup_failure_preserves_ack"
         },
         {
           "layer": "unit",
@@ -1155,12 +1165,32 @@
         {
           "layer": "unit",
           "file": "tests/signal_scout/security/test_navigation_recovery.py",
+          "test": "test_AG_008_same_document_requires_matching_root_and_requested_url"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_navigation_recovery.py",
           "test": "test_AG_008_AE_007_root_readiness_and_partial_child_capture"
         },
         {
           "layer": "unit",
           "file": "tests/signal_scout/security/test_navigation_recovery.py",
           "test": "test_AG_008_gate_observes_ready_root_without_child_inspection"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_navigation_recovery.py",
+          "test": "test_AG_002_AG_008_navigation_requires_selected_page"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_navigation_recovery.py",
+          "test": "test_AG_005_AG_008_navigation_setup_failure_preserves_ack"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_navigation_recovery.py",
+          "test": "test_AG_008_explicit_observation_deadline_starts_at_navigation_reply"
         },
         {
           "layer": "unit",

@@ -276,8 +276,7 @@ def test_AE_007_nontext_observations_disclose_partial_inspection(boundary, actio
         assert result['data']['images'] == [{'src': 'http://public.test/image.png', 'alt': 'Observed image'}]
 
 
-@pytest.mark.parametrize('action,args', [('navigate', {'url': 'http://public.test/source'}),
-    ('click', {'ref': '@s1'}), ('keypress', {'key': 'Enter'})])
+@pytest.mark.parametrize('action,args', [('click', {'ref': '@s1'}), ('keypress', {'key': 'Enter'})])
 def test_AE_007_execution_reuses_operation_local_scan(boundary, action, args):
     boundary.session._execute = session_module.BrowserSession._execute.__get__(boundary.session)
     frames = {'root': SimpleNamespace(parent=None,session='owned',loader='old',document=1)}
@@ -290,22 +289,18 @@ def test_AE_007_execution_reuses_operation_local_scan(boundary, action, args):
     boundary.session._point = lambda *args: (12,18)
     boundary.session._focus = lambda *args: (None, [])
     commands = []
-    def unavailable(*_, **__):
-        raise session_module._ProtocolError({'code': -32602, 'message': 'No frame for given id found'})
     boundary.session._frames = scan
     boundary.session._command = lambda method, params, session: commands.append((method, params, session))
     expected_key = importlib.import_module('plugins.signal-scout.scout_runtime.browser._cdp')._DocumentKey('owned', 'root', 'old', 1)
-    def observe(kind, root, effect, invoke, *, baseline):
-        assert root is frames['root'] and baseline == expected_key
+    def observe(kind, origin, effect, invoke):
+        assert kind == action and origin == expected_key
         invoke(effect)
         return {'snapshot': '- heading "Verified original document"', 'target_id': 'owned-page'}
     boundary.session._observe_effect = observe
     result = boundary.session.dispatch({'action': action, 'args': args, 'activity': 'Inspect verified context'})
     assert result == {'status': 'success', 'reason': None, 'execution_started': True,
         'data': {'snapshot': '- heading "Verified original document"', 'target_id': 'owned-page'}}
-    if action == 'navigate':
-        assert commands == [('Page.navigate', {'url': 'http://public.test/source'}, 'owned')]
-    elif action == 'click':
+    if action == 'click':
         assert commands == [('Input.dispatchMouseEvent', {'type': kind, 'x': 12, 'y': 18,
             'button': 'left', 'buttons': buttons, 'clickCount': 1}, 'owned')
             for kind, buttons in [('mousePressed', 1), ('mouseReleased', 0)]]

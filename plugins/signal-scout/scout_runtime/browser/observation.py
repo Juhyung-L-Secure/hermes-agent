@@ -118,6 +118,7 @@ def collect_page(session):
     key, root = _root(session, target)
     scripts = session._cdp._connection.observers
     if root.session not in scripts:
+        session._command('Page.enable', session=root.session)
         session._command('Page.addScriptToEvaluateOnNewDocument', {
             'source': _OBSERVER, 'worldName': EVIDENCE_WORLD, 'runImmediately': True,
         }, root.session, intent=Intent.READ)
