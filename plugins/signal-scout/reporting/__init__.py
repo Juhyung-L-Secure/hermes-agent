@@ -1,6 +1,7 @@
 """Mission-owned operational dashboards and terminal research reports."""
 
 from collections import defaultdict
+from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -17,9 +18,31 @@ import uuid
 
 logger = logging.getLogger(__name__)
 
+_GUARDRAIL_SUFFIX = re.compile(
+    r'(?:\n\n\[Tool loop (?:warning|hard stop): \w+; count=\d+; [^\]\r\n]+\])?'
+    r'(?:\n\n\[hermes note: [^\]\r\n]+\])?'
+)
+
 
 def _now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def _tool_result(value) -> Mapping:
+    try:
+        if isinstance(value, str):
+            text = value.strip(' \t\r\n')
+            value, end = json.JSONDecoder().raw_decode(text)
+            if not _GUARDRAIL_SUFFIX.fullmatch(text, end):
+                raise ValueError('Unexpected tool result suffix')
+        if isinstance(value, Mapping) and value.get('_multimodal'):
+            value = json.loads(value.get('text_summary'))
+        if isinstance(value, Mapping):
+            return value
+    except (ValueError, TypeError):
+        pass
+    logger.warning('Scout report tool result unavailable')
+    return {}
 
 
 @dataclass(frozen=True)
@@ -33,7 +56,7 @@ class _ModelFact:
 class _ToolFact:
     key: str
     action: str
-    result: dict | None = None
+    result: Mapping | None = None
 
 
 @dataclass(frozen=True)
@@ -216,22 +239,16 @@ class MissionReports:
     def callback(self, name):
         original = getattr(self.console, name)
 
-        def receive(identifier, tool_name, args, *result):
-            value = None
-            if result:
-                try:
-                    value = json.loads(result[0]) if isinstance(result[0], str) else result[0]
-                    if value.get('_multimodal'):
-                        value = json.loads(value['text_summary'])
-                except (ValueError, TypeError, AttributeError):
-                    logger.warning('Scout report tool result unavailable')
-                    value = {}
+        def receive(identifier, tool_name, args, result=None):
+            value = _tool_result(result) if name == 'tool_complete' else None
             if tool_name == 'todo' and value is not None and 'todos' in value:
                 self.observe(_TaskList(value['revision'], tuple(item.copy() for item in value['todos'])))
             else:
                 self.observe(_ToolFact(identifier, args.get('action', tool_name), value))
             if tool_name != 'todo':
-                return original(identifier, tool_name, args, *result)
+                if value is None:
+                    return original(identifier, tool_name, args)
+                return original(identifier, tool_name, args, value)
         return receive
 
     @contextmanager
