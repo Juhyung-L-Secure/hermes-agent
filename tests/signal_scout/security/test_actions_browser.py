@@ -183,12 +183,17 @@ with Browser(config) as browser:
         assert heading in result['data']['snapshot'] and result['data']['target_id']==tab
     assert result['data']['observation']['url']=='http://v6.test/safe'
     browser.command('eval',"document.body.insertAdjacentHTML('beforeend','<h1 id=section>Retained fragment target</h1>');true")
-    destination='http://v6.test/safe#section'
-    same=successful(gate,'navigate',{'url':destination})
-    state=same['observation']
-    assert state['state']=='same_document' and state['document_relation']=='same',same
-    assert state['url']==same['requested_url']==destination
-    assert same['target_id']==tab and 'Retained fragment target' in same['snapshot']
+    for requested,destination in [
+        ('http://v6.test/safe#section','http://v6.test/safe#section'),
+        ('http://v6.test/path/../safe#next','http://v6.test/safe#next')]:
+        result=dispatch(gate,'navigate',{'url':requested})
+        assert result['status']=='success' and result['reason'] is None and result['execution_started'] is True,result
+        same=result['data']
+        state=same['observation']
+        assert state['state']=='same_document' and state['document_relation']=='same',same
+        assert state['commands_acknowledged'] is True and state['action_completed'] is True
+        assert state['url']==destination and same['requested_url']==requested
+        assert same['target_id']==tab and 'Retained fragment target' in same['snapshot']
     assert browser.ready and not browser.failed
 ''', timeout=120)
 

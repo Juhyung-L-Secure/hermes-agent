@@ -68,7 +68,7 @@ def test_AG_008_SR_022_observation_deadline_is_not_missing_command_reply(caplog)
 
 
 @pytest.mark.parametrize('result,expected', [({},'same_document'),
-    ({'frameId': 'other'}, 'observation_timeout'),
+    ({'frameId': 'other'}, 'unconfirmed'),
     ({'frameId': 'other', 'loaderId': 'current'}, 'observation_timeout'),
     ({'errorText':'net::ERR_NAME_NOT_RESOLVED'},'loading_error'),
     ({'errorText':'net::ERR_ABORTED','isDownload':True},'download_denied'),
@@ -325,7 +325,7 @@ def test_AG_008_compound_input_requires_every_ack_even_after_ready(kind, method)
 @pytest.mark.parametrize('started,actual,captured,expected', [
     (True,'current','current','ready'), (False,'current','current','observation_timeout'),
     (True,'baseline','baseline','observation_timeout'),
-    (True,'current','different','observation_timeout'),
+    (True,'current','different','unconfirmed'),
 ])
 def test_AG_008_successor_lineage_and_final_capture_must_match(started,actual,captured,expected):
     events=[]
@@ -455,35 +455,60 @@ def test_AG_008_ready_loader_cannot_certify_another_backend_document(messages, d
     args = {'url': 'http://public.test/current'}
     result = cdp.observe(lambda: cdp.command('Page.navigate', args, 'owned'), 'owned', lambda: inspected,
         lambda: cdp_module._Page(captured, '- heading "Observed"', url, 'complete'), explicit=True)
-    assert result.outcome.value == 'observation_timeout' and result.page.key == captured
+    assert result.outcome.value == 'unconfirmed' and result.page.key == captured
     assert result.document_relation == 'unknown'
     assert [row['params'] for row in sent] == [args]
 
 
 @pytest.mark.parametrize('navigated,url,expected', [
-    ('child', 'http://public.test/current?q=1#section', 'same_document'),
-    ('root', 'http://public.test/current?q=1#section', 'observation_timeout'),
-    ('child', 'http://public.test/current?q=1#old', 'observation_timeout'),
-    ('child', 'http://other.test/current?q=1#section', 'observation_timeout'),
+    ('child', 'http://public.test/current?q=1#section', 'success'),
+    ('root', 'http://public.test/current?q=1#section', 'incomplete'),
+    ('child', 'http://public.test/current?q=1#old', 'incomplete'),
+    ('child', 'http://other.test/current?q=1#section', 'incomplete'),
+    ('child', 'http://public.test/current?q=2#section', 'incomplete'),
+    ('child', 'http://public.test//current?q=1#section', 'incomplete'),
 ])
-def test_AG_008_same_document_requires_matching_root_and_requested_url(navigated, url, expected):
-    cdp, sent = transport([
-        reply(),
+def test_AG_008_same_document_requires_matching_root_and_requested_url(
+        boundary, monkeypatch, caplog, navigated, url, expected):
+    gate = boundary.session
+    del gate._execute
+    monkeypatch.setattr(cdp_module, 'time', SimpleNamespace(monotonic=lambda: 10.0))
+    loader = 'new' if navigated == 'root' else 'current'
+    gate._cdp, sent = page_transport([
+        reply(3),
         {'sessionId': 'owned', 'method': 'Page.frameNavigated',
          'params': {'frame': {'id': navigated, 'loaderId': 'new'}}},
-        {'id': 2, 'sessionId': 'owned', 'result': {
-            'frameTree': {'frame': {'id': 'root', 'loaderId': 'new' if navigated == 'root' else 'current'}}}},
-    ])
-    def inspect():
-        frame = cdp.command('Page.getFrameTree', session='owned')['frameTree']['frame']
-        return cdp_module._DocumentKey('owned', frame['id'], frame['loaderId'], 2)
-    key = cdp_module._DocumentKey('owned', 'root', 'new' if navigated == 'root' else 'current', 2)
-    args = {'url': 'http://PUBLIC.TEST:80/current?q=1#section'}
-    result = cdp.observe(lambda: cdp.command('Page.navigate', args, 'owned'), 'owned', inspect,
-        lambda: cdp_module._Page(key, '- heading "Observed"', url, 'complete'), explicit=True)
-    assert result.outcome.value == expected
-    assert result.document_relation == ('same' if expected == 'same_document' else 'unknown')
-    assert [row['method'] for row in sent] == ['Page.navigate', 'Page.getFrameTree']
+        {'id': 4, 'sessionId': 'owned', 'result': {
+            'frameTree': {'frame': {'id': 'root', 'loaderId': loader}}}},
+    ], receive_error=AssertionError('Unexpected wait after same-document reply'))
+    def frames(tab, *, root_only):
+        frame = gate._command('Page.getFrameTree', session='owned')['frameTree']['frame']
+        return session_module._FrameScan({frame['id']: SimpleNamespace(
+            parent=None, session='owned', loader=frame['loaderId'], document=2)})
+    gate._frames = frames
+    key = cdp_module._DocumentKey('owned', 'root', loader, 2)
+    gate._page = lambda _: cdp_module._Page(key, '- heading "Observed"', url, 'complete')
+    args = {'url': 'http://PUBLIC.TEST:80/path/../current?q=1#section'}
+    with caplog.at_level(logging.INFO):
+        result = gate.dispatch({'action': 'navigate', 'args': args})
+    assert result['status'] == expected and result['execution_started'] is True, result
+    data = result['data']
+    assert data['snapshot'] == '- heading "Observed"' and data['target_id'] == 'owned-page'
+    assert data['requested_url'] == args['url']
+    observation = data['observation']
+    assert observation['url'] == url and observation['commands_acknowledged'] is True
+    assert observation['action_completed'] is (expected == 'success')
+    assert observation['elapsed_seconds'] < observation['timeout_seconds']
+    assert observation['document_relation'] == ('same' if expected == 'success' else 'unknown')
+    if expected == 'success':
+        assert observation['state'] == 'same_document' and result['reason'] is None
+    else:
+        assert observation['state'] == 'unconfirmed', result
+        reason = result['reason'].lower()
+        assert reason and 'deadline' not in reason and 'timeout' not in reason
+    assert 'Browser observation deadline' not in caplog.text
+    assert [(row['method'], row['params']) for row in sent[2:]] == [
+        ('Page.navigate', args), ('Page.getFrameTree', {})]
 
 
 def test_AG_008_unrelated_packets_cannot_extend_missing_ack_deadline(monkeypatch):
@@ -659,6 +684,8 @@ def test_AG_008_explicit_observation_deadline_starts_at_navigation_reply(
     assert observation['action_completed'] is (expected == 'ready')
     assert result['data']['requested_url'] == 'http://public.test/current'
     assert observation['commands_acknowledged'] is True and observation['timeout_seconds'] == 5
+    if expected == 'observation_timeout':
+        assert result['reason'] == 'Browser document observation deadline reached after 5 seconds.'
     assert [row['method'] for row in sent].count('Page.navigate') == 1
 
 
