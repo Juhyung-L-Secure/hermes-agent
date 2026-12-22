@@ -460,16 +460,22 @@ def test_AG_008_ready_loader_cannot_certify_another_backend_document(messages, d
     assert [row['params'] for row in sent] == [args]
 
 
-@pytest.mark.parametrize('navigated,url,expected', [
-    ('child', 'http://public.test/current?q=1#section', 'success'),
-    ('root', 'http://public.test/current?q=1#section', 'incomplete'),
-    ('child', 'http://public.test/current?q=1#old', 'incomplete'),
-    ('child', 'http://other.test/current?q=1#section', 'incomplete'),
-    ('child', 'http://public.test/current?q=2#section', 'incomplete'),
-    ('child', 'http://public.test//current?q=1#section', 'incomplete'),
+@pytest.mark.parametrize('navigated,requested_suffix,url,expected', [
+    ('child', '?q=1#section', 'http://public.test/current?q=1#section', 'success'),
+    ('root', '?q=1#section', 'http://public.test/current?q=1#section', 'incomplete'),
+    ('child', '?q=1#section', 'http://public.test/current?q=1#old', 'incomplete'),
+    ('child', '?q=1#section', 'http://other.test/current?q=1#section', 'incomplete'),
+    ('child', '?q=1#section', 'http://public.test/current?q=2#section', 'incomplete'),
+    ('child', '?q=1#section', 'http://public.test//current?q=1#section', 'incomplete'),
+    ('child', '?', 'http://public.test/current', 'incomplete'),
+    ('child', '#', 'http://public.test/current', 'incomplete'),
+    ('child', '?#', 'http://public.test/current', 'incomplete'),
+    ('child', '?', 'http://public.test/current#', 'incomplete'),
+    ('child', '?#section?', 'http://public.test/current#section?', 'incomplete'),
+    ('child', '?#', 'http://public.test/current?#', 'success'),
 ])
 def test_AG_008_same_document_requires_matching_root_and_requested_url(
-        boundary, monkeypatch, caplog, navigated, url, expected):
+        boundary, monkeypatch, caplog, navigated, requested_suffix, url, expected):
     gate = boundary.session
     del gate._execute
     monkeypatch.setattr(cdp_module, 'time', SimpleNamespace(monotonic=lambda: 10.0))
@@ -488,7 +494,7 @@ def test_AG_008_same_document_requires_matching_root_and_requested_url(
     gate._frames = frames
     key = cdp_module._DocumentKey('owned', 'root', loader, 2)
     gate._page = lambda _: cdp_module._Page(key, '- heading "Observed"', url, 'complete')
-    args = {'url': 'http://PUBLIC.TEST:80/path/../current?q=1#section'}
+    args = {'url': 'http://PUBLIC.TEST:80/path/../current' + requested_suffix}
     with caplog.at_level(logging.INFO):
         result = gate.dispatch({'action': 'navigate', 'args': args})
     assert result['status'] == expected and result['execution_started'] is True, result
