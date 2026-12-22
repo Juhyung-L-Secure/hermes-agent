@@ -288,14 +288,13 @@ class BrowserSession:
         return page
 
 
-    def _effect_data(self, result, action, args):
+    def _effect_data(self, result, action, args, *, completed):
         page = result.page
         data = {"snapshot": page.snapshot, "target_id": self._selected,
             "observation": {"url": page.url, "ready_state": page.ready_state,
                 "document_relation": result.document_relation,
                 "state": result.outcome.value, "commands_acknowledged": True,
-                "action_completed": result.outcome not in {
-                    _NavigationOutcome.OBSERVATION_TIMEOUT, _NavigationOutcome.LOADING_ERROR},
+                "action_completed": completed,
                 "timeout_seconds": result.timeout, "elapsed_seconds": round(result.elapsed, 3)}}
         if action == "navigate":
             data["requested_url"] = args["url"]
@@ -472,9 +471,9 @@ class BrowserSession:
             phase = "observation"
             page = self._navigation_page(connection)
             current = _ObservedEffect(_NavigationOutcome.LOADING_ERROR, "unknown", page,
-                last_observation.timeout, last_observation.elapsed)
+                loading_error.timeout, loading_error.elapsed)
             return self._result("incomplete", reason, started=True,
-                data=self._effect_data(current, action, request["args"]))
+                data=self._effect_data(current, action, request["args"], completed=False))
         try:
             self._live()
             action = request["action"]
@@ -485,8 +484,7 @@ class BrowserSession:
             if self._cdp is None:
                 self._connect()
             connection = self._cdp
-            failed_navigation = False
-            last_observation = None
+            loading_error = None
             attempts = 1 + self._navigation_retries if action == "navigate" else 1
             for attempt in range(attempts):
                 phase = "preparation"
@@ -499,26 +497,27 @@ class BrowserSession:
                     self._live()
                     data = self._execute(action, args, invoke)
                 except (ActionRejected, _ProtocolError) as error:
-                    if (failed_navigation and phase == "preparation"
+                    if (loading_error is not None and phase == "preparation"
                             and (isinstance(error, ActionRejected) or error.stale)):
                         return incomplete()
                     raise
                 if isinstance(data, _ObservedEffect):
-                    last_observation = data
                     outcome = data.outcome
-                    projected = self._effect_data(data, action, args)
-                    if outcome in {_NavigationOutcome.OBSERVATION_TIMEOUT, _NavigationOutcome.LOADING_ERROR}:
-                        failed_navigation = True
-                        if outcome is _NavigationOutcome.LOADING_ERROR and action == "navigate" and attempt + 1 < attempts:
+                    reason = None
+                    if outcome is _NavigationOutcome.LOADING_ERROR:
+                        if action == "navigate" and attempt + 1 < attempts:
+                            loading_error = data
                             continue
-                        reason = (f"Browser document observation deadline reached after {data.timeout:g} seconds."
-                            if outcome is _NavigationOutcome.OBSERVATION_TIMEOUT else "Browser navigation reported a loading error.")
-                        return self._result("incomplete", reason, started=True, data=projected)
-                    if failed_navigation and outcome is _NavigationOutcome.SAME_DOCUMENT:
-                        projected["observation"]["action_completed"] = False
-                        return self._result("incomplete", "Browser navigation recovery did not establish document readiness.",
-                            started=True, data=projected)
-                    data = projected
+                        reason = "Browser navigation reported a loading error."
+                    elif outcome is _NavigationOutcome.OBSERVATION_TIMEOUT:
+                        reason = f"Browser document observation deadline reached after {data.timeout:g} seconds."
+                    elif outcome is _NavigationOutcome.UNCONFIRMED:
+                        reason = "The observed page did not confirm the navigation destination."
+                    elif loading_error is not None and outcome is _NavigationOutcome.SAME_DOCUMENT:
+                        reason = "Browser navigation recovery did not establish document readiness."
+                    data = self._effect_data(data, action, args, completed=reason is None)
+                    if reason is not None:
+                        return self._result("incomplete", reason, started=True, data=data)
                 return self._result("success", started=started, data=data)
         except RequestRevoked:
             raise

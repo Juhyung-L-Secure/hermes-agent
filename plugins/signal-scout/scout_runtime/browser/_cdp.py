@@ -22,7 +22,20 @@ EVIDENCE_WORLD = 'scout-evidence'
 def _destination(url):
     parts = urlsplit(url)
     port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
-    return parts.scheme, parts.hostname, port, parts.path or "/", parts.query, parts.fragment
+    segments = parts.path.removeprefix("/").split("/")
+    path = []
+    for index, segment in enumerate(segments):
+        dots = segment.lower().replace("%2e", ".")
+        if dots not in {".", ".."}:
+            path.append(segment)
+            continue
+        if dots == ".." and path:
+            path.pop()
+        if index == len(segments) - 1:
+            path.append("")
+    before_fragment, fragment_marker, _ = url.partition("#")
+    return (parts.scheme, parts.hostname, port, tuple(path), parts.query, parts.fragment,
+            "?" in before_fragment, bool(fragment_marker))
 
 
 class _NavigationOutcome(Enum):
@@ -31,6 +44,7 @@ class _NavigationOutcome(Enum):
     SAME_DOCUMENT = "same_document"
     RESTORED = "restored"
     DOWNLOAD_DENIED = "download_denied"
+    UNCONFIRMED = "unconfirmed"
     OBSERVATION_TIMEOUT = "observation_timeout"
     LOADING_ERROR = "loading_error"
 
@@ -136,7 +150,7 @@ class _Observation:
 
     def candidate(self, key):
         if (key.session, key.frame) != (self.session, self.frame):
-            return _NavigationOutcome.OBSERVATION_TIMEOUT
+            return _NavigationOutcome.UNCONFIRMED
         if self.native is not None:
             return self.native
         if key == self.baseline:
@@ -144,26 +158,26 @@ class _Observation:
                 return _NavigationOutcome.SAME_DOCUMENT
             if self.interaction and not self.navigation:
                 return _NavigationOutcome.CURRENT
-            return _NavigationOutcome.OBSERVATION_TIMEOUT
+            return _NavigationOutcome.UNCONFIRMED
         if self.baseline is not None and key.loader in self.restorations:
             return _NavigationOutcome.RESTORED
         if key.loader in self.ready_loaders():
             return _NavigationOutcome.READY
-        return _NavigationOutcome.OBSERVATION_TIMEOUT
+        return _NavigationOutcome.UNCONFIRMED
 
     def classify(self, page):
         key = page.key
         outcome = self.candidate(key)
         if outcome in {_NavigationOutcome.READY, _NavigationOutcome.RESTORED} and key != self.confirmed:
-            outcome = _NavigationOutcome.OBSERVATION_TIMEOUT
+            outcome = _NavigationOutcome.UNCONFIRMED
         if self.baseline is not None:
             return outcome, "same" if key == self.baseline else "changed"
         if outcome is _NavigationOutcome.SAME_DOCUMENT:
             if self.commits or key != self.confirmed or _destination(page.url) != _destination(self.requested_url):
-                return _NavigationOutcome.OBSERVATION_TIMEOUT, "unknown"
+                return _NavigationOutcome.UNCONFIRMED, "unknown"
             return outcome, "same"
         if self.expected is not None and not page.url.startswith(("http://", "https://")):
-            return _NavigationOutcome.OBSERVATION_TIMEOUT, "unknown"
+            return _NavigationOutcome.UNCONFIRMED, "unknown"
         if outcome is _NavigationOutcome.READY or (
                 self.confirmed is None and self.expected is not None and key.loader not in self.restorations
                 and (key.session, key.frame, key.loader) == (self.session, self.frame, self.expected)):
@@ -438,6 +452,7 @@ class _CDP:
             short_deadline = began + self.interaction_observation_timeout
             if after_ack is not None and observation.expected is not None:
                 after_ack()
+            document_timeout = False
             while observation.native not in {_NavigationOutcome.DOWNLOAD_DENIED, _NavigationOutcome.LOADING_ERROR}:
                 if observation.native is _NavigationOutcome.SAME_DOCUMENT:
                     observation.confirmed = inspect()
@@ -446,22 +461,21 @@ class _CDP:
                     break
                 if observation.ready_loaders() or (not explicit and observation.restorations):
                     key = inspect()
-                    if observation.candidate(key) is not _NavigationOutcome.OBSERVATION_TIMEOUT:
+                    if observation.candidate(key) is not _NavigationOutcome.UNCONFIRMED:
                         observation.confirmed = key
                         break
-                until = deadline if observation.navigation else short_deadline
-                if time.monotonic() >= until:
-                    break
                 try:
-                    self._receive(until)
+                    self._receive(deadline if observation.navigation else short_deadline)
                 except TimeoutError:
+                    document_timeout = observation.navigation
                     break
             page = capture()
             if self.connection is not connection:
                 raise RuntimeError("Browser control connection changed.")
             outcome, relation = observation.classify(page)
             elapsed = time.monotonic() - began
-            if outcome is _NavigationOutcome.OBSERVATION_TIMEOUT:
+            if document_timeout and outcome is _NavigationOutcome.UNCONFIRMED:
+                outcome = _NavigationOutcome.OBSERVATION_TIMEOUT
                 self._log(logging.INFO, "Browser observation deadline timeout_seconds=%s elapsed_ms=%d "
                     "response_received=True wait_state=document_observation", self.observation_timeout, int(elapsed * 1000))
             return _ObservedEffect(outcome, relation, page, self.observation_timeout, elapsed)
