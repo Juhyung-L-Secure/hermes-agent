@@ -19,6 +19,7 @@ with Browser(config) as browser:
             <input type=checkbox id=box style="width:0;height:0;left:0"><label for=box>Include updates</label>
             <input type=radio aria-labelledby=impostor><span id=impostor>Text only</span>`;
         window.events = [];
+        document.getElementById('box').indeterminate = true;
         document.addEventListener('click', e => events.push([e.target.localName, e.isTrusted]));
         window.label = document.querySelector('label');
         return true;
@@ -34,6 +35,7 @@ with Browser(config) as browser:
         return result['reason']
     snap = action('snapshot')['data']['snapshot']
     feed = reference(snap, 'Local feed')
+    assert f'- radio "Local feed" checked=false [{feed}]' in snap.splitlines()
     assert 'label' in rejected(feed)
     choice, = labels(snap, 'radio', feed)
     assert labels(snap, 'radio', reference(snap, 'Text only')) == []
@@ -54,15 +56,22 @@ with Browser(config) as browser:
     rejected(choice)
     assert evaluate('feed.checked || other.checked') is False
     fresh = action('snapshot')['data']['snapshot']
-    replacement, = labels(fresh, 'radio', reference(fresh, 'Local feed'))
+    current = reference(fresh, 'Local feed')
+    replacement, = labels(fresh, 'radio', current)
     assert replacement != choice
-    assert action('click', ref=replacement)['status'] == 'success'
+    assert f'- radio "Local feed" checked=false [{current}]' in fresh.splitlines()
+    selected = action('click', ref=replacement)
+    assert selected['status'] == 'success'
+    assert f'- radio "Local feed" checked=true [{current}]' in selected['data']['snapshot'].splitlines()
     assert evaluate('[feed.checked,other.checked,events]') == [True, False, [['span', True], ['input', True]]]
     evaluate('events.length=0;true')
     box = reference(fresh, 'Include updates')
+    assert f'- checkbox "Include updates" checked=mixed [{box}]' in fresh.splitlines()
     assert 'label' in rejected(box)
     check, = labels(fresh, 'checkbox', box)
-    assert action('click', ref=check)['status'] == 'success'
+    updated = action('click', ref=check)
+    assert updated['status'] == 'success'
+    assert f'- checkbox "Include updates" checked=true [{box}]' in updated['data']['snapshot'].splitlines()
     assert evaluate('[box.checked, events]') == [True, [['label',True], ['input',True]]]
 ''', timeout=120)
 
@@ -95,7 +104,9 @@ with Browser(config) as browser:
     with patch.object(type(gate), '_command', busy):
         view = gate.take_page_observation()
     assert view.note is None and view.failure is None, view.note
-    assert view.png.startswith(b'\x89PNG\r\n\x1a\n') and struct.unpack('>II',view.png[16:24]) == (1280,720)
+    viewport = config['browser']['viewport']
+    pixels = tuple(round(viewport[axis] * viewport['device_scale_factor']) for axis in ('width', 'height'))
+    assert view.png.startswith(b'\x89PNG\r\n\x1a\n') and struct.unpack('>II', view.png[16:24]) == pixels
     assert 'public fixture survives' in view.snapshot and all(
         f'Child view {i}' in view.snapshot for i in range(9)), view.snapshot
     assert gate.take_page_observation() is None

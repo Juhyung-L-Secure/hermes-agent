@@ -6,7 +6,7 @@ Examples illustrate syntax only. Actual `ref` values must come from a current sn
 
 ## Actions and examples
 
-`click` requires `ref` for an observed element.
+`click` requires `ref` for an observed element. To use a visible radio or checkbox label, click its own bracketed reference and verify the control's `checked` state in the returned snapshot.
 
 ```json
 {"action":"click","args":{"ref":"@s1"},"activity":"Inspect an observed link"}

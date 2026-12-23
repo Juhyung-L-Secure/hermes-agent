@@ -105,6 +105,14 @@ def _native_labels(name):
                 yield node
 
 
+def _checked_state(node):
+    for prop in node.get("properties") or ():
+        match prop:
+            case {"name": "checked", "value": {"value": "true" | "false" | "mixed" as state}}:
+                return f" checked={state}"
+    return ""
+
+
 def _key_params(value):
     parts, modifiers, remaining = value.split("+"), 0, []
     for part in parts:
@@ -544,7 +552,7 @@ class BrowserSession:
         except (ConnectionClosed, ControlUnavailable, OSError):
             diagnostic()
             return self._failure('control_lost', phase, started, capture=False)
-        except BrowserFailure as error:
+        except BrowserFailure:
             diagnostic()
             return self._failure('inspection_failed', phase, started)
         except _Stopped as error:
@@ -1040,6 +1048,8 @@ class BrowserSession:
                     binding = self._binding(target_id, frame_id, frame, node["backendDOMNodeId"])
                     ref = reference(binding)
                 text = json.dumps(name.get("value", ""), ensure_ascii=False)
+                if role in {"radio", "checkbox"}:
+                    text += _checked_state(node)
                 lines.append(f"- {role} {text}" + (f" [{ref}]" if ref else ""))
                 if ref and role in {"radio", "checkbox"}:
                     for label in _native_labels(name):

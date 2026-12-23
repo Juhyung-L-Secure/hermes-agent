@@ -439,7 +439,7 @@
       "id": "AE_001",
       "subfeature": "action-evidence",
       "title": "Compact snapshots and immutable exact references",
-      "contract": "Scout-owned snapshot lists compact accessibility role/name text and monotonic @s refs for an explicit CDP page target ID, never full HTML/DOM. Private refs bind original browser node, frame, target and document lifetime. Same node can retain its ref across snapshots; existing refs never bind another node or substitute role/name lookalikes. Same-origin and cross-origin iframe nodes retain their exact frame and CDP target identities. Native agent-browser and Hermes core remain unchanged. For radio buttons and checkboxes, a native naming label can have its own click reference tied to the observed control. Incomplete label metadata or a text-only ARIA association cannot create a label reference or discard other observations.",
+      "contract": "Scout-owned snapshot lists compact accessibility role/name text and monotonic @s refs for an explicit CDP page target ID, never full HTML/DOM. Private refs bind original browser node, frame, target and document lifetime. Same node can retain its ref across snapshots; existing refs never bind another node or substitute role/name lookalikes. Same-origin and cross-origin iframe nodes retain their exact frame and CDP target identities. Native agent-browser and Hermes core remain unchanged. For radio buttons and checkboxes, a native naming label can have its own click reference tied to the observed control. Incomplete label metadata or a text-only ARIA association cannot create a label reference or discard other observations. Radio and checkbox snapshots preserve the reported accessibility checked state (true, false or mixed) for the researcher and completion review. Unknown or absent state remains unspecified. A selection change alone preserves the element reference.",
       "requiredCoverage": [
         "e2e"
       ],
@@ -468,6 +468,11 @@
           "layer": "unit",
           "file": "tests/signal_scout/browser_tools/test_interactions.py",
           "test": "test_AE_001_incomplete_label_metadata_keeps_unambiguous_controls"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_interactions.py",
+          "test": "test_AE_001_checked_state_changes_reach_review_without_rebinding"
         }
       ],
       "otherCoverage": [],
