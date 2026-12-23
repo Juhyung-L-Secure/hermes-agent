@@ -10,6 +10,7 @@
 | `session.py` | `BrowserSession.dispatch()` and `close()`, selected page, exact refs, frame scans, focus, native effects, observations, terminal state |
 | `request.py` | Closed request grammar and sanitized format rules |
 | `lifetime.py` | Native bounded requests and private repair attempts, irreversible dispatch authority, accepted state publication |
+| `crashes.py` | Listens for Chrome tab crashes during research and sends them to the browser request owner |
 | `recovery.py` | Authenticated owner RPC and validated generation/endpoint descriptors |
 | `generation.py` | Dialog supervisor lifecycle for each owned generation and native helper retirement |
 | `sandbox.py` | Direct inspection of actual Chromium protection state at startup and replacement |
@@ -41,13 +42,15 @@ Native `_run_browser_command` keeps supported `BROWSER_CDP_URL`, pinned driver a
 
 ## Recovering an unresponsive page
 
-Scout checks a page during a failed browser action. It does not poll Chrome between actions. A page crash or repeated failure to read the selected page's main document can trigger recovery. An ordinary loading delay, a missing frame or a broken background tab is insufficient.
+During research, Scout listens for Chrome crash alerts on a separate connection. If the selected tab crashes while Hermes waits for a model reply, Scout can start recovery immediately. The listener leaves browser commands and their replies on the action connection. It ignores crashes in other tabs and alerts from a browser that Scout has replaced.
+
+The browser request owner runs one operation at a time. A crash alert that arrives during an action must still apply when the action finishes. A working page that has already replaced the crashed document needs no recovery. An ordinary loading delay or a missing frame is insufficient to trigger the check.
 
 1. After a missing page reply, Scout tries a short read of the selected page on a separate connection. It leaves a responsive tab selected. Reloading a page could resubmit a form, so Scout leaves that decision to Hermes.
 2. If the page is unusable, Scout opens a blank tab and checks that Chrome can read local HTML there. This check needs no network access. A working tab becomes the new selection. Scout keeps other tabs open and discards references from the old page.
 3. If the fresh page also fails, Scout checks for a surviving working page before risking the loss of all tabs. When no page is usable, or the host confirms the owned browser exited, Scout may request one automatic replacement. Ownership, permissions and mission limits still apply.
 
-The action result distinguishes recovery from completion of the original request. A working blank tab does not mean navigation succeeded. The model decides where to go next. Scout never repeats a click, keystroke or navigation as part of recovery. Interrupted mouse and key sequences still require explicit replacement.
+If recovery changes the selected page while Hermes is thinking, Scout rejects actions planned for the old page. The next fresh observation tells Hermes what happened, even when the new tab is blank. Hermes then decides where to go. Scout never repeats a click, keystroke or navigation as part of recovery. Interrupted mouse and key sequences still require explicit replacement.
 
 ## Observations and deadlines
 

@@ -12,6 +12,7 @@ Scout's native `browser_scout` tool validates trusted allowed/blocked permission
 - `failure-feedback` distinguishes action acknowledgment, missing reply and failed observation; returns bounded fresh state or explicit unavailability without assuming a crash.
 - `abandoned-request` revokes actual command dispatch and requests native cancellation, while delayed results, fatal callbacks and cleanup remain private to the old request.
 - `infrastructure-repair` performs configured bounded same-browser reconnect after confirmed control loss. A healthy fresh tab preserves the browser. A failed fresh renderer with no usable tab or an authenticated browser exit allows automatic replacement. Explicit `restart` remains available when permitted. Verify that the original action is never replayed.
+- `idle-crash` holds a model response while Chrome crashes the selected tab. Verify that Scout selects a readable blank tab before the model replies, preserves unsaved text in another tab and rejects both actions from the old reply. Check that Hermes receives the recovery notice and can navigate again.
 - `partial-report` disables browser effects after contained ownership/protection failure or unavailable control with no eligible repair, while preserving bounded model requests and time for an incomplete report.
 - `mission-stop` stops further work for uncontained execution, operator cancellation, unrecoverable runtime loss, or the absolute mission deadline before existing bounded exact owned cleanup.
 - `ordinary-reload` reaches the selected target before DOM/frame/AX inspection when Hermes chooses reload after renderer or page failure.
@@ -40,6 +41,8 @@ Recovery checks use the same stack and production ownership. Select the changed 
 scripts/run_tests.sh tests/signal_scout/security/test_recovery_unit.py tests/signal_scout/security/test_recovery_client.py tests/signal_scout/security/test_host_repair.py tests/signal_scout/integration/test_recovery_model_retries.py --include-integration -q -j 1 --file-retries 0
 HERMES_TEST_FILE_TIMEOUT=1200 scripts/run_tests.sh tests/signal_scout/browser_tools/test_recovery_integration.py --include-integration -q -j 1 --file-retries 0
 HERMES_TEST_FILE_TIMEOUT=600 scripts/run_tests.sh tests/signal_scout/browser_tools/test_fresh_tab_integration.py --include-integration -q -k 'crashed_renderer_recovery' -j 1 --file-retries 0
+scripts/run_tests.sh tests/signal_scout/browser_tools/test_idle_crash.py --include-integration -q -j 1 --file-retries 0
+HERMES_TEST_FILE_TIMEOUT=600 scripts/run_tests.sh tests/signal_scout/browser_tools/test_idle_crash_integration.py --include-integration -q -k 'recover_during_model_wait' -j 1 --file-retries 0
 HERMES_TEST_FILE_TIMEOUT=600 scripts/run_tests.sh tests/signal_scout/browser_tools/test_recovery_observation.py tests/signal_scout/browser_tools/test_recovery_replacement.py --include-integration -q -j 1 --file-retries 0
 HERMES_TEST_FILE_TIMEOUT=900 scripts/run_tests.sh tests/signal_scout/missions/test_cli_integration.py --include-integration -k 'mixed_invalid_response or actual_sigint' -q -j 1 --file-retries 0
 ```

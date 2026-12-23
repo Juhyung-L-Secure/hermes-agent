@@ -414,6 +414,16 @@
       "coverage": [
         {
           "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_007_AG_010_SR_005_rearm_after_replacement_or_disconnect"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash_integration.py",
+          "test": "test_BR_003_AG_004_AG_010_SR_005_recover_during_model_wait"
+        },
+        {
+          "layer": "unit",
           "file": "tests/signal_scout/security/test_host_repair.py",
           "test": "test_AG_010_SR_005_rejects_untrusted_or_stale_requests_before_mutation"
         },

@@ -93,6 +93,31 @@
       "coverage": [
         {
           "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_003_AG_010_idle_alerts_only_recover_the_current_failed_page"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_003_AG_010_switch_destination_crashes_before_publication"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_003_AG_010_idle_recovery_obeys_tab_permission"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_003_BR_007_AG_010_exit_revokes_pending_idle_probe"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash_integration.py",
+          "test": "test_BR_003_AG_004_AG_010_SR_005_recover_during_model_wait"
+        },
+        {
+          "layer": "unit",
           "file": "tests/signal_scout/browser_tools/test_adapter.py",
           "test": "test_BR_003_runtime_binding_is_mandatory_and_scoped"
         },
@@ -406,6 +431,16 @@
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_007_AG_010_SR_005_rearm_after_replacement_or_disconnect"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_003_BR_007_AG_010_exit_revokes_pending_idle_probe"
+        },
         {
           "layer": "unit",
           "file": "tests/signal_scout/browser_tools/test_connection_reuse.py",
@@ -881,6 +916,11 @@
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash_integration.py",
+          "test": "test_BR_003_AG_004_AG_010_SR_005_recover_during_model_wait"
+        },
         {
           "layer": "e2e",
           "file": "tests/signal_scout/security/test_actions_browser.py",
@@ -1494,12 +1534,42 @@
       "id": "AG_010",
       "subfeature": "infrastructure-recovery",
       "title": "Code-directed reconnect and owned browser replacement",
-      "contract": "Confirmed control loss may automatically reconnect the same exactly owned browser within cumulative repair time. On a selected page crash or repeated failure to read its main document, Scout tests a fresh tab by reading local content without contacting a website. It keeps the browser when that tab works and reports the selected tab separately from the original action outcome. A slow website, one missed reply, a broken iframe or an unrelated crash does not justify replacing the browser. Scout may automatically replace the browser once per incident after confirmed loss of the owned browser or a failed fresh renderer check with no responsive page. Otherwise replacement requires an explicit restart. Both paths require authenticated ownership and obey permissions, repair limits, cancellation and input restrictions. Scout never replays the action. Host charges actual replacement admission once per stable operation ID before side effects; failed/ambiguous attempts retain charge; duplicate, busy/status and lost-reply adoption cannot charge or launch twice. Pending owned creation must reconcile before another create. Generation is identity, not attempt count. Successful replacement clears browser-instance restrictions/refs and discloses state loss, never resets mission totals. Spent allowance leaves healthy browser usable. Unavailable browser with denied/spent/permanent repair enters bounded report-only; ownership/protection never permits foreign attachment or cleanup. Initial engineering defaults allow two actual mission replacement admissions and 120 cumulative repair seconds; pending authenticated host work remains charged until settled. Retired bootstrap transport is isolated from the accepted generation before disposal. Potentially blocking disposal leaves shared ownership and request-admission state available for concurrent admission, revocation and generation-publication decisions, and cannot affect an accepted newer generation. Retirement stays within the existing request deadline; failed retired-generation disposal is disclosed without discarding newer owned state.",
+      "contract": "Confirmed control loss may automatically reconnect the same exactly owned browser within cumulative repair time. On a selected page crash or repeated failure to read its main document, Scout tests a fresh tab by reading local content without contacting a website. During research, a crash of the selected tab between actions triggers this check without waiting for a model reply or another browser request. Scout ignores crash reports from unrelated tabs and retired browsers. If recovery changes the selected page or replaces the browser, Scout tells Hermes what changed and prevents actions planned for the old page from affecting its replacement. Monitoring ends with the mission. Scout keeps the browser when the fresh tab works and reports the selected tab separately from the original action outcome. A slow website, one missed reply, a broken iframe or an unrelated crash does not justify replacing the browser. Scout may automatically replace the browser once per incident after confirmed loss of the owned browser or a failed fresh renderer check with no responsive page. Otherwise replacement requires an explicit restart. Both paths require authenticated ownership and obey permissions, repair limits, cancellation and input restrictions. Scout never replays the action. Host charges actual replacement admission once per stable operation ID before side effects; failed/ambiguous attempts retain charge; duplicate, busy/status and lost-reply adoption cannot charge or launch twice. Pending owned creation must reconcile before another create. Generation is identity, not attempt count. Successful replacement clears browser-instance restrictions/refs and discloses state loss, never resets mission totals. Spent allowance leaves healthy browser usable. Unavailable browser with denied/spent/permanent repair enters bounded report-only; ownership/protection never permits foreign attachment or cleanup. Initial engineering defaults allow two actual mission replacement admissions and 120 cumulative repair seconds; pending authenticated host work remains charged until settled. Retired bootstrap transport is isolated from the accepted generation before disposal. Potentially blocking disposal leaves shared ownership and request-admission state available for concurrent admission, revocation and generation-publication decisions, and cannot affect an accepted newer generation. Retirement stays within the existing request deadline; failed retired-generation disposal is disclosed without discarding newer owned state.",
       "requiredCoverage": [
         "unit",
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_003_AG_010_idle_alerts_only_recover_the_current_failed_page"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_003_AG_010_switch_destination_crashes_before_publication"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_007_AG_010_SR_005_rearm_after_replacement_or_disconnect"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_003_AG_010_idle_recovery_obeys_tab_permission"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_003_BR_007_AG_010_exit_revokes_pending_idle_probe"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash_integration.py",
+          "test": "test_BR_003_AG_004_AG_010_SR_005_recover_during_model_wait"
+        },
         {
           "layer": "unit",
           "file": "tests/signal_scout/security/test_host_repair.py",

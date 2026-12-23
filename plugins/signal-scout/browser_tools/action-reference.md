@@ -92,7 +92,7 @@ A missing command reply returns incomplete feedback with the failing phase, know
 
 ## Browser recovery and partial reports
 
-After a tab crashes or stops responding, Scout may select a working blank tab. Read `data.recovery` before continuing. A blank tab means you still need to choose where to go. Scout can restart a lost or unusable browser automatically. Recovery never repeats your action.
+After a tab crashes or stops responding, Scout may select a working blank tab. Read the recovery notice or `data.recovery` before continuing. If the page changed while you were planning, Scout rejects actions for the old page. Use the current page to decide what to do next. A blank tab still needs a destination. Scout can restart a lost or unusable browser automatically. Recovery never repeats your action.
 
 `restart` takes `args: {}`. Restarting loses all tabs, session state and old references. Failed or uncertain restarts count against the mission allowance. An interrupted mouse or key gesture requires an explicit restart before further input. Follow `triage.allowed_operations` on each result.
 
