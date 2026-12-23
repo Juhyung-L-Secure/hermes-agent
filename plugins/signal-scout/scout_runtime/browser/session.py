@@ -1,5 +1,5 @@
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import itertools
 import json
 import logging
@@ -26,13 +26,14 @@ class _Binding:
     document: int
     loader: str
     node: int
+    label_for: tuple[int, str] | None = None
 
 
 @dataclass
 class _Frame:
     target: str
     session: str
-    context: int
+    context: int | None
     document: int
     loader: str
     parent: str | None
@@ -88,6 +89,20 @@ class _FrameScan:
 
 class _Stopped(Exception):
     pass
+
+
+class _HiddenPoint(ActionRejected):
+    pass
+
+
+def _native_labels(name):
+    for source in name.get("sources", ()):
+        if source.get("nativeSource") not in {"labelfor", "labelwrapped"} or source.get("superseded"):
+            continue
+        for label in source.get("nativeSourceValue", {}).get("relatedNodes", ()):
+            node = label.get("backendDOMNodeId")
+            if type(node) is int and node > 0:
+                yield node
 
 
 def _key_params(value):
@@ -328,6 +343,8 @@ class BrowserSession:
             binding = self._refs.get(args["ref"])
             if binding is None or binding.tab != tab:
                 raise _RequiredFrameUnavailable("Original browser reference is unavailable.")
+            if action == "type" and binding.label_for is not None:
+                raise ActionRejected("Label references require a click.")
         elif action == "keypress":
             binding, focus_chain = self._focus(tab, frames)
         if binding:
@@ -537,8 +554,11 @@ class BrowserSession:
                 return self._result("rejected", str(error))
             diagnostic()
             return self._failure('frame_unavailable', phase, True)
-        except ActionRejected:
+        except ActionRejected as error:
             if not started:
+                if isinstance(error, _HiddenPoint):
+                    return self._result("rejected", "Target is hidden, covered or outside the visible area. "
+                        "Inspect the page and choose a visible reference, such as its label.")
                 return self._result("rejected", "Browser context changed.")
             diagnostic()
             return self._failure('context_changed', phase, True)
@@ -658,7 +678,7 @@ class BrowserSession:
         return targets
 
 
-    def _frames(self, tab, *, root_only=False):
+    def _frames(self, tab, *, root_only=False, ax_chunks=None):
         targets = self._page_targets(tab)
         try:
             root_session = self._session(tab)
@@ -695,12 +715,24 @@ class BrowserSession:
                 return
             parent = raw.get("parentId", parent)
             try:
-                context = self._command("Page.createIsolatedWorld", {"frameId": frame_id,
-                    "worldName": EVIDENCE_WORLD}, session)["executionContextId"]
-                frame = _Frame(target, session, context, 0, raw["loaderId"], parent)
-                doc = self._evaluate(frame, "document", value=False, intent=Intent.READ)["objectId"]
-                frame.document = self._command("DOM.describeNode", {"objectId": doc}, session)["node"]["backendNodeId"]
-                self._command("Runtime.releaseObject", {"objectId": doc}, session)
+                if ax_chunks is not None:
+                    nodes = self._command("Accessibility.getFullAXTree", {"frameId": frame_id}, session)["nodes"]
+                    document = nodes[0].get("backendDOMNodeId") if nodes else None
+                    if type(document) is not int or document <= 0 or nodes[0].get("frameId") != frame_id:
+                        if parent is None:
+                            raise BrowserFailure("Required browser root is unavailable.")
+                        scan.exclude(frame_id, target, parent)
+                        exclude_tree(tree)
+                        return
+                    ax_chunks[frame_id] = nodes
+                    frame = _Frame(target, session, None, document, raw["loaderId"], parent)
+                else:
+                    context = self._command("Page.createIsolatedWorld", {"frameId": frame_id,
+                        "worldName": EVIDENCE_WORLD}, session)["executionContextId"]
+                    frame = _Frame(target, session, context, 0, raw["loaderId"], parent)
+                    doc = self._evaluate(frame, "document", value=False, intent=Intent.READ)["objectId"]
+                    frame.document = self._command("DOM.describeNode", {"objectId": doc}, session)["node"]["backendNodeId"]
+                    self._command("Runtime.releaseObject", {"objectId": doc}, session)
             except _ProtocolError as error:
                 if parent is None:
                     if error.frame_unavailable and not error.stale:
@@ -830,7 +862,7 @@ class BrowserSession:
             frame, obj = self._resolve(self._binding(binding.tab, parent_id, parent, owner), frames)
             try:
                 if not self._call(frame, obj, "function() { return this.isConnected && this.ownerDocument===document && this.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}); }", intent=Intent.READ):
-                    raise ActionRejected("Original browser target is hidden.")
+                    raise _HiddenPoint("Original browser target is hidden.")
             finally:
                 self._command("Runtime.releaseObject", {"objectId": obj}, frame.session)
 
@@ -841,7 +873,7 @@ class BrowserSession:
         try:
             visible = self._call(frame, obj, "function() { return this.isConnected && this.ownerDocument===document && this.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}); }", intent=Intent.READ)
             if not visible:
-                raise ActionRejected("Original browser target is hidden.")
+                raise _HiddenPoint("Original browser target is hidden.")
             self._command("DOM.scrollIntoViewIfNeeded", {"objectId": obj}, frame.session)
         finally:
             self._command("Runtime.releaseObject", {"objectId": obj}, frame.session)
@@ -861,8 +893,32 @@ class BrowserSession:
                 "x": round(point[0] + scroll["x"]), "y": round(point[1] + scroll["y"])}, frame.session)
         except _ProtocolError as exc:
             if exc.no_hit:
-                raise ActionRejected("Target interaction point is hidden or covered.") from None
+                raise _HiddenPoint("Target interaction point is hidden or covered.") from None
             raise
+
+
+    def _matches_hit(self, binding, frames, frame, obj, hit):
+        if binding.label_for is None:
+            return self._call(frame, obj, "function(hit) { while(hit) { if(hit===this) return true; hit=hit.parentNode ?? hit.host; } return false; }",
+                              [{"objectId": hit}], intent=Intent.READ)
+        node, kind = binding.label_for
+        _, control = self._resolve(replace(binding, node=node, label_for=None), frames)
+        try:
+            return self._call(frame, obj, """function(hit, control, kind) {
+                if (!(this instanceof HTMLLabelElement) || this.control !== control ||
+                    !(control instanceof HTMLInputElement) || control.type !== kind ||
+                    !control.isConnected || control.ownerDocument !== document || control.matches(':disabled'))
+                    return false;
+                while (hit && hit !== this) {
+                    if (hit instanceof Element && (hit.tabIndex >= 0 ||
+                        hit.matches('a, button, input, select, textarea, label, [role], [contenteditable]')))
+                        return false;
+                    hit = hit.parentNode ?? hit.host;
+                }
+                return hit === this;
+            }""", [{"objectId": hit}, {"objectId": control}, {"value": kind}], intent=Intent.READ)
+        finally:
+            self._command("Runtime.releaseObject", {"objectId": control}, frame.session)
 
 
     def _point(self, binding, frames):
@@ -871,7 +927,7 @@ class BrowserSession:
         try:
             visible = self._call(frame, obj, "function() { return this.isConnected && this.ownerDocument===document && this.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}); }", intent=Intent.READ)
             if not visible:
-                raise ActionRejected("Original browser target is hidden.")
+                raise _HiddenPoint("Original browser target is hidden.")
             quads = self._command("DOM.getContentQuads", {"objectId": obj}, frame.session)["quads"]
             root = next(key for key, value in frames.items() if value.parent is None)
             viewport = self._evaluate(frames[root], "({width:innerWidth,height:innerHeight})", intent=Intent.READ)["value"]
@@ -920,12 +976,11 @@ class BrowserSession:
                     "executionContextId": frame.context}, frame.session)["object"].get("objectId")
                 if hit_obj:
                     try:
-                        if self._call(frame, obj, "function(hit) { while(hit) { if(hit===this) return true; hit=hit.parentNode ?? hit.host; } return false; }",
-                                      [{"objectId": hit_obj}], intent=Intent.READ):
+                        if self._matches_hit(binding, frames, frame, obj, hit_obj):
                             return point
                     finally:
                         self._command("Runtime.releaseObject", {"objectId": hit_obj}, frame.session)
-            raise ActionRejected("Target interaction point is hidden or covered.")
+            raise _HiddenPoint("Target interaction point is hidden or covered.")
         finally:
             self._command("Runtime.releaseObject", {"objectId": obj}, frame.session)
 
@@ -957,6 +1012,15 @@ class BrowserSession:
 
     def _snapshot_text(self, target_id, scan, chunks):
         lines = []
+        refs = {value: key for key, value in self._refs.items()}
+
+        def reference(binding):
+            if binding not in refs:
+                ref = "@s" + str(next(self._ref_numbers))
+                self._refs[ref] = binding
+                refs[binding] = ref
+            return refs[binding]
+
         for frame_id, frame in scan.frames.items():
             nodes = chunks[frame_id]
             by_id = {node["nodeId"]: node for node in nodes}
@@ -968,17 +1032,19 @@ class BrowserSession:
                     continue
                 if node.get("ignored"):
                     continue
-                role, name = node.get("role", {}).get("value", ""), node.get("name", {}).get("value", "")
+                role, name = node.get("role", {}).get("value", ""), node.get("name", {})
                 if role in {"none", "generic", "InlineTextBox"}:
                     continue
                 ref = ""
                 if node.get("backendDOMNodeId") and role not in {"RootWebArea", "StaticText"}:
                     binding = self._binding(target_id, frame_id, frame, node["backendDOMNodeId"])
-                    ref = next((key for key, value in self._refs.items() if value == binding), None)
-                    if ref is None:
-                        ref = "@s" + str(next(self._ref_numbers))
-                        self._refs[ref] = binding
-                lines.append(f"- {role} {json.dumps(name, ensure_ascii=False)}" + (f" [{ref}]" if ref else ""))
+                    ref = reference(binding)
+                text = json.dumps(name.get("value", ""), ensure_ascii=False)
+                lines.append(f"- {role} {text}" + (f" [{ref}]" if ref else ""))
+                if ref and role in {"radio", "checkbox"}:
+                    for label in _native_labels(name):
+                        bound = replace(binding, node=label, label_for=(binding.node, role))
+                        lines.append(f"- label for {role} {ref} [{reference(bound)}]")
         return scan.describe("\n".join(lines))
 
 
@@ -991,13 +1057,18 @@ class BrowserSession:
         return self._run(lambda: self._snapshot(target_id, self._frames(target_id)))
 
 
-    def _page(self, target_id):
+    def _page(self, target_id, *, observed_root=None):
         def capture():
-            scan = self._frames(target_id)
+            if observed_root is None:
+                scan = self._frames(target_id)
+                chunks = self._accessibility(scan)
+            else:
+                # AX roots identify their documents. Only the final scan needs isolated worlds.
+                chunks = {}
+                scan = self._frames(target_id, ax_chunks=chunks)
             frames = scan.frames
             key = self._document_key(frames)
-            root = frames[key.frame]
-            chunks = self._accessibility(scan)
+            root = observed_root or frames[key.frame]
             page = self._evaluate(root, "({url:location.href,readyState:document.readyState})", intent=Intent.READ)["value"]
             after = self._frames(target_id)
             if key != self._document_key(after.frames):
@@ -1040,10 +1111,12 @@ class BrowserSession:
 
 
     def _disconnect(self):
-        if self._requests is not None:
-            self._requests.disconnect_idle()
-        if self._cdp is not None:
-            try:
-                self._run(self._cdp.close)
-            finally:
-                self._cdp = None
+        try:
+            if self._requests is not None:
+                self._requests.disconnect_idle()
+        finally:
+            if self._cdp is not None:
+                try:
+                    self._run(self._cdp.close)
+                finally:
+                    self._cdp = None

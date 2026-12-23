@@ -355,7 +355,7 @@
       "id": "BR_007",
       "subfeature": "native-browser-routing",
       "title": "Reuse healthy browser connections between completed actions",
-      "contract": "Sequential normally completed browser requests in the same owned browser generation reuse their healthy private browser connection and valid attached page sessions. Each request retains its own command authority, result and observation. Reuse does not replay an action, skip current target or ownership checks, or let earlier request cleanup or cancellation affect a later request. Connections with command timeout or transport/protocol failure are discarded after any existing bounded diagnostic capture; request expiry, cancellation, browser replacement and mission teardown invalidate and close their owned connection. A later eligible request may connect again under the existing recovery and browser permission policy. Browser actions, feedback, configured deadlines and recovery limits retain their existing meaning.",
+      "contract": "Sequential normally completed browser requests in the same owned browser generation reuse their healthy private browser connection and valid attached page sessions. Each request retains its own command authority, result and observation. Reuse does not replay an action, skip current target or ownership checks, or let earlier request cleanup or cancellation affect a later request. Connections with command timeout or transport/protocol failure are discarded after any existing bounded diagnostic capture; request expiry, cancellation, browser replacement and mission teardown invalidate and close their owned connection. A later eligible request may connect again under the existing recovery and browser permission policy. Browser actions, feedback, configured deadlines and recovery limits retain their existing meaning. Idle and bootstrap connections release their sockets and readers promptly at shutdown, including when incoming events have paused a receiver. A missing close reply does not consume another browser command deadline.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -425,6 +425,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_connection_reuse_integration.py",
           "test": "test_BR_007_expired_idle_close_aborts_actual_socket"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_interactions_integration.py",
+          "test": "test_BR_007_close_and_abort_release_paused_receivers"
         }
       ],
       "otherCoverage": [],
@@ -434,7 +439,7 @@
       "id": "AE_001",
       "subfeature": "action-evidence",
       "title": "Compact snapshots and immutable exact references",
-      "contract": "Scout-owned snapshot lists compact accessibility role/name text and monotonic @s refs for an explicit CDP page target ID, never full HTML/DOM. Private refs bind original browser node, frame, target and document lifetime. Same node can retain its ref across snapshots; existing refs never bind another node or substitute role/name lookalikes. Same-origin and cross-origin iframe nodes retain their exact frame and CDP target identities. Native agent-browser and Hermes core remain unchanged.",
+      "contract": "Scout-owned snapshot lists compact accessibility role/name text and monotonic @s refs for an explicit CDP page target ID, never full HTML/DOM. Private refs bind original browser node, frame, target and document lifetime. Same node can retain its ref across snapshots; existing refs never bind another node or substitute role/name lookalikes. Same-origin and cross-origin iframe nodes retain their exact frame and CDP target identities. Native agent-browser and Hermes core remain unchanged. For radio buttons and checkboxes, a native naming label can have its own click reference tied to the observed control. Incomplete label metadata or a text-only ARIA association cannot create a label reference or discard other observations.",
       "requiredCoverage": [
         "e2e"
       ],
@@ -453,6 +458,16 @@
           "layer": "e2e",
           "file": "tests/signal_scout/security/test_actions_browser.py",
           "test": "test_AG_002_AG_003_rejection_never_executes_proposal_and_browser_continues"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_interactions_integration.py",
+          "test": "test_AE_001_AE_004_AE_005_explicit_label_click_keeps_both_original_nodes"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_interactions.py",
+          "test": "test_AE_001_incomplete_label_metadata_keeps_unambiguous_controls"
         }
       ],
       "otherCoverage": [],
@@ -495,7 +510,7 @@
       "id": "AE_004",
       "subfeature": "action-evidence",
       "title": "Ordinary original-target and focus verification",
-      "contract": "Before an input effect, verify the original reference still identifies its original tab, frame, document and node, and verify actual required typing or keyboard focus. Replaced or detached original targets reject without substitution or proposed effect; healthy browsing can continue from a fresh observation. No label or role fallback, target replacement or action replay occurs. There is no pre-approval versus post-approval comparison of page titles, link/form destinations, accessibility semantics or unrelated context. Current checks do not promise atomic page or server effects.",
+      "contract": "Before an input effect, verify the original reference still identifies its original tab, frame, document and node, and verify actual required typing or keyboard focus. Replaced or detached original targets reject without substitution or proposed effect; healthy browsing can continue from a fresh observation. No label or role fallback, target replacement or action replay occurs. There is no pre-approval versus post-approval comparison of page titles, link/form destinations, accessibility semantics or unrelated context. Current checks do not promise atomic page or server effects. An explicit label click must still identify both the observed label and its exact enabled control of the original type. Reassigned labels, replaced controls and unrelated interactive descendants reject without dispatch.",
       "requiredCoverage": [
         "e2e"
       ],
@@ -514,6 +529,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/security/test_actions_browser.py",
           "test": "test_AG_002_AG_003_rejection_never_executes_proposal_and_browser_continues"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_interactions_integration.py",
+          "test": "test_AE_001_AE_004_AE_005_explicit_label_click_keeps_both_original_nodes"
         }
       ],
       "otherCoverage": [],
@@ -523,7 +543,7 @@
       "id": "AE_005",
       "subfeature": "action-evidence",
       "title": "Visible unobstructed current interaction point",
-      "contract": "Compute the interaction point from current original-node geometry, including iframe clipping and coordinate projection, and verify viewport visibility and hit target. Same-node movement remains valid when its current point is visible and unobstructed; the whole element need not fit the viewport. Hidden or covered targets reject without proposed effect while healthy browsing continues. No forced interaction, full-page screenshot fallback or pixel comparison is added.",
+      "contract": "Compute the interaction point from current original-node geometry, including iframe clipping and coordinate projection, and verify viewport visibility and hit target. Same-node movement remains valid when its current point is visible and unobstructed; the whole element need not fit the viewport. Hidden or covered targets reject without proposed effect while healthy browsing continues. No forced interaction, full-page screenshot fallback or pixel comparison is added. A clipped or zero-area input never triggers an automatic label click. The rejection explains how to choose a visible reference. An explicitly chosen label must pass the same visibility and hit checks.",
       "requiredCoverage": [
         "e2e"
       ],
@@ -542,6 +562,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/security/test_actions_browser.py",
           "test": "test_AG_002_AG_003_rejection_never_executes_proposal_and_browser_continues"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_interactions_integration.py",
+          "test": "test_AE_001_AE_004_AE_005_explicit_label_click_keeps_both_original_nodes"
         }
       ],
       "otherCoverage": [],
@@ -604,7 +629,7 @@
       "id": "AE_007",
       "subfeature": "action-evidence",
       "title": "Partial frame inspection and unavailable-target recovery",
-      "contract": "Known missing/detached iframe responses omit only unavailable branches and disclose incomplete inspection. Required original target/frame/focus/identity failure rejects without proposed effect or substitution and permits healthy continuation. Scan omissions cannot contaminate later actions. Unknown/protocol/control failures use deterministic triage rather than location-dependent fatal classification. Capture ownership/protection faults restrict persistent browser permission even if other snapshot content is available. No reviewer is added. BR_008 owns the automatic image for a newly observed selected document.",
+      "contract": "Known missing/detached iframe responses omit only unavailable branches and disclose incomplete inspection. Required original target/frame/focus/identity failure rejects without proposed effect or substitution and permits healthy continuation. Scan omissions cannot contaminate later actions. Unknown/protocol/control failures use deterministic triage rather than location-dependent fatal classification. Capture ownership/protection faults restrict persistent browser permission even if other snapshot content is available. Frame inspection never invokes an action approval model. BR_008 owns the automatic image for a newly observed selected document.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -1349,8 +1374,8 @@
     {
       "id": "AG_009",
       "subfeature": "browser-action-gate",
-      "title": "Reviewer-free browser mission execution",
-      "contract": "Research startup and browser_scout actions operate without constructing a safety reviewer, requiring reviewer model/settings/policy, making auxiliary safety-model requests, preparing review evidence packets or comparing pre-approval and post-approval context. No toggle, always-approve reviewer or dormant reviewed execution path remains. Ordinary current-target resolution, stale-reference rejection, visibility and iframe coordinate handling, explicit screenshot support, truthful action outcomes and page observations remain available. No auxiliary safety model runs; existing main-model and context-management calls remain. Independent browser ownership, browser-only tool exposure, container/network/download protections and normal fatal-stop/cleanup boundaries remain. The previous committed reviewer is recoverable through the documented Git archive reference. Main-agent instructions guide research behavior but do not claim independent action-level adjudication. This retirement does not claim that shared Chromium/frame-observation failures have been fixed.",
+      "title": "Browser actions proceed without model approval",
+      "contract": "Research startup and browser_scout actions operate without constructing a safety reviewer, requiring reviewer model/settings/policy, making auxiliary safety-model requests, assembling pre-action approval evidence or comparing pre-approval and post-approval context. No toggle, always-approve reviewer or dormant reviewed execution path remains. Ordinary current-target resolution, stale-reference rejection, visibility and iframe coordinate handling, explicit screenshot support, truthful action outcomes and page observations remain available. Completion review evaluates a proposed research answer and cannot approve an action or grant permissions. Independent browser ownership, browser-only tool exposure, container/network/download protections and normal fatal-stop/cleanup boundaries remain. The previous committed reviewer is recoverable through the documented Git archive reference. Main-agent instructions guide research behavior but do not claim independent action-level adjudication. This retirement does not claim that shared Chromium/frame-observation failures have been fixed.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -1503,7 +1528,7 @@
       "id": "BR_008",
       "subfeature": "action-evidence",
       "title": "Show text and viewport on selected page navigation",
-      "contract": "After Scout confirms that the selected tab loaded a new main document during research, Hermes receives the compact selected-page text and exact element references together with a viewport PNG when screenshot permission allows it. This applies to a navigation resulting from a link click or keypress, a delayed navigation, and an explicit navigation request. A same-document change, rejected request or unsuccessful attempt that leaves the current document in place does not trigger this capture. The image and text must describe the same browser generation, tab and document. If either capture is unavailable, disclose that outcome and preserve the actual browser action result and recovery limits. The explicit screenshot action remains available under its existing permission.",
+      "contract": "After Scout confirms that the selected tab loaded a new main document during research, Hermes receives the compact selected-page text and exact element references together with a viewport PNG when screenshot permission allows it. This applies to a navigation resulting from a link click or keypress, a delayed navigation, and an explicit navigation request. A same-document change, rejected request or unsuccessful attempt that leaves the current document in place does not trigger this capture. The image and text must describe the same browser generation, tab and document. If either capture is unavailable, disclose that outcome and preserve the actual browser action result and recovery limits. The explicit screenshot action remains available under its existing permission. Slow child frames must leave room for viewport capture within the existing observation allowance. Recheck the selected document before publishing either result and omit changed frame branches with a visible notice.",
       "requiredCoverage": [
         "e2e"
       ],
@@ -1527,6 +1552,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_native_integration.py",
           "test": "test_BR_008_BR_009_AG_006_native_research_discards_late_viewport"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_interactions_integration.py",
+          "test": "test_BR_008_AE_007_busy_children_leave_time_for_current_viewport"
         }
       ],
       "otherCoverage": [],

@@ -138,10 +138,8 @@ def collect_page(session):
     png = None
     changes = ()
     if (cursor is None and not blank) or (cursor is not None and (not unchanged or missed)):
-        page = session._page(target)
-        if page.key != key or page.ready_state == 'loading':
+        if session._evaluate(root, 'document.readyState', intent=Intent.READ)['value'] not in ('interactive', 'complete'):
             raise BrowserFailure('Selected page is changing.')
-        snapshot = page.snapshot
         if not unchanged and session._permissions.get('screenshot') == 'allowed':
             try:
                 png = session._capture(root)
@@ -151,6 +149,10 @@ def collect_page(session):
                 note = 'The current page viewport could not be captured.'
         elif not unchanged:
             note = note or 'Browser screenshot permission blocks viewport capture.'
+        page = session._page(target, observed_root=root)
+        if page.key != key or page.ready_state == 'loading':
+            raise BrowserFailure('Selected page is changing.')
+        snapshot = page.snapshot
         session._browser.verify_control()
     elif unchanged:
         if sequence < cursor.sequence:

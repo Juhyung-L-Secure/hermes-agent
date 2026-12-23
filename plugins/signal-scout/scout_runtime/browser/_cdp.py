@@ -4,7 +4,6 @@ from datetime import datetime, timezone
 from enum import Enum
 import json
 import logging
-import socket
 import time
 from urllib.parse import urlsplit
 
@@ -216,11 +215,7 @@ class _Connection:
         self.reusable = False
         self.sessions.clear()
         self.observers.clear()
-        try:
-            self.socket.socket.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        self.socket.socket.close()
+        self.socket.close_socket()
 
     def close(self):
         self.reusable = False
@@ -244,8 +239,9 @@ class _CDP:
         else:
             if authority is not None:
                 authority.check()
+            # An idle event backlog can pause the reader before it sees the close reply.
             self._connection = _Connection(connect(endpoint, proxy=None, open_timeout=timeout,
-                                      close_timeout=timeout, ping_interval=None, max_size=None))
+                                      close_timeout=min(timeout, .25), ping_interval=None, max_size=None))
             if authority is not None:
                 authority.attach(self)
 
