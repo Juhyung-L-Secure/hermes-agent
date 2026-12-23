@@ -9,9 +9,9 @@ import uuid
 from agent.deadline import run_bounded_sync
 from tools.interrupt import is_thread_interrupted, set_interrupt
 
-from ._errors import ActionRejected, BrowserFailure, RequestRevoked, OwnershipFailure
-from .facts import CommandTicket, EffectFacts, Intent
-from .observation import PAGE_OBSERVATION, collect_page
+from ._errors import ActionRejected, BrowserFailure, ControlUnavailable, RequestRevoked, OwnershipFailure
+from .facts import CommandTicket, EffectFacts, Intent, RendererCheck, RendererState
+from .observation import PAGE_OBSERVATION, UNAVAILABLE, PageObservation, collect_page
 from .sandbox import verify_sandbox
 from .triage import BrowserUse, RequestFacts, decide
 
@@ -49,6 +49,8 @@ class RequestAuthority:
     primary_kind: str | None = None
     primary_effects: EffectFacts | None = None
     secondary: list[str] = field(default_factory=list)
+    renderer_issues: dict[str, str] = field(default_factory=dict)
+    deadline: float = float('inf')
     lifecycle_lock: threading.Lock = field(default_factory=threading.Lock)
     gate: threading.RLock = field(default_factory=threading.RLock)
 
@@ -249,6 +251,7 @@ class BrowserRequests:
         self.remote_pending_since = None
         self.abandoned = []
         self.repair_pending = {}
+        self.unavailable_page = None
         self.replacements_remaining = session._browser.settings['scout_recovery']['max_replacements']
 
     def abandon(self, *, parent_tid):
@@ -355,18 +358,21 @@ class BrowserRequests:
                 self.repair_elapsed += time.monotonic() - self.remote_pending_since
                 self.remote_pending_since = None
 
+    def _restart_available(self, private):
+        return (private._browser.recovery is not None
+                and not self.closed and private._permissions.get('restart') == 'allowed'
+                and private._browser.settings['scout_recovery']['strategy'] != 'reconnect'
+                and self.replacements_remaining > 0 and self._remaining_repair() > 0)
+
     def _decision(self, private, authority, result):
         failure = result['data'].get('failure', {})
+        recovery = result['data'].get('recovery', {})
         effects = authority.operation_facts()
         facts = authority.snapshot(authority.primary_kind or failure.get('kind'))
         self.replacement_required |= effects.unresolved_input
-        restart = (private._browser.recovery is not None
-                   and not self.closed and private._permissions.get('restart') == 'allowed'
-                   and private._browser.settings['scout_recovery']['strategy'] != 'reconnect'
-                   and self.replacements_remaining > 0 and self._remaining_repair() > 0
-                   and not result['data'].get('recovery', {}).get('restart_denied'))
-        restored = (result['data'].get('recovery', {}).get('kind') in {'reconnected', 'restarted'}
-                    and not self.replacement_required)
+        restart = self._restart_available(private) and not recovery.get('restart_denied')
+        restored = (not self.replacement_required and (
+            recovery.get('kind') in {'reconnected', 'restarted', 'fresh_tab'} or 'responsive_target_id' in recovery))
         facts = replace(facts, restored=restored, restart_available=restart,
                         closed=self.closed or bool(result['data'].get('closed')))
         decision = decide(facts, self.use)
@@ -482,10 +488,16 @@ class BrowserRequests:
                             if action != 'close':
                                 self._borrow(private, authority)
                             result = private._dispatch(prepared)
-                        failure = result['data'].get('failure', {})
-                        effects = authority.operation_facts()
-                        if failure.get('kind') in {'unknown', 'control_lost'} and not effects.unresolved_input:
-                            result = self._repair(private, authority, result)
+                            failure = result['data'].get('failure', {})
+                            effects = authority.operation_facts()
+                            issue = authority.renderer_issues.get(private._selected)
+                            if (issue and failure.get('kind') in {'command_timeout', 'unknown'}
+                                    and action not in {'list_tabs', 'switch_tab', 'close'}
+                                    and not effects.unresolved_input
+                                    and (not effects.mutations or effects.action_acknowledged)):
+                                result = self._recover_page(private, authority, result, issue)
+                            elif failure.get('kind') in {'unknown', 'control_lost'} and not effects.unresolved_input:
+                                result = self._repair(private, authority, result)
                 authority.check()
                 hard_terminal = result['status'] == 'fatal' or not authority.snapshot().contained
                 if result['data'].get('closed') or hard_terminal:
@@ -553,6 +565,7 @@ class BrowserRequests:
             timeout = policy['request_timeout']
             if proposal is PAGE_OBSERVATION:
                 timeout = min(timeout, policy['observation_timeout'])
+            authority.deadline = time.monotonic() + timeout
             bounded = run_bounded_sync(work, timeout, label='scout-browser-request',
                                        on_timeout=expire)
             with self.lock:
@@ -569,6 +582,8 @@ class BrowserRequests:
                         self.use = BrowserUse.READY
                     root._refs, root._selected = private._refs, private._selected
                     root._page_cursor = private._page_cursor
+                    self.unavailable_page = ((root._browser.generation, root._selected)
+                        if result['data'].get('recovery', {}).get('kind') == 'page_unavailable' else None)
             result = self._finish(private, authority, result, on_terminal=notify_stop)
         except RequestRevoked:
             authority.revoke()
@@ -638,9 +653,11 @@ class BrowserRequests:
         if self.use is not BrowserUse.READY:
             return private._result('rejected', 'Selected page is unavailable.')
         if private._browser.recovery is not None:
-            result = self._owner_status(private, authority, adopt=False)
+            result = self._owner_status(private, authority, purpose='observation')
             if result is not None:
                 return result
+        if self.unavailable_page == (private._browser.generation, private._selected):
+            return private._result('success', data={'page_observation': PageObservation(note=UNAVAILABLE)})
         self._borrow(private, authority)
         refs = dict(private._refs)
         try:
@@ -664,6 +681,86 @@ class BrowserRequests:
         private._permissions = dict(root._permissions)
         private._terminal = False
         return private
+
+    def _renderer_check(self, private, authority, *, fresh=False):
+        settings = private._browser.settings
+        browser = settings['browser']
+        timeout = min(settings['scout_recovery']['attempt_timeout'], self._remaining_repair(),
+                      authority.deadline - time.monotonic())
+        if not fresh:
+            timeout = min(timeout, browser['capture_timeout'])
+        if (timeout <= 0 or self.repair_pending or self.remote_pending or self.replacement_required
+                or not authority.snapshot().contained or authority.secondary_facts()):
+            return RendererCheck(RendererState.INCONCLUSIVE)
+        phase = 'fresh_tab' if fresh else 'selected_page'
+        child = RequestAuthority(authority.call_id + '-' + phase, parent=authority, phase=phase)
+        candidate = self._fork(private, child, keep_refs=False)
+
+        def inspect():
+            with child.lifecycle_lock:
+                child.worker_tid = threading.get_ident()
+            try:
+                candidate._connect(timeout=min(browser['command_timeout'], browser['capture_timeout'], timeout / 2))
+                return candidate._probe_tab() if fresh else candidate._read_renderer(candidate._selected)
+            finally:
+                child.phase = 'cleanup'
+                try:
+                    candidate._disconnect()
+                except Exception:
+                    child.note('cleanup_unavailable')
+                    child._shutdown()
+                    raise
+                finally:
+                    with child.lifecycle_lock:
+                        set_interrupt(False)
+                        child.done.set()
+
+        self._begin_repair(child)
+        try:
+            outcome = run_bounded_sync(inspect, timeout, label='scout-browser-' + phase, on_timeout=child.revoke)
+            authority.check()
+            if not outcome.timed_out and child.contained:
+                child.check()
+                return outcome.value
+        except RequestRevoked:
+            raise
+        except OwnershipFailure:
+            authority.note('ownership')
+            _log(logging.ERROR, 'Renderer check refused ownership mismatch', exc_info=True)
+        except Exception:
+            _log(logging.WARNING, 'Renderer check inconclusive phase=%s', phase, exc_info=True)
+        finally:
+            self._end_repair()
+        return RendererCheck(RendererState.INCONCLUSIVE)
+
+    def _recover_page(self, private, authority, failed, issue):
+        private._cdp.abort()
+        private._cdp = None
+        selected = private._selected
+        check = (RendererCheck(RendererState.UNRESPONSIVE, selected) if issue == 'crashed'
+                 else self._renderer_check(private, authority))
+        if check.state is RendererState.RESPONSIVE:
+            return failed
+        if check.state is RendererState.UNRESPONSIVE and private._permissions.get('switch_tab') == 'allowed':
+            check = self._renderer_check(private, authority, fresh=True)
+            if check.state is RendererState.UNRESPONSIVE:
+                return self._replace_failed(private, authority, failed)
+        recovery = {'previous_target_id': selected, 'generation': private._browser.generation,
+                    'action_replayed': False, 'session_state_lost': False}
+        if check.state is RendererState.FRESH:
+            private._selected = check.target
+            private._page_cursor = None
+            private._refs = {ref: binding for ref, binding in private._refs.items() if binding.tab != selected}
+            recovery.update(kind='fresh_tab', target_id=check.target, refs_invalidated=True)
+            reason = ' Selected a verified blank tab. Other tabs remain open. Choose a destination. No action was replayed.'
+        else:
+            recovery.update(kind='page_unavailable')
+            reason = ' Selected page unavailable. No action was replayed.'
+            if check.state is RendererState.RESPONSIVE:
+                recovery['responsive_target_id'] = check.target
+                reason += ' Another tab is responsive. Use switch_tab to select it.'
+        return {**failed, 'reason': failed['reason'] + reason, 'data': {
+            **failed['data'], 'target_id': private._selected, 'recovery': recovery}}
 
     def _repair(self, private, authority, failed):
         policy = private._browser.settings['scout_recovery']
@@ -761,52 +858,86 @@ class BrowserRequests:
                                                started=failed['execution_started'], data=proof['data'])
                 finally:
                     self._end_repair()
-        return private._result('incomplete', 'Browser control unavailable; original action was not replayed.',
-                               started=failed['execution_started'], data={**failed['data'],
-                                   'recovery': {'kind': 'unavailable', 'reconnect_failures': diagnostics,
-                                                'action_replayed': False}})
+        unavailable = private._result('incomplete', 'Browser control unavailable. No action was replayed.',
+            started=failed['execution_started'], data={**failed['data'],
+                'recovery': {'kind': 'unavailable', 'reconnect_failures': diagnostics, 'action_replayed': False}})
+        effects = authority.operation_facts()
+        if (private._browser.recovery is not None and authority.primary_kind == 'control_lost'
+                and not effects.unresolved_input and (not effects.mutations or effects.action_acknowledged)
+                and not authority.secondary_facts() and authority.snapshot().contained):
+            return self._owner_status(private, authority, failed=unavailable)
+        return unavailable
 
-    def _owner_status(self, private, authority, *, adopt=True):
-        from ._errors import ControlUnavailable
-
+    def _owner_status(self, private, authority, *, purpose='request', failed=None):
         browser = private._browser
         try:
             authority.phase = 'owner_status'
             response = browser.recovery.request('status', browser.generation, authority,
                                                 browser.settings['scout_recovery']['attempt_timeout'])
             self._owner_budget(response, authority)
+            if response['status'] == 'unavailable':
+                unavailable = failed or private._result('incomplete', 'Owned browser unavailable.',
+                    data={'failure': {'kind': 'control_lost'}, 'recovery': {'kind': 'unavailable'}})
+                if (response['generation'] == browser.generation and response['reason'] is None
+                        and not self.remote_pending and not self.replacement_required):
+                    if purpose == 'request':
+                        return self._replace_failed(private, authority, unavailable, status=response)
+                    if purpose == 'observation' and self._restart_available(private):
+                        return private._result('success', data={'page_observation': PageObservation(note=UNAVAILABLE)})
+                return unavailable
+            if response['status'] == 'ready' and response['owned'].generation == browser.generation:
+                if response['owned'].endpoint != browser.endpoint:
+                    raise OwnershipFailure('Browser endpoint changed without owned generation transition.')
+                return failed
+            if failed is not None:
+                return failed
             if response['status'] == 'ready':
-                owned = response['owned']
-                if owned.generation == browser.generation:
-                    if owned.endpoint != browser.endpoint:
-                        raise OwnershipFailure('Browser endpoint changed without owned generation transition.')
-                    return None
-                if not adopt:
+                if purpose == 'observation':
                     return private._result('incomplete', 'Owned browser generation changed.')
-                return self._restart(private, authority, owned=owned)
+                return self._restart(private, authority, owned=response['owned'])
             if response['status'] == 'busy':
                 return private._result('incomplete', 'Owned browser repair remains in progress.', data={
                     'recovery': {'kind': 'busy', 'action_replayed': False}, 'capture': {'state': 'unavailable'}})
-            if response['status'] == 'unavailable':
-                return private._result('incomplete', 'Owned browser unavailable; request an eligible restart.',
-                    data={'failure': {'kind': 'control_lost'}, 'recovery': {'kind': 'unavailable'}})
             return private._result('incomplete', 'Browser owner unavailable.', data={'recovery': {
                 'kind': 'failed', 'reason': response['reason']}})
         except (OwnershipFailure, ControlUnavailable, TimeoutError):
             _log(logging.ERROR, 'Browser owner status failed', exc_info=True)
             authority.note('ownership')
-            return private._result('incomplete', 'Browser owner or ownership verification failed.')
+            return failed or private._result('incomplete', 'Browser owner or ownership verification failed.')
 
-    def _restart(self, private, authority, *, owned=None):
+    def _replace_failed(self, private, authority, failed, *, status=None):
+        try:
+            repair = self._restart(private, authority, automatic=True, status=status)
+        except (OwnershipFailure, ControlUnavailable, TimeoutError):
+            _log(logging.ERROR, 'Automatic browser replacement owner verification failed', exc_info=True)
+            authority.note('ownership')
+            repair = private._result('incomplete', 'Browser owner verification failed.')
+        if repair['data'].get('recovery', {}).get('kind') != 'restarted':
+            authority.note('control_lost')
+        data = {**failed['data'], **repair['data'], 'failure': failed['data']['failure']}
+        return {**failed, 'reason': failed['reason'] + ' ' + repair['reason'], 'data': data}
+
+    def _restart(self, private, authority, *, owned=None, automatic=False, status=None):
         policy = private._browser.settings['scout_recovery']
-        healthy = self.use is BrowserUse.READY
+        healthy = self.use is BrowserUse.READY and not automatic
         expected_generation = private._browser.generation
+        if automatic and (self.replacement_required or private._permissions.get('restart') != 'allowed'
+                          or not authority.snapshot().contained or authority.secondary_facts()):
+            return private._result('incomplete', 'Automatic browser replacement is not permitted.',
+                data={'recovery': {'kind': 'unavailable', 'restart_denied': True}})
         if owned is None and private._browser.recovery is not None:
-            status = private._browser.recovery.request('status', private._browser.generation,
-                                                       authority, policy['attempt_timeout'])
-            self._owner_budget(status, authority)
+            if status is None:
+                status = private._browser.recovery.request('status', expected_generation,
+                                                           authority, policy['attempt_timeout'])
+                self._owner_budget(status, authority)
+            if automatic and (self.remote_pending or status['generation'] != expected_generation
+                              or status['reason'] is not None):
+                return private._result('incomplete', 'Owned browser repair requires fresh owner state.',
+                    data={'recovery': {'kind': 'pending', 'action_replayed': False}})
             if status['status'] == 'ready' and status['owned'].generation > private._browser.generation:
                 owned = status['owned']
+            elif status['status'] == 'ready' and status['owned'].endpoint != private._browser.endpoint:
+                raise OwnershipFailure('Browser endpoint changed without owned generation transition.')
             elif status['status'] == 'unavailable':
                 healthy = False
                 expected_generation = status['generation']
@@ -820,9 +951,18 @@ class BrowserRequests:
                 data={**({} if healthy else {'failure': {'kind': 'control_lost'}}),
                       'recovery': {'kind': 'exhausted', 'restart_denied': True}})
         failures = []
-        for attempt in range(policy['restart_attempts']):
+        proof = {}
+        for attempt in range(2 if automatic else policy['restart_attempts']):
             authority.check()
-            timeout = min(policy['attempt_timeout'], self._remaining_repair())
+            if automatic and attempt:
+                owned = proof.get('descriptor')
+                if (owned is None or owned.generation <= expected_generation or self.replacements_remaining
+                        or self.remote_pending or self.repair_pending or not authority.snapshot().contained
+                        or authority.secondary_facts()):
+                    break
+            timeout = min(policy['attempt_timeout'], self._remaining_repair(), authority.deadline - time.monotonic())
+            if timeout <= 0:
+                break
             child = RequestAuthority(authority.call_id + '-restart-' + str(attempt), parent=authority)
             candidate = self._fork(private, child, keep_refs=False)
             proof = {}
@@ -855,6 +995,7 @@ class BrowserRequests:
                             proof['owner'] = response
                             return None
                         descriptor = response['owned']
+                    proof['descriptor'] = descriptor
                     child.generation = descriptor.generation
                     candidate._browser.endpoint = descriptor.endpoint
                     candidate._browser.generation = descriptor.generation
@@ -864,7 +1005,7 @@ class BrowserRequests:
                     child.check()
                     data = {'recovery': {'kind': 'restarted',
                             'generation': descriptor.generation, 'reconnect_failures': [],
-                            'restart_attempts': attempt + 1, 'refs_invalidated': True,
+                            'restart_attempts': 1 if automatic else attempt + 1, 'refs_invalidated': True,
                             'session_state_lost': True, 'action_replayed': False},
                             'capture': {'state': 'unavailable'}}
                     proof['data'] = data
@@ -900,7 +1041,7 @@ class BrowserRequests:
                 authority.check()
                 if outcome.timed_out:
                     failures.append('TimeoutError')
-                    if 'data' not in proof:
+                    if automatic or 'data' not in proof:
                         continue
                     data, refs, selected = proof['data'], {}, candidate._selected
                 elif outcome.value is None:
@@ -916,8 +1057,9 @@ class BrowserRequests:
                     data, refs, selected = outcome.value
                 private._browser = _RequestBrowser(candidate._browser, authority)
                 private._refs, private._selected = refs, selected
+                private._page_cursor = None
                 _log(logging.WARNING, 'Browser control repaired generation=%s restart_attempts=%s',
-                               private._browser.generation, attempt + 1)
+                               private._browser.generation, data['recovery']['restart_attempts'])
                 return private._result('incomplete', 'Owned browser replaced; tabs and session state lost; action not replayed.',
                                        data=data)
             except RequestRevoked:
@@ -931,6 +1073,15 @@ class BrowserRequests:
                 failures.append(type(error).__name__)
             finally:
                 self._end_repair()
+        if automatic and self.remote_pending and authority.snapshot().contained:
+            reconciled = self._owner_status(private, authority, purpose='reconcile')
+            if reconciled is not None:
+                return reconciled
+            return private._result('incomplete', 'Browser replacement could not be confirmed.',
+                data={'recovery': {'kind': 'pending', 'action_replayed': False}})
+        if automatic and 'descriptor' in proof and self._restart_available(private):
+            return private._result('incomplete', 'Replacement verification incomplete. Request restart to verify it.',
+                data={'recovery': {'kind': 'pending', 'action_replayed': False}})
         return private._result('incomplete', 'Browser infrastructure repair exhausted.',
             data={'failure': {'kind': 'control_lost'},
                   'recovery': {'kind': 'exhausted', 'failures': failures, 'restart_denied': True}})

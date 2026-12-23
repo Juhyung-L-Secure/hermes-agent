@@ -12,7 +12,7 @@ from ._cdp import EVIDENCE_WORLD, _CDP, _DocumentKey, _NavigationOutcome, _Obser
 from ._errors import ActionRejected, BrowserFailure, _RequiredFrameUnavailable, RequestRevoked, OwnershipFailure, ControlUnavailable
 from ._geometry import _clip, _project
 from .request import _FormatRejected, copy_request
-from .facts import Intent
+from .facts import Intent, RendererCheck, RendererState
 
 
 logger = logging.getLogger(__name__)
@@ -592,7 +592,7 @@ class BrowserSession:
         facts = self._authority.failure(kind)
         data = {'failure': {'kind': kind, **facts.public(), 'phase': phase},
                 'capture': {'state': 'unavailable'}}
-        if capture and connection is not None:
+        if capture and connection is not None and self._selected not in self._authority.renderer_issues:
             connection.capture_deadline = time.monotonic() + self._browser.settings['browser']['capture_timeout']
             try:
                 self._browser.verify_control()
@@ -621,13 +621,14 @@ class BrowserSession:
         return self._result('incomplete', reason, started=started, data=data)
 
 
-    def _command(self, method, params=None, session=None, *, intent=None):
+    def _command(self, method, params=None, session=None, *, intent=None, root_target=None):
         self._live()
         if not self._browser.ready or self._browser.failed:
             raise BrowserFailure("Browser evidence unavailable.")
         if self._cdp is None:
             self._connect()
-        return self._cdp.command(method, params, session, intent=intent, authority=self._authority)
+        return self._cdp.command(method, params, session, intent=intent, authority=self._authority,
+                                 root_target=root_target)
 
 
     def _connect(self, timeout=None):
@@ -671,9 +672,10 @@ class BrowserSession:
         return sessions[target]
 
 
-    def _evaluate(self, frame, expression, *, value=True, intent=Intent.UNKNOWN):
+    def _evaluate(self, frame, expression, *, value=True, intent=Intent.UNKNOWN, root_target=None):
         result = self._command("Runtime.evaluate", {"expression": expression,
-            "contextId": frame.context, "returnByValue": value}, frame.session, intent=intent)
+            "contextId": frame.context, "returnByValue": value}, frame.session, intent=intent,
+            root_target=root_target)
         if "exceptionDetails" in result:
             raise BrowserFailure("Required browser evidence check failed.")
         return result["result"]
@@ -685,12 +687,82 @@ class BrowserSession:
             raise ActionRejected("Original browser tab is unavailable.")
         return targets
 
+    def _read_renderer(self, target, *, blank=False):
+        try:
+            frames = self._frames(target, root_only=True).frames
+            root = frames[self._document_key(frames).frame]
+            if blank:
+                marker = self._evaluate(root, """(() => {
+                    const doc = new DOMParser().parseFromString('<main>Scout</main>', 'text/html');
+                    return window === top && !opener && location.href === 'about:blank'
+                        && document.readyState === 'complete' && document.body.childNodes.length === 0
+                        && doc.querySelector('main').textContent === 'Scout';
+                })()""", intent=Intent.READ, root_target=target)
+                valid = marker.get('value') is True
+            else:
+                state = self._evaluate(root, 'document.readyState', intent=Intent.READ, root_target=target)
+                valid = state.get('value') in ('loading', 'interactive', 'complete')
+        except (TimeoutError, _ProtocolError):
+            if target in self._authority.renderer_issues:
+                return RendererCheck(RendererState.UNRESPONSIVE, target)
+            raise
+        return RendererCheck(RendererState.RESPONSIVE if valid else RendererState.INCONCLUSIVE, target)
+
+    def _probe_tab(self):
+        existing = {info['targetId'] for info in self._page_targets(self._selected)}
+        try:
+            target = self._command('Target.createTarget', {'url': 'about:blank', 'background': True})['targetId']
+        except _ProtocolError as error:
+            if not error.tab_creation_failed:
+                raise
+            return self._check_siblings(existing)
+        if not isinstance(target, str) or not target or target in existing:
+            return RendererCheck(RendererState.INCONCLUSIVE)
+        try:
+            check = self._read_renderer(target, blank=True)
+        except (ActionRejected, BrowserFailure, _ProtocolError, TimeoutError):
+            check = RendererCheck(RendererState.INCONCLUSIVE)
+        sessions = self._cdp._connection.sessions
+        attached = sessions.get(target)
+        self._browser.verify_control()
+        pages = self._page_targets(target)
+        tab = next(info for info in pages if info['targetId'] == target)
+        if tab.get('url') != 'about:blank' or tab.get('openerId'):
+            return RendererCheck(RendererState.INCONCLUSIVE)
+        if (check.state is RendererState.RESPONSIVE and attached and sessions.get(target) == attached
+                and target not in self._authority.renderer_issues):
+            self._command('Target.activateTarget', {'targetId': target})
+            if sessions.get(target) != attached or target in self._authority.renderer_issues:
+                return RendererCheck(RendererState.INCONCLUSIVE)
+            return RendererCheck(RendererState.FRESH, target)
+        closed = self._command('Target.closeTarget', {'targetId': target})
+        if closed.get('success') is not True or check.state is not RendererState.UNRESPONSIVE:
+            return RendererCheck(RendererState.INCONCLUSIVE)
+        return self._check_siblings(existing, target)
+
+    def _check_siblings(self, existing, closed=None):
+        pages = {page['target_id'] for page in self._tabs()}
+        for sibling in pages - {self._selected, closed}:
+            if sibling not in existing:
+                return RendererCheck(RendererState.INCONCLUSIVE)
+            other = self._read_renderer(sibling)
+            if (other.state is RendererState.UNRESPONSIVE
+                    and self._authority.renderer_issues.pop(sibling, None) == 'timeout'):
+                self._browser.verify_control()
+                other = self._read_renderer(sibling)
+            if other.state is not RendererState.UNRESPONSIVE:
+                return other
+        if any(page['target_id'] not in pages for page in self._tabs()):
+            return RendererCheck(RendererState.INCONCLUSIVE)
+        return RendererCheck(RendererState.UNRESPONSIVE)
+
 
     def _frames(self, tab, *, root_only=False, ax_chunks=None):
         targets = self._page_targets(tab)
         try:
             root_session = self._session(tab)
-            trees = [(tab, root_session, self._command("Page.getFrameTree", session=root_session)["frameTree"])]
+            trees = [(tab, root_session, self._command("Page.getFrameTree", session=root_session,
+                                                       root_target=tab)["frameTree"])]
         except _ProtocolError as error:
             if error.frame_unavailable and not error.stale:
                 raise BrowserFailure("Required browser root is unavailable.") from None
@@ -735,11 +807,13 @@ class BrowserSession:
                     ax_chunks[frame_id] = nodes
                     frame = _Frame(target, session, None, document, raw["loaderId"], parent)
                 else:
+                    root = tab if parent is None and target == tab else None
                     context = self._command("Page.createIsolatedWorld", {"frameId": frame_id,
-                        "worldName": EVIDENCE_WORLD}, session)["executionContextId"]
+                        "worldName": EVIDENCE_WORLD}, session, root_target=root)["executionContextId"]
                     frame = _Frame(target, session, context, 0, raw["loaderId"], parent)
-                    doc = self._evaluate(frame, "document", value=False, intent=Intent.READ)["objectId"]
-                    frame.document = self._command("DOM.describeNode", {"objectId": doc}, session)["node"]["backendNodeId"]
+                    doc = self._evaluate(frame, "document", value=False, intent=Intent.READ, root_target=root)["objectId"]
+                    frame.document = self._command("DOM.describeNode", {"objectId": doc}, session,
+                                                   root_target=root)["node"]["backendNodeId"]
                     self._command("Runtime.releaseObject", {"objectId": doc}, session)
             except _ProtocolError as error:
                 if parent is None:

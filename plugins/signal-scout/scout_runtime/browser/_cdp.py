@@ -200,6 +200,7 @@ class _ProtocolError(Exception):
             "Node does not have a layout object",
         }
         self.no_hit = code == -32000 and message == "No node found at given location"
+        self.tab_creation_failed = code == -32000 and message == "Failed to open a new tab"
         super().__init__("Browser inspection protocol failed.")
 
 
@@ -209,6 +210,7 @@ class _Connection:
     sequence: int = 0
     sessions: dict[str, str] = field(default_factory=dict)
     observers: set[str] = field(default_factory=set)
+    dialogs: set[str] = field(default_factory=set)
     reusable: bool = True
 
     def abort(self):
@@ -278,13 +280,26 @@ class _CDP:
         values = response.get("params", {})
         if not isinstance(values, dict):
             raise ValueError("Invalid browser protocol event.")
+        sessions = self._connection.sessions
         if method in {'Target.detachedFromTarget', 'Target.targetDestroyed', 'Inspector.detached'}:
-            sessions = self._connection.sessions
             detached = values.get('sessionId', response.get('sessionId'))
             for target, session in tuple(sessions.items()):
                 if target == values.get('targetId') or session == detached:
                     del sessions[target]
                     self._connection.observers.discard(session)
+                    self._connection.dialogs.discard(session)
+                    if self.authority is not None:
+                        self.authority.renderer_issues.pop(target, None)
+        elif (method in {'Inspector.targetCrashed', 'Target.targetCrashed'} and self.authority is not None
+              and self.authority.primary_effects is None):
+            for target, session in sessions.items():
+                if (method == 'Inspector.targetCrashed' and session == response.get('sessionId')
+                        or method == 'Target.targetCrashed' and target == values.get('targetId')):
+                    self.authority.renderer_issues[target] = 'crashed'
+        elif method == 'Page.javascriptDialogOpening':
+            self._connection.dialogs.add(response.get('sessionId'))
+        elif method == 'Page.javascriptDialogClosed':
+            self._connection.dialogs.discard(response.get('sessionId'))
         if method in {"Page.lifecycleEvent", "Page.frameNavigated", "Page.frameStartedNavigating",
                       "Page.frameRequestedNavigation", "Page.frameStartedLoading", "Page.navigatedWithinDocument"}:
             frame = values.get("frame", {})
@@ -321,7 +336,7 @@ class _CDP:
             self._event(response)
         return response
 
-    def command(self, method, params=None, session=None, *, intent=None, authority=None):
+    def command(self, method, params=None, session=None, *, intent=None, authority=None, root_target=None):
         if self._connection is None:
             raise RequestRevoked('Browser connection ownership released.')
         self._connection.sequence += 1
@@ -410,10 +425,16 @@ class _CDP:
                     observation.replies.add(command_id)
                     observation.acknowledged = replied
                 authority.record(ticket, response_valid=True, acknowledged="exceptionDetails" not in result)
+                if root_target is not None and method == 'Page.createIsolatedWorld' and result.get('executionContextId'):
+                    authority.renderer_issues.pop(root_target, None)
                 self._log(logging.INFO, "Browser command reply id=%s method=%s session=%s elapsed_ms=%d response_received=True",
                     command_id, method, session, int((replied - began) * 1000))
                 return result
         except Exception as error:
+            if (root_target is not None and authority.primary_effects is None and isinstance(error, TimeoutError)
+                    and wait_state == 'command_response' and not response_received
+                    and self._connection.sessions.get(root_target) == session and session not in self._connection.dialogs):
+                authority.renderer_issues.setdefault(root_target, 'timeout')
             expected = isinstance(error, _ProtocolError) and (error.stale or error.no_hit or error.frame_unavailable)
             if not expected:
                 self._connection.reusable = False

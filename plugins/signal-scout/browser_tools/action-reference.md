@@ -92,7 +92,9 @@ A missing command reply returns incomplete feedback with the failing phase, know
 
 ## Browser recovery and partial reports
 
-`restart` takes `args: {}` and explicitly requests a fresh exactly owned browser. Failed/ambiguous replacement attempts consume mission allowance. Replacement loses tabs/session state and old references; original action is never replayed. Code may reconnect the same browser automatically, but fresh replacement requires your request. Unknown failure is not proof an action had no effect. A partial mouse/key gesture cannot receive more ordinary browser input until fresh replacement. Follow returned `triage.allowed_operations`; code enforces them on every later call.
+After a tab crashes or stops responding, Scout may select a working blank tab. Read `data.recovery` before continuing. A blank tab means you still need to choose where to go. Scout can restart a lost or unusable browser automatically. Recovery never repeats your action.
+
+`restart` takes `args: {}`. Restarting loses all tabs, session state and old references. Failed or uncertain restarts count against the mission allowance. An interrupted mouse or key gesture requires an explicit restart before further input. Follow `triage.allowed_operations` on each result.
 
 Research has finite logical model-request, time, operational-failure and recovery limits. Native retries within one request remain separately bounded. When code says `report_only`, stop browser work and answer from available findings. Clearly label incomplete coverage, action uncertainty and unavailable evidence. Two logical finalization requests and a time reserve bound reporting; failure to answer yields a deterministic incomplete summary. Do not claim success after forced partial finalization.
 

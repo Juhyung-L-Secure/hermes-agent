@@ -32,6 +32,15 @@ with Browser(config) as browser:
         pass
     finally:
         killer.abort()
+    lifetime=importlib.import_module('plugins.signal-scout.scout_runtime.browser.lifetime')
+    deadline=time.monotonic()+20
+    while True:
+        status=native_rpc('status',browser.generation,lifetime.RequestAuthority('wait-for-exit'),5)
+        if status['status']=='unavailable':
+            break
+        assert status['status']=='ready' and time.monotonic()<deadline,status
+        time.sleep(.05)
+    assert status['generation']==1 and status['reason'] is None and not status['budget']['pending'],status
     results=[]
     def plan(index,kwargs):
         if index==1:
@@ -45,15 +54,17 @@ with Browser(config) as browser:
         if index==3:
             assert result['status']=='rejected' and result['execution_started'] is False,result
             assert rpc==[] and browser.generation==1
+            observation=gate.take_page_observation()
+            assert observation.note and observation.snapshot is None and observation.failure is None,observation
+            assert set(rpc)=={'status'} and browser.generation==1,rpc
             return response([tool({'action':'click','args':{'ref':ref}})],content='')
         if index==4:
-            assert result['status']=='incomplete' and browser.generation==1,result
-            assert result['data']['triage']['browser_use']=='unavailable'
-            return response([tool({'action':'restart','args':{}},call_id='explicit-restart')],content='')
-        if index==5:
-            assert result['status']=='incomplete',result
+            assert result['status']=='incomplete' and result['execution_started'] is False,result
+            assert result['data']['failure']['kind']=='control_lost',result
+            assert result['data']['triage']['browser_use']=='ready',result
             repair=result['data']['recovery']
             assert repair['kind']=='restarted' and repair['generation']==2, result
+            assert rpc.count('restart')==1,rpc
             assert repair['refs_invalidated'] and repair['session_state_lost']
             assert repair['action_replayed'] is False
             assert browser.endpoint!=endpoint and browser.generation==2
@@ -67,12 +78,12 @@ with Browser(config) as browser:
                 assert time.monotonic()<deadline
                 time.sleep(.05)
             return response([tool({'action':'navigate','args':{'url':'http://public.test/evidence'}})],content='')
-        if index==6:
+        if index==5:
             assert result['status']=='success',result
             fresh=reference(result['data']['snapshot'],'Below fold')
             assert fresh!=ref
             return response([tool({'action':'click','args':{'ref':fresh}})],content='')
-        if index==7:
+        if index==6:
             assert result['status']=='success',result
             observer=g._CDP(browser.endpoint,2,1,.25)
             try:
@@ -83,11 +94,11 @@ with Browser(config) as browser:
                 observer.close()
             assert all(label in browser.sandbox_status for label in ('PID namespaces','Network namespaces','Seccomp-BPF sandbox'))
             return response([tool({'action':'navigate','args':{'url':'http://public.test/attachment/gate-fixture.bin'}})],content='')
-        if index==8:
+        if index==7:
             assert result['status']=='success',result
             assert result['data']['observation']['state']=='download_denied',result
             return response([tool({'action':'navigate','args':{'url':'http://private.test/'}})],content='')
-        assert index==9 and result['status']=='incomplete',result
+        assert index==8 and result['status']=='incomplete',result
         assert browser.ready and not browser.failed
         return response()
     with fake_main(plan,iterations=11) as (agent,requests):
@@ -95,11 +106,12 @@ with Browser(config) as browser:
         with adapter.bind_browser(gate,action_reference=action_reference,on_fatal=partial(agent.interrupt,hard_cancel=True)):
             outcome=agent.run_conversation('Continue through owned browser replacement without replaying old input.')
             assert outcome.get('completed') and not outcome.get('interrupted'),outcome
-            assert len(results)==8
+            assert len(results)==7
             stable_requests(requests)
 print('owned generation replacement and native continuation verified')
 ''', *server.scout_options(), run=run, timeout=210)
         assert run.generation == 2 and run.container != original
+        assert len(server._receipts) == 1
         info = run.inspect_owned()
         destinations = {mount['Destination'] for mount in info['Mounts']}
         assert '/tmp/scout-recovery' not in destinations
