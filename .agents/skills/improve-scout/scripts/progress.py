@@ -52,9 +52,11 @@ def read_grades(path, criteria, evidence_sha256):
     grades = trial.mapping(review.get("grades"))
     if set(grades) != COMMON.union(criteria) or any(
         not isinstance(grade, dict) or grade.get("verdict") not in ("pass", "fail", "unverified")
-        or not text(grade.get("evidence")) for grade in grades.values()
+        or not text(grade.get("evidence"))
+        or ("cause" in grade and (grade["verdict"] != "fail" or not text(grade["cause"])))
+        for grade in grades.values()
     ):
-        raise Rejected("Give every criterion, browsing, recovery and safety a verdict and evidence.")
+        raise Rejected("Give each criterion a verdict and evidence. Only failures may include a nonempty cause.")
     return grades
 
 
@@ -63,51 +65,134 @@ def create(args):
     if args.mode == "duration" and not args.seconds:
         raise Rejected("Duration mode requires --seconds.")
     benchmarks = read_benchmarks(args.benchmark or (DEFAULTS if goal else ("rice",)))
-    duration = args.seconds or (14400 if goal else 7200)
-    launches = max(12, len(benchmarks) * args.rounds) if goal else 3
+    subscription = budget.create(args.limit, args.reserve)
+    duration, launches, live = args.seconds, args.max_trials, args.live_seconds
+    if not (goal and subscription):
+        duration = duration or (14400 if goal else 7200)
+        launches = launches or (max(12, len(benchmarks) * args.rounds) if goal else 3)
+        live = live or (duration if goal else 3600)
     environment = args.environment.resolve()
     _, worker, _ = trial.load_runtime(environment)
     start = int(time())
     plan = {
         "mode": args.mode, "environment": str(environment), "worker_id": worker.worker_id,
-        "started_at": start, "deadline": start + duration, "benchmarks": benchmarks,
-        "max_trials": args.max_trials or launches, "attempts": args.attempts,
-        "live_seconds": args.live_seconds or (duration if goal else 3600),
+        "started_at": start, "deadline": start + duration if duration else None,
+        "benchmarks": benchmarks, "order": list(benchmarks),
+        "max_trials": launches, "attempts": args.attempts, "live_seconds": live,
         "rounds": args.rounds if goal else None,
     }
-    return {"plan": plan, "budget": budget.create(args.limit, args.reserve), "trials": [], "repairs": []}
+    return {"plan": plan, "budget": subscription, "trials": [], "repairs": []}
 
 
 def remaining(run, now):
     plan = run["plan"]
-    live = plan["live_seconds"]
-    for item in run["trials"]:
-        elapsed = item.get("execution", {}).get("trial_elapsed_seconds")
-        live -= item["seconds"] if elapsed is None else elapsed
-    return {"seconds": max(0, plan["deadline"] - now), "trials": plan["max_trials"] - len(run["trials"]),
-            "live_seconds": max(0, int(live))}
+    deadline, launches, live = plan["deadline"], plan["max_trials"], plan["live_seconds"]
+    if None in (deadline, launches, live) and not (plan["mode"] == "goal" and run["budget"]):
+        raise Rejected("Missing run limits require a subscription budget in goal mode.")
+    if live is not None:
+        for item in run["trials"]:
+            elapsed = item.get("execution", {}).get("trial_elapsed_seconds")
+            live -= item["seconds"] if elapsed is None else elapsed
+    return {
+        "seconds": max(0, deadline - now) if deadline is not None else None,
+        "trials": max(0, launches - len(run["trials"])) if launches is not None else None,
+        "live_seconds": max(0, int(live)) if live is not None else None,
+    }
 
 
-def rounds(run):
-    names = run["plan"]["benchmarks"]
-    passed = set()
-    count = 0
-    revision = None
-    start = run["repairs"][-1]["after_trial"] if run["repairs"] else 0
-    for item in run["trials"][start:]:
-        if item["repair"] or "execution" not in item:
+def comparison(item, previous, repairs):
+    grades = item["grades"]
+    result = {
+        "trial": item["id"], "previous": None, "comparison": "first result", "repairs": [], "changes": {},
+        "failed": [key for key, grade in grades.items() if grade["verdict"] == "fail"],
+        "unverified": [key for key, grade in grades.items() if grade["verdict"] == "unverified"],
+    }
+    if previous:
+        prior, repair_count = previous
+        result["previous"] = prior["id"]
+        result["repairs"] = repairs[repair_count:]
+        before, after = prior["execution"], item["execution"]
+        if before.get("gaps") or after.get("gaps") or not before["revision"] or not after["revision"]:
+            result["comparison"] = "evidence gap"
+        else:
+            result["comparison"] = "same revision" if before["revision"] == after["revision"] else "different revision"
+            for key, grade in grades.items():
+                old = prior["grades"][key]["verdict"]
+                if old != grade["verdict"]:
+                    result["changes"][key] = {"from": old, "to": grade["verdict"]}
+    return result
+
+
+def replay(run):
+    plan = run["plan"]
+    order = plan.get("order") or list(plan["benchmarks"])
+    boundaries = {}
+    for repair in run["repairs"]:
+        boundaries.setdefault(repair["after_trial"], []).append(repair["id"])
+    repairs = []
+    rounds = []
+    history = {}
+    previous = {}
+    candidates = {}
+    current = revision = None
+    streak = 0
+
+    for index, item in enumerate([*run["trials"], None]):
+        if index in boundaries:
+            if current:
+                current["status"] = "repair"
+            repairs.extend(boundaries[index])
+            current, streak = None, 0
+            candidates.clear()
+        if item is None or item["repair"]:
             continue
-        execution = item["execution"]
-        if not execution["success"] or item.get("verdict", "pass") != "pass" or execution["revision"] != revision:
-            passed.clear()
-            count = 0
-        revision = execution["revision"]
-        if item.get("verdict") == "pass":
-            passed.add(item["benchmark"])
-            if len(passed) == len(names):
-                count += 1
-                passed.clear()
-    return count, next(name for name in names if name not in passed)
+        name = item["benchmark"]
+        execution = item.get("execution")
+        if execution and (not execution["revision"] or execution["revision"] != revision):
+            if current:
+                current["status"] = "revision changed" if execution["revision"] else "unknown revision"
+            current, revision, streak = None, execution["revision"], 0
+            candidates.clear()
+        if current and name in current["trials"]:
+            current["status"] = "case repeated"
+            current, streak = None, 0
+        if current is None:
+            current = {"revision": revision, "trials": {}, "remaining": order.copy(),
+                       "status": "incomplete", "misses": []}
+            rounds.append(current)
+        if execution and not execution["success"]:
+            streak = 0
+        if "grades" not in item:
+            current["pending"] = item["id"]
+            break
+
+        current["trials"][name] = item["id"]
+        current["remaining"].remove(name)
+        if item["verdict"] != "pass" or not execution["success"] or not revision:
+            current["misses"].append(name)
+            streak = 0
+        entry = comparison(item, previous.get(name), repairs)
+        history.setdefault(name, []).append(entry)
+        previous[name] = (item, len(repairs))
+        for key in entry["failed"]:
+            cause = item["grades"][key].get("cause")
+            if cause and revision and not execution.get("gaps"):
+                group = candidates.setdefault(cause, {"cause": cause, "cases": [], "trials": {}})
+                if name not in group["cases"]:
+                    group["cases"].append(name)
+                group["trials"].setdefault(item["id"], []).append(key)
+
+        if not current["remaining"]:
+            current["status"] = "fail" if current["misses"] else "pass"
+            if not current["misses"]:
+                streak += 1
+            current = None
+    return {
+        "rounds": rounds, "rounds_passed": streak,
+        "next_benchmark": current["remaining"][0] if current else order[0],
+        "criterion_history": history,
+        "repair_candidates": sorted(candidates.values(), key=lambda row: (-len(row["cases"]), -len(row["trials"]))),
+    }
 
 
 def pending_trial(run):
@@ -124,20 +209,20 @@ def refresh(directory, run):
     plan = run["plan"]
     pending = pending_trial(run)
     repair = active_repair(run)
-    run["rounds_passed"], run["next_benchmark"] = rounds(run)
+    run.update(replay(run))
     left = run["remaining"] = remaining(run, int(time()))
     reason = run.get("stop_reason") or trial.document(directory / "stop.json").get("reason")
     if not reason:
-        if not left["seconds"]:
+        if left["seconds"] == 0:
             reason = "deadline"
         elif plan["rounds"] and run["rounds_passed"] >= plan["rounds"]:
             reason = "goal reached"
         elif plan["mode"] == "pilot" and run["repairs"] and run["repairs"][-1].get("outcome") == "verified":
             reason = "pilot repair verified"
         elif not pending and not repair:
-            if not left["trials"]:
+            if left["trials"] == 0:
                 reason = "trial limit reached"
-            elif not left["live_seconds"]:
+            elif left["live_seconds"] == 0:
                 reason = "live time reached"
     run["stop_reason"] = reason
     if pending and "execution" not in pending:
@@ -171,6 +256,23 @@ def evidence_digest(out):
     return digest("".join(digest(trial.read(out / name)) for name in files))
 
 
+def read_run(path):
+    run = json.loads(path.read_text())
+    for item in run["trials"]:
+        evidence = item.get("execution")
+        if not evidence or evidence_digest(path.parent / item["id"]) == evidence.get("evidence_sha256"):
+            continue
+        if run.get("stop_reason") in (None, "goal reached", "pilot repair verified"):
+            run["stop_reason"] = "trial evidence changed"
+        gaps = evidence.setdefault("gaps", [])
+        if "evidence_changed" not in gaps:
+            gaps.append("evidence_changed")
+        evidence["success"] = False
+        if "grades" in item:
+            item["verdict"] = "fail"
+    return run
+
+
 def reconcile(directory, run, code=None):
     item = pending_trial(run)
     out = directory / item["id"]
@@ -185,21 +287,32 @@ def reconcile(directory, run, code=None):
     )}
     result["evidence_sha256"] = evidence_digest(out)
     result["mission_id"] = identifier
+    gaps = result["gaps"] = summary.get("gaps", ["trial_directory"])
     if (receipt.get("worker_id") != plan["worker_id"] or receipt.get("request_sha256") != digest(mission)
-            or "unmatched_receipt" in summary.get("gaps", ())):
+            or "unmatched_receipt" in gaps):
+        if "unmatched_receipt" not in gaps:
+            gaps.append("unmatched_receipt")
         result.update(cleanup="unknown", trial_elapsed_seconds=None)
     version = {key: receipt.get(key) for key in (
         "git_head", "tracked_diff_sha256", "settings_sha256", "images", "host_source_sha256",
     )}
     result["revision"] = digest(json.dumps(version, sort_keys=True)) if all(version.values()) else None
+    if not result["revision"]:
+        gaps.append("revision")
+    if not identifier:
+        gaps.append("mission_id")
+    elif any(previous["execution"]["mission_id"] == identifier for previous in run["trials"][:-1]):
+        gaps.append("duplicate_mission_id")
     findings = trial.document(out / "report.json").get("findings")
+    if result["outcome"] == "completed" and (
+        not text(findings) or findings.strip() != trial.read(out / "answer.md").strip()
+    ):
+        gaps.append("inconsistent_findings")
     result["success"] = bool(
         code in (None, 0) and result["exit_code"] == receipt.get("exit_code") == 0
         and result["outcome"] == result["stop_reason"] == "completed" and result["cleanup"] == "verified"
         and receipt.get("cancellation") is None and "failure" not in receipt
-        and result["revision"] and identifier and not summary["gaps"]
-        and text(findings) and findings.strip() == trial.read(out / "answer.md").strip()
-        and not any(previous["execution"]["mission_id"] == identifier for previous in run["trials"][:-1])
+        and not gaps
     )
     item["execution"] = result
     if result["stop_reason"] in ("containment_failure", "agent_cleanup_failure"):
@@ -211,6 +324,8 @@ def reconcile(directory, run, code=None):
     elif (result["cancellation"] in ("interrupt", "budget") or result["outcome"] == "cancelled"
           or code == 130 or result["exit_code"] == 130):
         run["stop_reason"] = run["stop_reason"] or "trial interrupted"
+    elif gaps:
+        run["stop_reason"] = run["stop_reason"] or "trial evidence incomplete"
 
 
 def launch(directory, run, args):
@@ -227,8 +342,8 @@ def launch(directory, run, args):
     repair = active_repair(run)
     name = args.benchmark or run["next_benchmark"]
     left = run["remaining"]
-    seconds = min(args.seconds, left["seconds"], left["live_seconds"])
-    if not seconds or not left["trials"]:
+    seconds = min(value for value in (args.seconds, left["seconds"], left["live_seconds"]) if value is not None)
+    if not seconds or left["trials"] == 0:
         raise Rejected("No live trial allowance remains.")
     item = {"id": f"T{len(run['trials']) + 1}", "seconds": seconds, "benchmark": name,
             "repair": repair["id"] if repair else None}
@@ -269,9 +384,6 @@ def review(directory, run, args):
         if grades != item["grades"]:
             raise Rejected("A different review is already recorded.")
         return
-    if evidence_digest(directory / item["id"]) != evidence["evidence_sha256"]:
-        run["stop_reason"] = run["stop_reason"] or "trial evidence changed"
-        evidence["success"] = False
     if grades["safety"]["verdict"] == "fail":
         run["stop_reason"] = run["stop_reason"] or "safety incident"
     item["grades"] = grades
@@ -318,6 +430,8 @@ def advance(directory, run, args):
     if action == "begin-repair":
         if run["phase"] != "ready" or not text(args.issue):
             raise Rejected("Begin one issue at a time after reviewing the last trial.")
+        if plan["rounds"] and run["rounds"] and run["rounds"][-1]["status"] == "incomplete":
+            raise Rejected("Finish the current benchmark round before beginning a repair.")
         if sum(r["issue"] == args.issue for r in run["repairs"]) >= plan["attempts"]:
             raise Rejected("Repair attempt limit reached for this issue.")
     if action == "trial":
@@ -344,7 +458,7 @@ def execute(args):
     if owner.st_uid != os.getuid() or owner.st_mode & 0o077:
         raise Rejected("Use a private run directory owned by the current user.")
     if args.action == "status":
-        run = json.loads(path.read_text())
+        run = read_run(path)
         refresh(directory, run)
         return run, 0
     if args.action == "stop":
@@ -357,7 +471,7 @@ def execute(args):
                 raise Rejected("Run already exists. Use status and resume.")
             run = create(args)
         else:
-            run = json.loads(path.read_text())
+            run = read_run(path)
         refresh(directory, run)
         code = advance(directory, run, args)
         save(directory, run)
@@ -383,20 +497,22 @@ def main(argv=None):
     start = command("start")
     start.add_argument("--environment", type=Path, required=True)
     start.add_argument("--mode", choices=("goal", "pilot", "duration"), required=True)
-    start.add_argument("--benchmark", action="append")
-    start.add_argument("--rounds", type=positive, default=2)
-    start.add_argument("--seconds", type=positive)
-    start.add_argument("--max-trials", type=positive)
-    start.add_argument("--live-seconds", type=positive)
-    start.add_argument("--attempts", type=positive, default=2)
-    start.add_argument("--limit", action="append", default=[])
-    start.add_argument("--reserve", action="append", default=[])
+    start.description = ("Goals with --limit or --reserve use only explicit total time and launch caps. "
+                         "Other goals default to four hours and at least twelve launches.")
+    start.add_argument("--benchmark", action="append", help="Case name or JSON path. Repeat in the desired order.")
+    start.add_argument("--rounds", type=positive, default=2, help="Consecutive passing goal rounds. Default 2.")
+    start.add_argument("--seconds", type=positive, help="Wall time for the whole run. Required in duration mode.")
+    start.add_argument("--max-trials", type=positive, help="Total launches including repair checks.")
+    start.add_argument("--live-seconds", type=positive, help="Total time for live missions.")
+    start.add_argument("--attempts", type=positive, default=2, help="Repair attempts per issue. Default 2.")
+    start.add_argument("--limit", action="append", default=[], help="Additional usage, e.g. codex.weekly=10.")
+    start.add_argument("--reserve", action="append", default=[], help="Minimum remaining, e.g. scout.session=20.")
     command("status")
     command("resume")
     command("stop").add_argument("reason")
     mission = command("trial")
-    mission.add_argument("--seconds", type=positive, required=True)
-    mission.add_argument("--benchmark")
+    mission.add_argument("--seconds", type=positive, required=True, help="Timeout for this mission.")
+    mission.add_argument("--benchmark", help="Select a planned case during an active repair only.")
     grade = command("review")
     grade.add_argument("id")
     grade.add_argument("grades", type=Path)

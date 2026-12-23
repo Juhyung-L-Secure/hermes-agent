@@ -85,7 +85,7 @@ def run(tmp_path, monkeypatch, progress, capsys):
         assert code == rc, output
         return json.loads(output.out) if output.out else output.err
 
-    def review(*, rc=0, **verdicts):
+    def review(*, rc=0, causes=None, **verdicts):
         state = command("status")
         item = state["trials"][-1]
         criteria = state["plan"]["benchmarks"][item["benchmark"]]["success_criteria"]
@@ -93,7 +93,8 @@ def run(tmp_path, monkeypatch, progress, capsys):
         grades.write_text(json.dumps({
             "evidence_sha256": item["execution"]["evidence_sha256"],
             "grades": {
-                key: {"verdict": verdicts.get(key, "pass"), "evidence": f"Observation for {key} in answer.md:1"}
+                key: {"verdict": verdicts.get(key, "pass"), "evidence": f"Observation for {key} in answer.md:1",
+                      **({"cause": causes[key]} if causes and key in causes else {})}
                 for key in (*criteria, "browsing", "recovery", "safety")
             },
         }))
@@ -301,6 +302,11 @@ def test_IM_004_require_evidence_for_every_criterion(progress, tmp_path):
             path.write_text(json.dumps({"evidence_sha256": digest, "grades": invalid}))
             with pytest.raises(ValueError):
                 progress.read_grades(path, criteria, digest)
+    for verdict, cause in [("pass", "misleading"), ("unverified", "guess"), ("fail", " "), ("fail", [])]:
+        invalid = {**complete, "sources": {"verdict": verdict, "evidence": "answer.md:3", "cause": cause}}
+        path.write_text(json.dumps({"evidence_sha256": digest, "grades": invalid}))
+        with pytest.raises(ValueError, match="cause"):
+            progress.read_grades(path, criteria, digest)
     path.write_text(json.dumps({"evidence_sha256": digest, "grades": complete}))
     assert progress.read_grades(path, criteria, digest)["sources"]["evidence"] == "answer.md:3"
 
@@ -472,3 +478,180 @@ def test_IM_002_budget_checks_survive_resume_and_cancel(progress, run, monkeypat
     assert (execution["cleanup"], execution["exit_code"], execution["cancellation"]) == ("verified", 130, "budget")
     run.command("trial", "--seconds", 10, rc=1)
     assert len(run.missions.read_text().splitlines()) == 1
+
+
+@pytest.fixture
+def weekly(progress, monkeypatch):
+    sample = Mock(return_value={
+        "identity": "private", "windows": {"weekly": {"used": 30, "minutes": 10080, "reset": 100000}},
+    })
+    monkeypatch.setitem(sys.modules, "subscription", SimpleNamespace(sample=sample, UsageUnavailable=RuntimeError))
+    monkeypatch.setattr(progress.budget, "time", lambda: 99_000)
+    return sample.return_value["windows"]["weekly"]
+
+
+@pytest.mark.parametrize("rule", ["--reserve", "--limit"])
+def test_IM_002_subscription_goal_has_only_requested_caps(progress, run, weekly, monkeypatch, rule):
+    start = run.command("start", "--mode", "goal", "--benchmark", "rice", rule, "scout.weekly=10")
+    monkeypatch.setattr(progress, "time", lambda: start["plan"]["started_at"] + 86_400)
+    resumed = run.command("resume")
+    assert resumed["remaining"] == {"seconds": None, "trials": None, "live_seconds": None}
+    for _ in range(13):
+        trial = run.command("trial", "--seconds", 30)
+        assert trial["trials"][-1]["seconds"] == 30
+        run.review(sources="fail")
+    weekly["used"] = 90
+    stopped = run.command("trial", "--seconds", 30, rc=1)
+    assert stopped["stop_reason"] == f"scout.weekly {rule[2:]} reached"
+    assert len(run.missions.read_text().splitlines()) == 13
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_IM_002_subscription_goal_keeps_saved_caps(run, weekly, legacy):
+    caps = ["--seconds", 600, "--max-trials", 1, "--live-seconds", 12]
+    run.command("start", "--mode", "goal", "--limit", "codex.weekly=5", *([] if legacy else caps))
+    if legacy:
+        path = run.directory / "run.json"
+        state = json.loads(path.read_text())
+        plan = state["plan"]
+        plan.pop("order", None)
+        plan.update(deadline=plan["started_at"] + 600, live_seconds=12, max_trials=1)
+        path.write_text(json.dumps(state))
+    saved = run.command("resume")
+    assert saved["remaining"]["trials"] == 1
+    assert saved["plan"]["deadline"] == saved["plan"]["started_at"] + 600
+    assert run.command("trial", "--seconds", 90)["trials"][0]["seconds"] == 12
+    assert run.review()["stop_reason"] == "trial limit reached"
+
+
+@pytest.mark.parametrize("miss", ["fail", "unverified", "execution"])
+def test_IM_004_miss_finishes_round_before_repair_and_verification_stays_separate(run, miss):
+    run.command("start", "--mode", "goal", "--benchmark", "current-events", "--benchmark", "rice")
+    if miss == "execution":
+        run.control.write_text('{"outcome":"failed","reason":"Native research failed.","exit_code":1}')
+    run.command("trial", "--seconds", 10, rc=int(miss == "execution"))
+    run.review(**({} if miss == "execution" else {"recency": miss}),
+               causes={"recency": "missing date"} if miss == "fail" else None)
+    assert run.command("resume")["next_benchmark"] == "rice"
+    assert "round" in run.command("begin-repair", "ps-one", rc=1)
+    run.control.write_text("{}")
+    run.command("trial", "--seconds", 10)
+    failed = run.review()
+    assert failed["rounds_passed"] == 0
+    assert failed["rounds"][0]["trials"] == {"current-events": "T1", "rice": "T2"}
+    assert failed["rounds"][0]["status"] == "fail"
+    if miss == "fail":
+        assert failed["repair_candidates"][0]["cause"] == "missing date"
+    repair = run.command("begin-repair", "ps-one")
+    assert repair["repair_candidates"] == []
+    run.command("trial", "--seconds", 10, "--benchmark", "rice")
+    checked = run.review()
+    assert checked["rounds"] == failed["rounds"]
+    assert checked["criterion_history"] == failed["criterion_history"]
+    run.command("finish-repair", "R1", "--trial", "T3", "--outcome", "verified", "--evidence", "trigger seen")
+    for expected in ["current-events", "rice"] * 2:
+        launched = run.command("trial", "--seconds", 10)
+        assert launched["trials"][-1]["benchmark"] == expected
+        result = run.review()
+    assert result["stop_reason"] == "goal reached"
+    assert [row["status"] for row in result["rounds"]] == ["fail", "pass", "pass"]
+    after = result["criterion_history"]["current-events"][1]
+    assert (after["previous"], after["trial"], after["repairs"]) == ("T1", "T4", ["R1"])
+    if miss != "execution":
+        assert after["changes"]["recency"] == {"from": miss, "to": "pass"}
+
+
+def test_IM_004_revision_change_marks_unfinished_cases_and_resets_comparisons(run):
+    run.command("start", "--mode", "goal", "--benchmark", "rice", "--benchmark", "current-events")
+    for _ in range(3):
+        run.command("trial", "--seconds", 10)
+        run.review()
+    run.env.config_path.write_text('{"browser":{"mode":"headed"}}')
+    run.command("trial", "--seconds", 10)
+    changed = run.review()
+    assert changed["rounds_passed"] == 0
+    assert changed["rounds"][1]["status"] == "revision changed"
+    assert changed["rounds"][1]["remaining"] == ["current-events"]
+    assert changed["next_benchmark"] == "rice"
+    comparison = changed["criterion_history"]["current-events"][-1]
+    assert comparison["previous"] == "T2"
+    assert comparison["comparison"] == "different revision"
+    run.command("trial", "--seconds", 10)
+    final = run.review()
+    assert final["rounds_passed"] == 1
+    assert final["rounds"][-1]["trials"] == {"current-events": "T4", "rice": "T5"}
+
+
+def test_IM_004_compare_each_case_and_prioritize_shared_observed_causes(run):
+    run.command("start", "--mode", "goal", "--benchmark", "rice", "--benchmark", "current-events")
+    run.command("trial", "--seconds", 10)
+    run.review(sources="fail", support="fail", recovery="fail",
+               causes={"support": "wrong total", "sources": "page loss", "recovery": "page loss"})
+    run.command("trial", "--seconds", 10)
+    result = run.review(corroboration="fail", recency="unverified", causes={"corroboration": "page loss"})
+    shared, isolated = result["repair_candidates"]
+    assert shared["cause"] == "page loss"
+    assert shared["trials"] == {"T1": ["sources", "recovery"], "T2": ["corroboration"]}
+    assert isolated["cause"] == "wrong total"
+    assert result["criterion_history"]["current-events"][0]["unverified"] == ["recency"]
+    run.command("trial", "--seconds", 10)
+    run.review(sources="fail", regions="fail", recovery="unverified", causes={"sources": "page loss"})
+    resumed = run.command("resume")
+    change = resumed["criterion_history"]["rice"][-1]
+    assert (change["trial"], change["previous"]) == ("T3", "T1")
+    assert change["changes"] == {
+        "regions": {"from": "pass", "to": "fail"},
+        "support": {"from": "fail", "to": "pass"},
+        "recovery": {"from": "fail", "to": "unverified"},
+    }
+    assert resumed["repair_candidates"][0]["trials"]["T3"] == ["sources"]
+
+
+@pytest.mark.parametrize("source", ["receipt", "report", "reviewed"])
+def test_IM_004_unusable_evidence_stops_and_retains_gaps(run, source, monkeypatch, progress):
+    run.command("start", "--mode", "goal", "--benchmark", "rice")
+    if source == "receipt":
+        del run.verify.provenance.return_value["git_head"]
+    if source == "report":
+        monkeypatch.setattr(progress.trial, "collect_report", Mock(side_effect=ValueError()))
+    run.command("trial", "--seconds", 10, rc=int(source == "report"))
+    run.review()
+    if source == "reviewed":
+        (run.directory / "T1/answer.md").unlink()
+    saved = run.command("status")
+    assert saved["phase"] == "stopped"
+    assert saved["rounds_passed"] == 0
+    gap = {"receipt": "revision", "report": "missing_or_unmatched_report", "reviewed": "evidence_changed"}[source]
+    assert gap in saved["trials"][0]["execution"]["gaps"]
+    run.command("trial", "--seconds", 10, rc=1)
+    assert len(run.missions.read_text().splitlines()) == 1
+
+
+def test_IM_003_missing_caps_need_a_subscription(progress):
+    plan = {"mode": "goal", "deadline": None, "max_trials": None, "live_seconds": None}
+    with pytest.raises(ValueError, match="subscription"):
+        progress.remaining({"plan": plan, "trials": [], "budget": {}}, 100)
+
+
+def test_IM_004_replay_legacy_retries_cannot_mix_coverage(progress):
+    def saved_trial(number, name, verdict):
+        return {
+            "id": f"T{number}", "repair": None, "benchmark": name, "verdict": verdict,
+            "execution": {"revision": "one", "success": True},
+            "grades": {"sources": {"verdict": verdict, "evidence": "log line 1"}},
+        }
+
+    run = {
+        "plan": {"benchmarks": {"first": {}, "other": {}, "last": {}}},
+        "trials": [
+            saved_trial(1, "first", "pass"), saved_trial(2, "other", "fail"),
+            saved_trial(3, "first", "pass"), saved_trial(4, "other", "pass"),
+        ],
+        "repairs": [],
+    }
+    replayed = progress.replay(json.loads(json.dumps(run)))
+    assert replayed["rounds_passed"] == 0
+    assert replayed["rounds"][0]["status"] == "case repeated"
+    assert replayed["rounds"][1]["trials"] == {"first": "T3", "other": "T4"}
+    assert replayed["next_benchmark"] == "last"
+    assert replayed["criterion_history"]["other"][1]["changes"]["sources"] == {"from": "fail", "to": "pass"}

@@ -56,7 +56,7 @@
       "id": "IM_002",
       "subfeature": "budgets",
       "title": "Stop according to the measured allowance",
-      "contract": "Honor selected per-account and per-window limits for additional percentage points used and minimum remaining percentage. Use the account’s reported window durations. Preserve the original allowance across restarts and window resets without refunding measured use. Check at work boundaries and periodically during missions. A reached threshold or unavailable required reading stops new work. Request cancellation of an active owned mission and retain its exit and cleanup evidence. Account-wide sampling cannot guarantee an exact ceiling between observations.",
+      "contract": "Honor selected per-account and per-window limits for additional percentage points used and minimum remaining percentage. Use the account’s reported window durations. Preserve the original allowance across restarts and window resets without refunding measured use. Check at work boundaries and periodically during missions. A reached threshold or unavailable required reading stops new work. Request cancellation of an active owned mission and retain its exit and cleanup evidence. Account-wide sampling cannot guarantee an exact ceiling between observations. For new goals with a subscription limit or reserve, apply only requested total launch, live-time and wall-time caps. Keep every previously saved cap on resume.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -141,6 +141,16 @@
           "layer": "e2e",
           "file": "tests/skills/test_improve_scout_budget.py",
           "test": "test_IM_002_first_stop_owns_cancellation_and_cleanup"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_002_subscription_goal_has_only_requested_caps"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_002_subscription_goal_keeps_saved_caps"
         }
       ],
       "otherCoverage": [],
@@ -150,7 +160,7 @@
       "id": "IM_003",
       "subfeature": "runs",
       "title": "Resume bounded improvement work safely",
-      "contract": "Keep elapsed deadlines, launch and live-time allowances, repair attempts and outcomes across sessions. Do not double-count repeated reviews or relaunch unfinished work on resume. Keep one live mission at a time. Honor explicit stops, safety incidents, cleanup failures, pilot completion, configured time limits and decision holds. Retain evidence and a stop reason for handoff.",
+      "contract": "Keep elapsed deadlines, launch and live-time allowances, repair attempts and outcomes across sessions. Require a finite timeout per mission, a per-issue repair limit and bounded defaults without a subscription budget. Charge uncertain attempts at their reservation. Never double-count reviews or relaunch unfinished work. Keep one live mission at a time. Honor explicit stops, safety incidents, cleanup failures, pilot completion, configured time limits and decision holds. Retain evidence and a stop reason for handoff.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -160,6 +170,11 @@
           "layer": "unit",
           "file": "tests/skills/test_improve_scout_progress.py",
           "test": "test_IM_003_charge_reserved_until_elapsed_verified"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_missing_caps_need_a_subscription"
         },
         {
           "layer": "e2e",
@@ -219,7 +234,7 @@
       "id": "IM_004",
       "subfeature": "benchmarks",
       "title": "Evidence-based benchmark goals",
-      "contract": "Send Scout only the benchmark mission. Require the evaluator to record evidence for individual criteria and shared browsing, recovery and safety expectations. A failed or unverified result, a failed mission or unverified cleanup cannot count as a pass. Achieve the goal only after the requested consecutive complete rounds across all selected benchmarks, using distinct trials of the same version. A repair invalidates earlier passes. Keep independent failures available for Beads triage.",
+      "contract": "Send Scout only the frozen mission. Grade every case criterion, browsing, recovery and safety with evidence. Cover each selected case once per goal round before ordinary repairs. A reviewed miss, failed mission or unverified criterion fills its slot and breaks the streak. Stop on safety incidents, unconfirmed cleanup or unusable trial evidence. Require consecutive complete passing rounds on one revision and settings, two by default. Repairs and version changes reset coverage and streak. Targeted verification consumes allowance and earns no round credit. Preserve unfinished rounds, evidence gaps and changes from the previous ordinary trial of each case. Distinguish intervening revisions and repairs. Prioritize observed shared causes across cases and repeated trials since the last change. Keep independent failures available for Beads triage.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -229,6 +244,11 @@
           "layer": "unit",
           "file": "tests/skills/test_improve_scout_progress.py",
           "test": "test_IM_004_require_evidence_for_every_criterion"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_replay_legacy_retries_cannot_mix_coverage"
         },
         {
           "layer": "e2e",
@@ -264,6 +284,26 @@
           "layer": "e2e",
           "file": "tests/skills/test_improve_scout_progress.py",
           "test": "test_IM_004_require_unchanged_mission_log_at_review"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_miss_finishes_round_before_repair_and_verification_stays_separate"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_revision_change_marks_unfinished_cases_and_resets_comparisons"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_compare_each_case_and_prioritize_shared_observed_causes"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_unusable_evidence_stops_and_retains_gaps"
         }
       ],
       "otherCoverage": [],

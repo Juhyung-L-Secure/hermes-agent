@@ -22,9 +22,10 @@ RUN="$PRIVATE/run"
 | --- | --- | --- |
 | `pilot` | First verified repair or two hours | Three missions totaling one hour |
 | `duration` | Requested `--seconds` elapse | Three missions totaling one hour |
-| `goal` | Two consecutive passing rounds or four hours | Twelve missions or enough for the requested rounds, whichever is greater, within the run deadline |
+| `goal` with `--reserve` or `--limit` | Two consecutive passing rounds or a subscription stop | Only the total caps you specify |
+| `goal` without a subscription stop | Two consecutive passing rounds or four hours | Twelve missions or enough for the requested rounds, whichever is greater, within the run deadline |
 
-Use `--max-trials`, `--live-seconds`, `--seconds`, `--rounds` and `--attempts` to honor explicit limits. The default is two repair attempts per issue. Include verification missions in all live caps. Never interpret an example percentage as permission to spend it.
+Set `--max-trials` for launches, `--live-seconds` for total live time and `--seconds` at start for wall time. Set `--rounds` for consecutive passing rounds and `--attempts` for repairs per issue, both defaulting to two. Count targeted checks against all live limits. Resume keeps every saved limit, including earlier defaults. A null remaining value means no cap on that dimension.
 
 For a subscription limit, first inspect the requested sign-ins with [subscription.py](../scripts/subscription.py). Select `codex`, `scout` or `both`. Codex uses the developer's sign-in. Scout uses its own sign-in inside the worker. Skip this step when no subscription limit applies.
 
@@ -42,12 +43,11 @@ If `shared_account` is true, the two sign-ins draw from the same allowance. Both
 
 At a confirmed reset the controller keeps earlier measured use and adds the amount used in the new window. It cannot recover unobserved usage just before the reset. A changed account, a regression within a window or an uncertain reset stops the run.
 
-For the four-benchmark example with two weekly usage limits, start once.
+For the four-benchmark goal with 20% weekly reserves on both accounts, start once. Use the user's actual thresholds.
 
 ```bash
 "$PY" "$SCRIPTS/progress.py" start "$RUN" --environment "$ENVIRONMENT" \
-  --mode goal --seconds 14400 --rounds 2 \
-  --limit codex.weekly=10 --limit scout.weekly=20
+  --mode goal --reserve codex.weekly=20 --reserve scout.weekly=20
 ```
 
 For a two-hour run without subscription limits, use `--mode duration --seconds 7200` instead of those goal and limit options. Select individual benchmarks with repeated `--benchmark NAME` arguments. Goal mode defaults to [rice](../benchmarks/rice.json), [product comparison](../benchmarks/product-comparison.json), [current events](../benchmarks/current-events.json) and [interactive browsing](../benchmarks/interactive-website.json). Other modes default to rice.
@@ -67,7 +67,7 @@ Use `stop "$RUN" "reason"` with the controller for an explicit stop or unresolve
 
 ## Launch one mission
 
-Choose a time limit within the remaining wall and live allowances. For example, with at least ten minutes available, run the following command.
+Every trial needs its own positive timeout, even when the subscription alone limits total spending. Choose a time within any remaining wall and live allowances. For example, with at least ten minutes available, run the following command.
 
 ```bash
 "$PY" "$SCRIPTS/progress.py" trial "$RUN" --seconds 600
@@ -79,15 +79,16 @@ The controller reserves the trial before launching. It samples configured accoun
 
 Follow [the review guide](review.md). Use the trial ID returned by the controller. For `T1`, inspect `$RUN/T1`. Read the frozen `success_criteria` and the saved artifacts. Give each criterion and each of `browsing`, `recovery`, and `safety` one verdict with evidence. Use `pass`, `fail` or `unverified`.
 
-Write a fresh review in `$PRIVATE/T1.json`. Copy `execution.evidence_sha256` from that trial in the status output. This value ties the review to its original files. Never reuse grades from another trial. The following example shows a single entry. Fill in all remaining entries before submitting.
+Write a fresh review in `$PRIVATE/T1.json`. Copy `execution.evidence_sha256` from that trial in the status output. This value ties the review to its original files. Never reuse grades from another trial. For an observed failure, you can add a short `cause` that identifies the first reproducible problem. Reuse the exact label for the same cause across cases. Omit it when uncertain. The example shows one entry. Fill in all remaining entries before submitting.
 
 ```json
 {
   "evidence_sha256": "<copy the selected trial's value>",
   "grades": {
     "sources": {
-      "verdict": "unverified",
-      "evidence": "mission.stderr lines 41-55 show search results only. No third source is visible."
+      "verdict": "fail",
+      "evidence": "mission.stderr lines 41-55 show that the selected page closed before the third source loaded.",
+      "cause": "selected page closed during navigation"
     }
   }
 }
@@ -97,7 +98,13 @@ Write a fresh review in `$PRIVATE/T1.json`. Copy `execution.evidence_sha256` fro
 "$PY" "$SCRIPTS/progress.py" review "$RUN" T1 "$PRIVATE/T1.json"
 ```
 
-Report distinct defects from the same trial separately. A successful exit alone proves no research claim. For a goal, every selected benchmark must pass in each round. A miss, missing evidence, a repair or a changed version breaks the streak. Use fresh trials for the next round.
+## Compare rounds
+
+Read `rounds` in status. Each reviewed case fills one slot, including a failed mission with usable evidence or an unverified criterion. Finish `remaining` in the selected order before repairs. A change to code, images or settings ends the prior round. The first trial on the new revision starts fresh coverage. Only consecutive complete passes on one revision count toward the goal.
+
+Use `criterion_history` to compare each case with its previous ordinary trial. Follow the trial IDs to the grades and evidence. Check `changes`, `failed`, `unverified`, intervening `repairs` and the revision comparison. Reproduce a change before attributing it to a fix. Inspect `execution.gaps` separately. Missing or changed evidence stops further launches.
+
+Read `repair_candidates` for shared causes since the latest repair or revision change. The list ranks distinct affected cases, then distinct trials. Count one trial once even when it misses several criteria. Check failures without a cause separately. Link matching evidence to one Beads issue and keep independent defects separate.
 
 ## Record one repair
 

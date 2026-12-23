@@ -1,15 +1,15 @@
 ---
 name: improve-scout
-description: Run or resume Signal Scout improvement trials, review research, and fix reproducible defects one at a time. Use for benchmark goals, subscription limits, timed runs or offline mission reviews.
+description: Review Scout offline or run subscription-limited benchmarks.
 ---
 
 # Improve Scout Skill
 
-Use one Codex worker to review Signal Scout's research, file reproducible issues in Beads and fix them one at a time. Scout browses and reports. Codex evaluates each trial and coordinates repairs in the current session and worktree.
+Scout browses and reports. Use one Codex worker to grade its research, track defects in Beads and repair one issue at a time.
 
 ## When to Use
 
-Use `$improve-scout` for a bounded improvement run or to evaluate saved missions. Use [verify-scout](../verify-scout/SKILL.md) for a known change that only needs verification. A request for a single research answer goes to Scout directly.
+Use `$improve-scout` for Signal Scout benchmark goals, subscription limits, timed runs or offline reviews of saved missions. Use [verify-scout](../verify-scout/SKILL.md) for a known change that only needs verification. A request for a single research answer goes to Scout directly.
 
 ## Prerequisites
 
@@ -22,7 +22,7 @@ Use `$improve-scout` for a bounded improvement run or to evaluate saved missions
 
 - `$improve-scout Review the saved missions in these two folders. Show me draft issues only.`
 - `$improve-scout for two hours.`
-- `$improve-scout until all four benchmarks pass twice in a row. Spend at most 10 percentage points of Codex's weekly allowance and 20 of Scout's. Stop after four hours.`
+- `$improve-scout until all four benchmarks pass twice in a row. Keep at least 20% of each account's weekly allowance.`
 
 For a review-only request, follow steps 3 and 4 on the supplied evidence. For a repair run, start at step 1. Honor explicit limits and scope. Without permission for live calls, use saved trials and authorized local checks. Scheduling, pushing, merging, changing project settings and publishing issues externally each need separate authorization.
 
@@ -31,7 +31,8 @@ For a review-only request, follow steps 3 and 4 on the supplied evidence. For a 
 | Situation | Next step |
 | --- | --- |
 | Saved trial or interrupted run | Inspect its evidence before spending another model call. |
-| Eligible issue in the queue | Reproduce it before launching another exploratory trial. |
+| Unfinished goal round | Grade the pending trial, then run each remaining case once, even after a miss. |
+| Completed round | Compare each case with its prior result and choose one repair if needed. |
 | No actionable issue | Run one authorized mission, assess it and record all independent defects. |
 | Uncertain cause | Design a controlled reproduction. Keep the uncertainty visible. |
 | Safety incident, unresolved cleanup, exhausted budget or stop request | Stop launching work, finish safe teardown and report what remains. |
@@ -42,13 +43,17 @@ For a review-only request, follow steps 3 and 4 on the supplied evidence. For a 
 
 Follow [the run commands](references/runs.md) for every live mission and repair. Prepare the named environment, translate the user's limits once and start a private run outside Git. For an existing run, read its status and resume it in place. Reconcile interrupted work before spending again. Never restart the clock or allowances by creating a fresh run.
 
-Use the pilot for an unspecified run. Treat a requested duration alone as a timed run. Use goal mode when the user names an outcome. Honor any earlier stop condition. On an explicit stop, safety incident, uncertain cleanup or required user decision, stop spending, preserve evidence and report the reason. Reserve time for teardown and handoff.
+Use the pilot for an unspecified run, duration mode for a time alone and goal mode for a named outcome. For goals with a measured subscription limit, apply only the requested total caps. Keep every mission and repair attempt bounded. Stop on the earliest limit, explicit hold, safety incident, uncertain cleanup or unusable evidence. Preserve the reason and allow time for teardown.
 
 ### 2. Select work in order
 
+For a benchmark goal, run the full selection before ordinary repairs. Keep code, images and settings fixed. Follow `next_benchmark` through steps 3 and 4 until the round closes. A miss breaks the streak. Finish the other cases to find shared problems. Aim for two consecutive passing rounds unless the user specifies another count.
+
+At a round boundary, compare [criterion history and shared causes](references/runs.md#compare-rounds). Check whether the last repair helped its target or caused regressions elsewhere. When no repair is warranted, start the next full round if needed.
+
 Use the worker name from the descriptor as `NAME`. Run `pstack task list --assign "$NAME"` and `pstack task show ID`. Resume a started issue in scope first. Otherwise pick the highest-impact assigned issue whose dependencies are integrated. Skip closed, submitted, unrelated and still-blocked work. Never preempt another assignment.
 
-Rank safety and isolation failures first, then mission shutdowns or misleading findings, then repeated wasted work and browsing quality. Use reproducibility and frequency to break ties. If a repair is ready, go to step 5. If the user supplied a trial for review, start with that trial.
+Escalate safety or isolation failures immediately. Prioritize mission shutdowns and misleading findings. For similar impact, prefer a reproducible cause shared by several cases, then recurring failures within one case. Take one eligible issue to step 5.
 
 ### 3. Gather evidence
 
@@ -68,7 +73,7 @@ Apply [the mission review guide](references/review.md). Read the request, action
 
 For a review-only request, return the verdicts and draft issues here. For a managed trial, submit [one grade per criterion](references/runs.md#grade-one-trial). Preserve each independent failure even when a different problem stopped the run.
 
-Look for duplicates across `pstack task list` and inspect likely matches. Compare the trigger, first failure and expected outcome. Reuse a matching ID. Keep new evidence in the private run directory until the task can receive progress.
+In a goal run, keep notes until the round closes. Then group matching causes across cases. Look for duplicates across `pstack task list` and inspect likely matches. Compare the trigger, first failure and expected outcome. Reuse a matching ID. Keep new evidence in the private run directory until the task can receive progress.
 
 For each new, in-scope defect, fill the [issue template](templates/issue.md). Put the priority and observable problem in the title. Use the same worker for all issues. Pass the sanitized text as a single argument, never as executable shell input.
 
@@ -85,7 +90,7 @@ Add `--spec ID` for an applicable existing requirement and `--depends-on ID` for
 3. Use `$poteto-mode` and follow the project's delegation rules. Give the coding agent the exact worker checkout, branch, base, allowed files, relevant specs, failing check and acceptance criteria. Keep changes in Scout. Preserve Hermes core, flexible research guidance, network policy, isolation, cancellation and recovery limits.
 4. Review the diff and test assertions. Rebuild affected images and verify as described below. Record the attempt with `finish-repair`, including failed or unverified work. If a decision, missing prerequisite or the attempt cap prevents completion, record `pstack task progress ID TEXT --blocked` with evidence and the next experiment.
 5. Record the verified revision or diff and any remaining limitations. When local commits are in scope, keep each fix in its own commit. Use `pstack task submit ID --summary TEXT` only when authorized to queue integration and project checks are configured. Select intended uncommitted paths with `--file PATH`. If checks or authorization prevent submission, record the pending handoff with `pstack task progress ID TEXT --blocked`. A queued submission still awaits integration.
-6. Return to step 2 while the limits allow it. Only start another repair when pstack permits it and the next change can be isolated from previous work. Stop when no useful authorized step remains.
+6. For goals, start a fresh round after a repair if the limits allow it. A targeted check never earns round credit. Return to step 2 and stop when no useful authorized step remains.
 
 ## Pitfalls
 
@@ -99,4 +104,4 @@ Use [the verification map](../verify-scout/features/README.md) to choose the aff
 
 If the fix depends on live model or website behavior, reserve one authorized trial to repeat the original request with the same settings. Compare the specific failure and the research outcome. Review that trial for other issues before selecting another repair. A run that never encountered the original trigger leaves recovery unverified.
 
-Finish with the stop reason, elapsed time, rounds and unmet criteria, measured allowance changes per account and window, usage gaps, issue IDs by outcome, before and after evidence, cleanup status and the next decision. Distinguish locally verified, submitted and integrated work. Include the private run directory.
+Finish with the stop reason, elapsed time, completed and unfinished rounds, criterion changes and evidence gaps, measured allowance changes per account and window, usage gaps, issue IDs by outcome, before and after evidence, cleanup status and the next decision. Distinguish locally verified, submitted and integrated work. Include the private run directory.
