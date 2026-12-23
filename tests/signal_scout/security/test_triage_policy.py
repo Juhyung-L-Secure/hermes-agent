@@ -189,7 +189,7 @@ def test_AE_006_AG_005_type_focus_clear_and_insert_preserve_prior_mutations(boun
 
     gate = boundary.session
     frame = SimpleNamespace(session='owned', parent=None)
-    binding = SimpleNamespace(tab='owned-page')
+    binding = SimpleNamespace(tab='owned-page', label_for=None)
     gate._refs['@s1'] = binding
     monkeypatch.setattr(gate, '_execute', session_module.BrowserSession._execute.__get__(gate))
     monkeypatch.setattr(gate, '_frames', lambda _: SimpleNamespace(frames={'root': frame}))
