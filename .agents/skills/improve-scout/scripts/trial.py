@@ -165,6 +165,26 @@ def counts(values, keys):
     return {key: values[key] for key in keys if type(values.get(key)) is int and values[key] >= 0}
 
 
+def completion_review(value):
+    review = mapping(value)
+    decisions = review.get("decisions")
+    extra, limit = review.get("extra_rounds"), review.get("limit")
+    if (not isinstance(decisions, list) or not decisions
+            or any(step != "continue" for step in decisions[:-1])
+            or decisions[-1] not in ("complete", "continue", "partial")
+            or type(extra) is not int or type(limit) is not int or not 0 <= extra <= limit):
+        return None
+    if extra != len(decisions) - 1 and not (decisions[-1] == "continue" and extra == len(decisions)):
+        return None
+    return {"decisions": decisions, "extra_rounds": extra, "limit": limit}
+
+
+def research_completed(summary):
+    review = summary["completion_review"]
+    return (summary["outcome"] == "completed" and "completion_review" not in summary["gaps"]
+            and (review is None or review["decisions"][-1] == "complete"))
+
+
 def provenance(directory, receipt, request_sha256):
     def digest(value):
         if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value):
@@ -215,6 +235,9 @@ def analyze(directory: Path) -> dict:
         gaps.append("missing_or_unmatched_report")
         report = {}
     dashboard = mapping(report.get("dashboard"))
+    review = completion_review(dashboard.get("completion_review"))
+    if "completion_review" in dashboard and review is None:
+        gaps.append("completion_review")
     health = counts(mapping(dashboard.get("operational_health")), ("model_calls", "technical_errors", "retries"))
     usage = mapping(mapping(dashboard.get("token_usage")).get("mission"))
     tokens = counts(usage, ("reported_tokens",)).get("reported_tokens")
@@ -246,6 +269,7 @@ def analyze(directory: Path) -> dict:
         "exit_code": exit_code, "cleanup": cleanup, "elapsed_seconds": elapsed,
         "trial_elapsed_seconds": trial_elapsed,
         "cancellation": known(receipt.get("cancellation"), ("timeout", "interrupt", "budget"), None),
+        "completion_review": review,
         "browser_results": Counter(item["status"] for item in timeline if item["kind"] == "result") or None,
         "screenshot_commands": Counter(item["status"] for item in timeline
                                        if item.get("method") == "Page.captureScreenshot") or None,
@@ -413,7 +437,7 @@ def run(
         return 124
     if receipt.get("cancellation") in ("interrupt", "budget") or summary["exit_code"] == 130:
         return 130
-    return int(summary["exit_code"] != 0 or summary["outcome"] != "completed" or summary["cleanup"] != "verified"
+    return int(summary["exit_code"] != 0 or not research_completed(summary) or summary["cleanup"] != "verified"
                or "failure" in receipt or not read(out / "answer.md").strip())
 
 

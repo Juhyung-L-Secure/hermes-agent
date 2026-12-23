@@ -241,3 +241,29 @@ def test_timeout_keeps_launcher_exit_and_checks_cleanup(trial, tmp_path, monkeyp
     assert result["cancellation"] == "timeout"
     assert MISSION not in json.dumps(result)
     assert out.stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.parametrize("bad", [
+    {"decisions": [SECRET]}, {"decisions": []}, {"decisions": ["partial", "complete"]},
+    {"extra_rounds": True}, {"limit": -1}, {"extra_rounds": 3}, {"limit": SECRET},
+])
+def test_IM_004_analyze_exposes_only_valid_review_summary(trial, tmp_path, saved_trial, bad):
+    path = tmp_path / "report.json"
+    report = json.loads(path.read_text())
+    original = trial.analyze(tmp_path)
+    assert original["outcome"] == "cancelled"
+    assert original.get("completion_review") is None
+    assert "completion_review" not in original["gaps"]
+    summary = {"decisions": ["continue", "partial"], "extra_rounds": 1, "limit": 2}
+    review = {**summary, "body": SECRET, "feedback": SECRET}
+    report["dashboard"] = {"completion_review": review}
+    path.write_text(json.dumps(report))
+    valid = trial.analyze(tmp_path)
+    assert valid["completion_review"] == summary
+    assert SECRET not in json.dumps(valid)
+    review.update(bad)
+    path.write_text(json.dumps(report))
+    invalid = trial.analyze(tmp_path)
+    assert invalid["completion_review"] is None
+    assert "completion_review" in invalid["gaps"]
+    assert SECRET not in json.dumps(invalid)

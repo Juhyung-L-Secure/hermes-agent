@@ -160,7 +160,7 @@
       "id": "IM_003",
       "subfeature": "runs",
       "title": "Resume bounded improvement work safely",
-      "contract": "Keep elapsed deadlines, launch and live-time allowances, repair attempts and outcomes across sessions. Require a finite timeout per mission, a per-issue repair limit and bounded defaults without a subscription budget. Charge uncertain attempts at their reservation. Never double-count reviews or relaunch unfinished work. Keep one live mission at a time. Honor explicit stops, safety incidents, cleanup failures, pilot completion, configured time limits and decision holds. Retain evidence and a stop reason for handoff.",
+      "contract": "Keep elapsed deadlines, launch and live-time allowances, repair attempts and outcomes across sessions. Require a finite timeout per mission, a per-issue repair limit and bounded defaults without a subscription budget. Charge uncertain attempts at their reservation. Never double-count reviews or relaunch unfinished work. Keep one live mission at a time. Honor explicit stops, safety incidents, cleanup failures, pilot completion, configured time limits and decision holds. Retain evidence and a stop reason for handoff. A confirmed per-mission timeout can yield a cancelled report and launcher exit 130. Treat it as one miss when cleanup and evidence are sound and no run limit or stop applies. Stop for operator or unexplained interruptions.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -225,6 +225,11 @@
           "layer": "e2e",
           "file": "tests/skills/test_improve_scout_progress.py",
           "test": "test_IM_003_deadline_during_preflight_preserves_cleanup"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_IM_004_timeout_cause_controls_round_progress"
         }
       ],
       "otherCoverage": [],
@@ -234,7 +239,7 @@
       "id": "IM_004",
       "subfeature": "benchmarks",
       "title": "Evidence-based benchmark goals",
-      "contract": "Send Scout only the frozen mission. Grade every case criterion, browsing, recovery and safety with evidence. Cover each selected case once per goal round before ordinary repairs. A reviewed miss, failed mission or unverified criterion fills its slot and breaks the streak. Stop on safety incidents, unconfirmed cleanup or unusable trial evidence. Require consecutive complete passing rounds on one revision and settings, two by default. Repairs and version changes reset coverage and streak. Targeted verification consumes allowance and earns no round credit. Preserve unfinished rounds, evidence gaps and changes from the previous ordinary trial of each case. Distinguish intervening revisions and repairs. Prioritize observed shared causes across cases and repeated trials since the last change. Keep independent failures available for Beads triage.",
+      "contract": "Send Scout only the frozen mission. Grade every case criterion, browsing, recovery and safety with evidence. Cover each selected case once per goal round before ordinary repairs. A reviewed miss, failed mission or unverified criterion fills its slot and breaks the streak. Stop on safety incidents, unconfirmed cleanup or unusable trial evidence. Require consecutive complete passing rounds on one revision and settings, two by default. Repairs and version changes reset coverage and streak. Targeted verification consumes allowance and earns no round credit. Preserve unfinished rounds, evidence gaps and changes from the previous ordinary trial of each case. Distinguish intervening revisions and repairs. Prioritize observed shared causes across cases and repeated trials since the last change. Keep independent failures available for Beads triage. When a report includes completion review, expose only its validated decisions, extra rounds and limit. An unfinished review cannot pass. Grade that case independently and continue the round when safe. Keep older reports without review metadata usable.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -304,6 +309,21 @@
           "layer": "e2e",
           "file": "tests/skills/test_improve_scout_progress.py",
           "test": "test_IM_004_unusable_evidence_stops_and_retains_gaps"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_IM_004_timeout_cause_controls_round_progress"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_review_decisions_preserve_misses_without_stopping_round"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_skill.py",
+          "test": "test_IM_004_analyze_exposes_only_valid_review_summary"
         }
       ],
       "otherCoverage": [],

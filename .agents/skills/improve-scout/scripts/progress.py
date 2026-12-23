@@ -283,7 +283,7 @@ def reconcile(directory, run, code=None):
     identifier = receipt.get("mission_id")
     result = {key: summary.get(key) for key in (
         "outcome", "stop_reason", "exit_code", "cancellation", "trial_elapsed_seconds", "cleanup",
-        "browser_results", "screenshot_commands",
+        "browser_results", "screenshot_commands", "completion_review",
     )}
     result["evidence_sha256"] = evidence_digest(out)
     result["mission_id"] = identifier
@@ -310,7 +310,7 @@ def reconcile(directory, run, code=None):
         gaps.append("inconsistent_findings")
     result["success"] = bool(
         code in (None, 0) and result["exit_code"] == receipt.get("exit_code") == 0
-        and result["outcome"] == result["stop_reason"] == "completed" and result["cleanup"] == "verified"
+        and trial.research_completed(result) and result["stop_reason"] == "completed" and result["cleanup"] == "verified"
         and receipt.get("cancellation") is None and "failure" not in receipt
         and not gaps
     )
@@ -321,8 +321,8 @@ def reconcile(directory, run, code=None):
         run["stop_reason"] = run["stop_reason"] or "cleanup failed or unknown"
     elif result["cancellation"] == "timeout" and result["exit_code"] is None:
         run["stop_reason"] = run["stop_reason"] or "deadline"
-    elif (result["cancellation"] in ("interrupt", "budget") or result["outcome"] == "cancelled"
-          or code == 130 or result["exit_code"] == 130):
+    elif (code == 130 or result["cancellation"] in ("interrupt", "budget")
+          or (result["cancellation"] != "timeout" and (result["outcome"] == "cancelled" or result["exit_code"] == 130))):
         run["stop_reason"] = run["stop_reason"] or "trial interrupted"
     elif gaps:
         run["stop_reason"] = run["stop_reason"] or "trial evidence incomplete"

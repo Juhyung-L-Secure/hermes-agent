@@ -74,6 +74,7 @@ def run(tmp_path, monkeypatch, progress, capsys):
             "stop_reason": settings.get("reason", "Research completed."),
             "outcome": settings.get("outcome", "completed"),
             "findings": settings.get("findings", "Controlled answer"),
+            "dashboard": settings.get("dashboard", {}),
         })
 
     monkeypatch.setattr(trial, "collect_report", report)
@@ -655,3 +656,79 @@ def test_IM_004_replay_legacy_retries_cannot_mix_coverage(progress):
     assert replayed["rounds"][1]["trials"] == {"first": "T3", "other": "T4"}
     assert replayed["next_benchmark"] == "last"
     assert replayed["criterion_history"]["other"][1]["changes"]["sources"] == {"from": "fail", "to": "pass"}
+
+
+@pytest.mark.parametrize("scenario, stop", [
+    ("case", None), ("resume", None), ("deadline", "deadline"), ("operator", "trial interrupted"),
+    ("cleanup", "cleanup failed or unknown"), ("missing", "trial evidence incomplete"),
+])
+def test_IM_003_IM_004_timeout_cause_controls_round_progress(progress, run, monkeypatch, scenario, stop):
+    started = run.command("start", "--mode", "goal", "--benchmark", "rice", "--benchmark", "current-events")
+    run.control.write_text(json.dumps({
+        "wait": scenario != "operator", "outcome": "cancelled", "reason": "Operator cancellation.", "exit_code": 130,
+    }))
+    if scenario == "cleanup":
+        run.verify.inventory.return_value = [{"service": "browser", "running": False}]
+    if scenario == "missing":
+        monkeypatch.setattr(progress.trial, "collect_report", Mock(side_effect=ValueError()))
+    launch = progress.trial.run
+
+    def finish(*args, **kwargs):
+        code = launch(*args, **kwargs)
+        if scenario == "resume":
+            raise SystemExit(55)
+        if scenario == "deadline":
+            monkeypatch.setattr(progress, "time", lambda: started["plan"]["deadline"])
+        return code
+
+    monkeypatch.setattr(progress.trial, "run", finish)
+    if scenario == "resume":
+        with pytest.raises(SystemExit):
+            run.command("trial", "--seconds", 2)
+        result = run.command("resume")
+    else:
+        result = run.command("trial", "--seconds", 2, rc=130 if scenario == "operator" else 124)
+    execution = result["trials"][0]["execution"]
+    assert execution["cancellation"] == (None if scenario == "operator" else "timeout")
+    assert execution["exit_code"] == 130
+    assert result["stop_reason"] == stop
+    reviewed = run.review()
+    assert reviewed["trials"][0]["verdict"] == "fail"
+    if stop:
+        run.command("trial", "--seconds", 10, rc=1)
+        assert len(run.missions.read_text().splitlines()) == 1
+    else:
+        assert (execution["cleanup"], execution["outcome"], execution["gaps"]) == ("verified", "cancelled", [])
+        assert reviewed["rounds"][0]["misses"] == ["rice"]
+        assert reviewed["next_benchmark"] == "current-events"
+        run.control.write_text("{}")
+        monkeypatch.setattr(progress.trial, "run", launch)
+        run.command("trial", "--seconds", 10)
+        assert run.review()["rounds"][0]["status"] == "fail"
+
+
+@pytest.mark.parametrize("decisions, extra, outcome, success", [
+    (["continue", "complete"], 1, "completed", True),
+    (["continue", "partial"], 1, "incomplete", False),
+    (["continue"], 1, "incomplete", False),
+    (["continue"], 0, "completed", False),
+    (["partial"], 0, "completed", False),
+])
+def test_IM_004_review_decisions_preserve_misses_without_stopping_round(run, decisions, extra, outcome, success):
+    run.command("start", "--mode", "goal", "--benchmark", "rice", "--benchmark", "current-events")
+    review = {"decisions": decisions, "extra_rounds": extra, "limit": 2}
+    run.control.write_text(json.dumps({
+        "dashboard": {"completion_review": {**review, "gap": "private_canary"}},
+        "outcome": outcome, "reason": "Research completed." if outcome == "completed" else "private_canary",
+        "exit_code": int(outcome != "completed"),
+    }))
+    trial = run.command("trial", "--seconds", 10, rc=0 if success else 1)
+    execution = trial["trials"][0]["execution"]
+    assert execution["completion_review"] == review
+    assert execution["success"] is success
+    assert "private_canary" not in json.dumps(trial)
+    saved = run.review()
+    assert saved["trials"][0]["verdict"] == ("pass" if success else "fail")
+    assert saved["rounds"][0]["misses"] == ([] if success else ["rice"])
+    assert saved["stop_reason"] is None
+    assert saved["next_benchmark"] == "current-events"

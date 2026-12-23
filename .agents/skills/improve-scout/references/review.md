@@ -8,6 +8,10 @@ Start with the actual request. Use [Scout's role](../../../../plugins/signal-sco
 2. **Execution**. Record the report outcome and stop reason, launcher exit, elapsed time, model calls, retries, reported token count and its coverage. Missing usage is unknown. Describe significant waits and recovery attempts.
 3. **Cleanup**. Check for remaining Scout and browser containers, restored helper running states and retained volumes. Record verified, failed or unknown. A missing launcher exit stays unknown even when the report says completed.
 
+Check `completion_review` against the final report. Record the decision sequence and `extra_rounds` out of `limit`. A final `partial` or `continue` leaves the research incomplete. A `complete` decision still needs independent grading against the evidence. Older reports may lack a review. Leave that history unknown. Keep free-text feedback and draft details private.
+
+A controller timeout can produce launcher exit 130 and a cancelled report. Check `cancellation` in the receipt. If it says `timeout` and the evidence and cleanup are sound, grade the case as a miss. Continue the round only if the run has no stop reason. Treat unexplained cancellations as stops.
+
 Older runs can include `cleanup.txt` or a progress note in `pstack-progress.json` under `metadata.error`. Use these as operator observations when available. Name which checks lack direct evidence. The current container state cannot prove what happened at the end of an earlier trial.
 
 ## Grade a benchmark
