@@ -67,11 +67,13 @@ def parse_settings(contents):
         mission = config.setdefault('scout_mission', {})
         if not isinstance(mission, dict):
             raise ValueError
-        defaults = {'max_consecutive_failures': 5, 'research_model_requests': 100,
+        defaults = {'max_review_rounds': 2, 'max_consecutive_failures': 5, 'research_model_requests': 100,
                     'research_seconds': 3600, 'finalization_model_requests': 2, 'finalization_seconds': 60}
         for key, value in defaults.items():
             mission.setdefault(key, value)
         if set(mission) != set(defaults):
+            raise ValueError
+        if type(mission['max_review_rounds']) is not int or mission['max_review_rounds'] < 0:
             raise ValueError
         for key in ('max_consecutive_failures', 'research_model_requests', 'finalization_model_requests'):
             if type(mission[key]) is not int or not 1 <= mission[key] <= 10000:

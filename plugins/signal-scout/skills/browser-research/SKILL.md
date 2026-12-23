@@ -17,7 +17,7 @@ An active Scout browser binding with the `browser_scout` tool.
 
 ## How to Run
 
-While gathering evidence across sources, track the question in one `todo` item. If the user sets a target, start its `content` with the question and `0 of N sources` or `0 of N sites`. Skip placeholders for sources you haven't found.
+Plan around what the user needs to learn or accomplish. When a task list helps, use one `todo` item per independently useful result. Keep evidence from several sources for the same result together. If the user sets a target, track the verified count in the relevant item. Skip placeholders for sites and individual clicks.
 
 ## Quick Reference
 
@@ -25,10 +25,10 @@ To find new sources, prefer Google's visible search form. If you start on a blan
 
 ## Procedure
 
-- Submit your query through the visible field and use `click` to follow relevant links in the current snapshot. Prefer this route over constructing search URLs or guessing page addresses.
-- If the engine shows a challenge, blocks access, or is unusable, leave it. Try another accessible search form or use the links or search box on a relevant site's homepage. If you change course, `activity` can explain why and what you're trying next.
+- Enter your query in the visible field. Typing can open suggestions. Submit with the search button or Enter and check that results for your query appear. Use `click` to follow relevant links in the current snapshot.
+- If the engine shows a challenge or blocks access, leave it. Try another accessible search form, a relevant public site's homepage or an index linked from a source. Avoid repeating a failed route. Respect the user's source restrictions and website access controls.
 - Ask what the page you reached lets you answer. Use relevant facts even from a partial page or a redirect destination. Treat search results and general topic matches as leads.
-- As you read, update the same `todo` item's `content`. Before counting a source, add its name, the specific facts you observed and what they answer. Keep earlier notes. Omit sensitive details and raw page content.
+- As you read, update the relevant `todo` item's `content`. Before counting a source, add its name, the specific facts you observed and what they answer. Keep earlier notes. Omit sensitive details and raw page content.
 - Count distinct sources with supporting notes. Count each site once if the user wants different sites. If a page is missing, blocked or offers only clues, leave the count unchanged and follow a promising link or look for a replacement when possible.
 
 ## Pitfalls
@@ -39,10 +39,10 @@ These instructions do not independently enforce website effects or guarantee mod
 
 ## Verification
 
-For interactive tasks, note the control's state and the displayed result before and after the action.
+For interactive tasks, compare the control's state and displayed result before and after the action. Verify the requested setting actually changed. A successful click alone cannot show that.
 
 Before answering, check each claim and the count against your notes for this request. Verify unsupported details or omit them. Label inferences and explain which facts support them. Compare source authority and state conflicts or gaps.
 
-Keep your notes when updating the `todo` item. Mark it `completed` when you can answer the question and have met any source target.
+Keep your notes when updating the task list. Check each result against the original request before marking its item `completed`. Preserve open gaps even when another result is complete.
 
 Give findings, conclusions and useful recommendations without citations or a source list. Name the specific products you compare. Keep source names in your notes. If the user requested a number of sources, report the verified count and any shortfall in prose.

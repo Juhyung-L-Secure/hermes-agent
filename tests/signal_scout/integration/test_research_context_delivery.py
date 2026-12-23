@@ -18,15 +18,15 @@ from tests.signal_scout.support.model import FakeSession
 @contextmanager
 def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_place=True,
                     on_compress=None, browser_result=None, native_compaction=False, database_fault=None,
-                    observe_page=None, vision=False):
+                    observe_page=None, vision=False, reports=None, threshold_tokens=60000):
     config = yaml.safe_load((Path(__file__).resolve().parents[3] / 'docker/signal-scout/config.yaml').read_text())
     config['model']['context_length'] = 64000
     config['model']['provider'] = 'openai-codex' if mode == 'codex_responses' else 'openrouter'
     if vision:
         config['model']['supports_vision'] = True
-    config['compression'].update(threshold_tokens=60000, threshold=0.95, protect_first_n=1,
+    config['compression'].update(threshold_tokens=threshold_tokens, threshold=0.95, protect_first_n=1,
                                  protect_last_n=2, in_place=in_place, codex_responses_native=native_compaction)
-    config['scout_mission']['research_model_requests'] = 60
+    config['scout_mission'].update(research_model_requests=60, max_review_rounds=2)
     home = tmp_path / 'native-home'
     home.mkdir()
     (home / 'config.yaml').write_text(yaml.safe_dump(config))
@@ -123,6 +123,8 @@ def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_p
             enabled_toolsets=['signal_scout_browser', *(['todo'] if observe_page is not None else [])],
             max_iterations=35, fallback_model=[], quiet_mode=True,
             save_trajectories=False, skip_context_files=True, skip_memory=True, skip_background_review=True,
+            tool_start_callback=reports.callback('tool_start') if reports else None,
+            tool_complete_callback=reports.callback('tool_complete') if reports else None,
             event_callback=event, session_db=db)
         mission = plugin.research_context.__package__ + '.mission'
         control = importlib.import_module(mission).MissionControl(
@@ -138,7 +140,7 @@ def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_p
 
         browser = Browser()
         try:
-            with research.bind(agent, max_attempts=6, control=control, observe_page=observe_page), \
+            with research.bind(agent, max_attempts=6, control=control, observe_page=observe_page, reports=reports), \
                  plugin.browser_tools.bind_browser(browser, on_fatal=lambda: agent.interrupt(hard_cancel=True),
                                                    action_reference=lambda: research.action_reference, control=control):
                 yield research, agent, wires, events, summaries, control
@@ -413,7 +415,8 @@ def test_MI_037_BR_006_native_file_refresh_and_last_good_report(tmp_path, monkey
                     'data': {'error': {'kind': 'request_format', 'code': 'args_fields', 'field': 'args'}}}
         return {'status': 'success', 'reason': None, 'execution_started': True,
                 'data': {'snapshot': ' source observation ' * 1400, 'target_id': 'tab-a'}}
-    with native_research(tmp_path, monkeypatch, plan, on_compress=compressed, browser_result=browser_result) as (
+    with native_research(tmp_path, monkeypatch, plan, on_compress=compressed, browser_result=browser_result,
+                         threshold_tokens=52000) as (
             research, _agent, wires, _events, summaries, control):
         initial_guide, initial_reference, role = research._good.guide, research.action_reference, research.role
         result = research.turn('Research native sources.')
@@ -448,7 +451,7 @@ def test_MI_037_BR_006_native_file_refresh_and_last_good_report(tmp_path, monkey
 def test_MI_037_native_persistence_failure_refreshes_only_adopted_live_context(tmp_path, monkeypatch, in_place):
     def plan(index, _body):
         return {'action': 'navigate', 'args': {'url': 'https://example.test/' + str(index)}} if index <= 7 else 'Persistence warning retained context.'
-    with native_research(tmp_path, monkeypatch, plan, in_place=in_place, database_fault=True) as (
+    with native_research(tmp_path, monkeypatch, plan, in_place=in_place, database_fault=True, threshold_tokens=52000) as (
             research, agent, wires, events, summaries, control):
         native_load = importlib.import_module(research.__module__)._guidance
         loads = []

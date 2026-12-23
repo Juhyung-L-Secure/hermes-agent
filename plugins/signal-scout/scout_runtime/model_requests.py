@@ -158,3 +158,54 @@ def register(ctx):
     ctx.register_middleware('llm_execution', _execute)
     ctx.register_hook('api_request_error', _on_error)
     ctx.register_hook('post_api_request', _on_response)
+
+
+def review_response(agent, control, reports, request, request_id, max_attempts):
+    """Run a single logical review outside the research conversation middleware."""
+    import time
+    from agent.deadline import run_bounded_sync
+    from agent.error_classifier import classify_api_error
+    from agent.retry_utils import jittered_backoff, parse_retry_after_seconds
+
+    for number in range(1, max_attempts + 1):
+        remaining = control.remaining_research_seconds()
+        if remaining <= 0 or agent.is_interrupted or control.check() != 'research':
+            return None
+        key = agent.session_id, request_id, number
+        if reports is not None:
+            reports.model(key, 'started')
+        delay = None
+        try:
+            result = run_bounded_sync(lambda: agent._interruptible_api_call(request), remaining,
+                                      label='scout-completion-review')
+        except Exception as error:
+            if reports is not None:
+                reports.model(key, 'failed')
+            failure = classify_api_error(error, provider=agent.provider, model=agent.model)
+            if not failure.retryable or failure.is_auth or isinstance(error, InterruptedError):
+                return None
+            delay = parse_retry_after_seconds(getattr(getattr(error, 'response', None), 'headers', None))
+        else:
+            if result.timed_out:
+                control.require_report('Research time allowance reached during completion review.')
+                agent.interrupt(hard_cancel=True)
+                if reports is not None:
+                    reports.model(key, 'failed')
+                return None
+            valid = agent._get_transport().validate_response(result.value)
+            if reports is not None:
+                usage = agent._usage_summary_for_api_request_hook(result.value)
+                reports.model(key, 'completed' if valid else 'failed', usage)
+            if valid:
+                return result.value
+        if number == max_attempts or agent.is_interrupted or control.check() != 'research':
+            return None
+        if delay is None:
+            delay = jittered_backoff(number, base_delay=2, max_delay=60)
+        if delay >= control.remaining_research_seconds():
+            return None
+        until = time.monotonic() + delay
+        while (wait := until - time.monotonic()) > 0:
+            if agent.is_interrupted or control.check() != 'research':
+                return None
+            time.sleep(min(0.2, wait))

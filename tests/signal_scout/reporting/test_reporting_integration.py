@@ -2,7 +2,6 @@ import json
 from pathlib import Path
 import signal
 import subprocess
-import sys
 
 import yaml
 
@@ -21,9 +20,11 @@ print(json.dumps({p.name: {str(f.relative_to(p)): f.read_text() for f in p.rglob
 
 
 def test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions(cli_stack, cli_images, tmp_path):
-    """RP_037 shows the accepted native task list in both report formats."""
+    """RP_037 RP_038"""
     stack, command, _counts, _baseline = cli_stack
     config = yaml.safe_load(stack.browser_config_path.read_bytes())
+    review_limit = 5
+    config['scout_mission']['max_review_rounds'] = review_limit
     config['scout_reporting'] = {'interval_seconds': 0.1, 'page_timeout_seconds': 0.2, 'shutdown_timeout_seconds': 2}
     operating_file = tmp_path / 'reporting.yaml'
     operating_file.write_text(yaml.safe_dump(config))
@@ -40,8 +41,12 @@ def test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retaine
     final = json.loads(files['report.json'])
     assert final['outcome'] == 'completed' and final['goal'] == 'CLI fixture reporting'
     assert final['dashboard']['operational_health'] == {
-        'state': 'Completed', 'model_calls': 5, 'technical_errors': 0, 'retries': 0}
-    assert final['dashboard']['token_usage']['mission'] == {'reported_tokens': 70, 'status': 'reported'}
+        'state': 'Completed', 'model_calls': 6, 'technical_errors': 0, 'retries': 0}
+    assert final['dashboard']['token_usage']['mission'] == {'reported_tokens': 84, 'status': 'reported'}
+    assert final['dashboard']['completion_review'] == {
+        'decisions': ['complete'], 'extra_rounds': 0, 'limit': review_limit}
+    assert 'Completion reviews: complete' in files['report.md']
+    assert f'Extra research rounds: 0 of {review_limit}' in files['report.md']
     assert final['dashboard']['blockers'] == []
     assert final['dashboard']['tasks'] == [] and 'Task list\n  No tasks' in files['report.md']
     periodic = {name: json.loads(text) for name, text in files.items()
@@ -62,11 +67,14 @@ def test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retaine
     assert '## References' not in files['report.md'] and '## Sources' not in files['report.md']
     assert_clean(stack)
     second = subprocess.run([*command, 'CLI fixture blocked'], text=True, capture_output=True, timeout=120)
-    assert second.returncode == 0, second.stderr
+    assert second.returncode == 1, second.stderr
     saved = _saved(stack, cli_images)
     assert len(saved) == 2 and saved[first_id] == files
     second_files = next(value for key, value in saved.items() if key != first_id)
-    assert json.loads(second_files['report.json'])['outcome'] == 'completed'
+    blocked = json.loads(second_files['report.json'])
+    assert blocked['outcome'] == 'incomplete'
+    assert blocked['dashboard']['completion_review']['decisions'] == ['partial']
+    assert 'Unverified draft.' in blocked['findings'] and 'Additional authorization required.' in blocked['stop_reason']
     assert_clean(stack)
 
 
@@ -135,6 +143,7 @@ def test_RP_030_cli_interrupted_retry_reports_no_completed_findings(cli_stack, c
 
 
 def test_RP_034_native_retry_metrics_match_actual_cli_attempts(cli_stack, cli_images, tmp_path):
+    """RP_038"""
     stack, command, _counts, _baseline = cli_stack
     before = set(_saved(stack, cli_images))
     result = subprocess.run([*command, 'CLI fixture success'], text=True, capture_output=True, timeout=180)
@@ -145,8 +154,8 @@ def test_RP_034_native_retry_metrics_match_actual_cli_attempts(cli_stack, cli_im
     assert len(added) == 1
     final = json.loads(saved[added.pop()]['report.json'])
     assert final['dashboard']['operational_health'] == {
-        'state': 'Completed', 'model_calls': 5, 'technical_errors': 1, 'retries': 1}
-    assert final['dashboard']['token_usage']['mission'] == {'reported_tokens': 56, 'status': 'partial'}
+        'state': 'Completed', 'model_calls': 6, 'technical_errors': 1, 'retries': 1}
+    assert final['dashboard']['token_usage']['mission'] == {'reported_tokens': 70, 'status': 'partial'}
     assert_clean(stack)
 
 

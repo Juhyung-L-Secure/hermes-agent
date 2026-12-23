@@ -52,7 +52,7 @@ def research(request, config, console):
                                    observe_page=session.take_page_observation), \
                      adapter.bind_browser(session, on_fatal=partial(agent.interrupt, hard_cancel=True),
                                           action_reference=lambda: research.action_reference, control=control):
-                    result = control.finish(research.turn(request.text))
+                    result = research.resolve(request.text)
         except KeyboardInterrupt:
             if agent is not None:
                 agent.interrupt(hard_cancel=True)

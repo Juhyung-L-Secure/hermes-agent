@@ -63,7 +63,7 @@ print('bounded-bootstrap-alarm-verified')
 
 
 def test_MI_032_MI_033_MI_034_MI_035_actual_cli_native_success_retry_and_verbose(cli_stack, tmp_path):
-    """SR_023 SR_024"""
+    """SR_023 SR_024 MI_039"""
     stack, command, counts, baseline = cli_stack
     before = helper_state(stack)
     effects = counts().get("cli-effects", 0)
@@ -76,7 +76,7 @@ def test_MI_032_MI_033_MI_034_MI_035_actual_cli_native_success_retry_and_verbose
     assert "browser ready (headless)" in text and "Research skill loaded" in text
     assert "model working" in text and "action proposed navigate" in text
     assert "model working (step 4)" in text
-    assert "Scout review" not in text and "Reviewer" not in text
+    assert text.count("Scout completion review complete.") == 1
     assert "browser result click success" in text and "mission completed" in text
     assert text.count("Retrying API call in") == 1
     assert text.count("ValueError: fixture native multiline detail") == 1
@@ -97,20 +97,21 @@ def test_MI_032_MI_033_MI_034_MI_035_actual_cli_native_success_retry_and_verbose
 
 @pytest.mark.parametrize("scenario", ["exhaust", "fatal", "blocked"])
 def test_MI_033_MI_035_actual_cli_failed_native_outcome_and_blocked_action(cli_stack, scenario, tmp_path):
-    """SR_023 SR_024 MI_034"""
+    """SR_023 SR_024 MI_034 MI_040"""
     stack, command, counts, _ = cli_stack
     before = helper_state(stack)
     effects = counts().get("cli-effects", 0)
     prior = browser_runs(stack)
     result = subprocess.run([*command, "CLI fixture " + scenario], text=True, capture_output=True, timeout=180)
     receipt(tmp_path, result)
-    expected = 0 if scenario == "blocked" else 1
-    assert result.returncode == expected, result.stderr
+    assert result.returncode == 1, result.stderr
+    assert result.stdout.startswith('Partial research report')
     if scenario == 'blocked':
-        assert result.stdout.strip() == 'Controlled blocked action preserved healthy conversation.'
-    else:
-        assert result.stdout.startswith('Partial research report')
-    assert ("mission completed" if expected == 0 else "mission failed") in result.stderr
+        assert 'Unverified draft.' in result.stdout
+        assert 'Controlled blocked action preserved healthy conversation.' in result.stdout
+        assert 'Additional authorization required.' in result.stdout
+        assert 'Scout completion review partial.' in result.stderr
+    assert "mission failed" in result.stderr
     if scenario == "fatal":
         assert "Browser ownership verification failed." in result.stderr
         assert "browser result navigate incomplete" in result.stderr

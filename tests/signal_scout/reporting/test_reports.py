@@ -301,6 +301,8 @@ def test_RP_036_storage_failure_logged_without_erasing_previous_report(reporting
 def test_RP_030_cleanup_failure_preserves_findings_and_terminal_failure(reporting, native_plugin, monkeypatch, fault):
     import hermes_cli.runtime_provider
     import run_agent
+    from hermes_cli.plugins import get_plugin_manager
+    from tools.todo_tool import TodoStore
     from tests.signal_scout.support.model import FakeSession
 
     runner = importlib.import_module('plugins.signal-scout.missions.__main__')
@@ -308,6 +310,8 @@ def test_RP_030_cleanup_failure_preserves_findings_and_terminal_failure(reportin
     mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
     config = yaml.safe_load((ROOT / 'docker/signal-scout/config.yaml').read_text())
     events = []
+    review = get_plugin_manager()._plugins['signal-scout'].module.research_context.review
+    monkeypatch.setattr(review, 'review', lambda *_a, **_kw: review.Complete())
     class Browser:
         def __enter__(self):
             return SimpleNamespace(session=lambda: FakeSession(), observe_selected_page=lambda _: {'url': None})
@@ -319,7 +323,7 @@ def test_RP_030_cleanup_failure_preserves_findings_and_terminal_failure(reportin
     class Agent:
         session_id = 'cleanup-test'
         def __init__(self, **_):
-            pass
+            self._todo_store = TodoStore()
         def run_conversation(self, *_args, **_kwargs):
             events.append('inference')
             return {'completed': True, 'final_response': 'Known rice findings.'}
@@ -372,3 +376,21 @@ def test_RP_033_non_mapping_yaml_root_has_canonical_settings_error(contents):
     module = importlib.import_module('plugins.signal-scout.scout_runtime.settings')
     with pytest.raises(ValueError, match='^Invalid Scout operating settings\\.$'):
         module.parse_settings(contents)
+
+
+def test_RP_038_final_report_separates_reviewer_advice_from_research_status(reporting):
+    console = Console()
+    with reporting.MissionReports('Compare the routes.', settings(), console) as reports:
+        reports.review('continue', 1, 2)
+        reports.review('partial', 1, 2)
+        assert reports.finish('incomplete', 'Access blocked.', 'Unverified draft. One route found.')
+    saved = json.loads((reports.directory / 'report.json').read_text())
+    assert saved['dashboard']['completion_review'] == {
+        'decisions': ['continue', 'partial'], 'extra_rounds': 1, 'limit': 2}
+    assert saved['outcome'] == 'incomplete' and saved['dashboard']['operational_health']['state'] == 'Incomplete'
+    report = (reports.directory / 'report.md').read_text()
+    assert 'Completion reviews: continue, partial' in report and 'Extra research rounds: 1 of 2' in report
+    assert 'research and completion review responses' in report
+    assert saved['dashboard']['token_usage']['scope'] == saved['limitations'][0]
+    assert saved['limitations'][0] in report
+    assert 'Unverified draft. One route found.' in report

@@ -208,8 +208,13 @@ def send(self, request, **kwargs):
         raise AssertionError('Unexpected external HTTP request in offline inactivity fixture')
     install_observers()
     body = json.loads(request.content)
+    if not body.get('tools'):
+        case = json.loads(body['input'][0]['content'])
+        final = next(row for row in case['evidence'] if row.get('call_id') == 'call-final-source')
+        decision = {'verdict': 'complete', 'support': [{'id': final['id'], 'quote': 'Observed final source'}]}
+        return _reply(request, body, [_message(json.dumps(decision))])
     with _lock:
-        assert [tool['name'] for tool in body['tools']] == ['browser_scout']
+        assert {tool['name'] for tool in body['tools']} == {'browser_scout', 'scout_report_blocker', 'todo'}
         step = MAIN[_main_calls]
         _main_calls += 1
     observe('response-start', step=step.name, delay=step.delay, expected=step.expected, **state())

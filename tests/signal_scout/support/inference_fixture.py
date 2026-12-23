@@ -80,6 +80,19 @@ def _send(self, request, **kwargs):
             return _native_send(self, request, **kwargs)
         raise AssertionError("Unexpected external HTTP request in offline CLI fixture")
     body = json.loads(request.content)
+    if not body.get('tools'):
+        item, = body['input']
+        case = json.loads(item['content'])
+        assert item['role'] == 'user' and case['goal'] == 'CLI fixture ' + _scenario
+        if _scenario == 'blocked':
+            record = next(row for row in case['evidence'] if row['action'] == 'navigate')
+            assert record['status'] == 'rejected' and not record['execution_started']
+            decision = {'verdict': 'partial', 'gap': case['goal'], 'blocker': 'permission'}
+        else:
+            record = next(row for row in case['evidence'] if 'Inspect source' in row['observed'])
+            assert record['status'] == 'success'
+            decision = {'verdict': 'complete', 'support': [{'id': record['id'], 'quote': 'Inspect source'}]}
+        return _reply(request, body, [_message(json.dumps(decision))])
     _main_calls += 1
     names = {item["name"] for item in body["tools"]}
     assert names == {"browser_scout", "scout_report_blocker", "todo"}, names

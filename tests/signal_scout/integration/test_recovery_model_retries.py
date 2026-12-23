@@ -340,6 +340,7 @@ def test_MI_036_overlap_rejected_and_context_failure_releases_binding(tmp_path, 
 
 @pytest.mark.parametrize('succeed', [False, True])
 def test_MI_036_research_uses_guard_from_actual_registered_plugin(tmp_path, monkeypatch, succeed):
+    """MI_039 MI_041"""
     from types import SimpleNamespace
     import hermes_cli.runtime_provider
     import run_agent
@@ -347,11 +348,15 @@ def test_MI_036_research_uses_guard_from_actual_registered_plugin(tmp_path, monk
     runner = importlib.import_module('plugins.signal-scout.missions.__main__')
     mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
     browser = importlib.import_module('plugins.signal-scout.scout_runtime.browser.owner')
+    observation = importlib.import_module('plugins.signal-scout.scout_runtime.browser.observation')
     from tests.signal_scout.support.model import FakeSession
 
     def plan(index, request, body):
         if succeed and index == 6:
             return _response(request, body, 'Registered mission budget succeeded.')
+        if succeed and index == 7:
+            return _response(request, body, json.dumps({'verdict': 'complete',
+                'support': [{'id': 1, 'quote': 'Registered mission budget succeeded.'}]}))
         return _transient('connection', request)
 
     with _native_model(tmp_path, monkeypatch, plan) as (agent, config, attempts, _wires):
@@ -362,13 +367,18 @@ def test_MI_036_research_uses_guard_from_actual_registered_plugin(tmp_path, monk
                 return agent
         monkeypatch.setattr(run_agent, 'AIAgent', MissionAgent)
         gate = FakeSession()
-        monkeypatch.setattr(browser, 'Browser', lambda _: nullcontext(SimpleNamespace(session=lambda: gate)))
+        gate.take_page_observation = lambda: observation.PageObservation(snapshot='Registered mission budget succeeded.')
+        monkeypatch.setattr(browser, 'Browser', lambda _: nullcontext(SimpleNamespace(
+            session=lambda: gate, observe_selected_page=lambda _timeout: {'url': None})))
         result = runner.research(mission.MissionRequest('Prove registered model budget.'), config, MagicMock())
-        assert len(attempts) == 6 and gate.closed
+        assert len(attempts) == (7 if succeed else 6) and gate.closed
+        assert all(attempt == attempts[0] for attempt in attempts[:6])
         assert mission.MissionOutcome.from_native(result) == (0 if succeed else 1)
         assert result['completed'] is succeed
         if succeed:
             assert result['final_response'] == 'Registered mission budget succeeded.'
+            assert attempts[0]['tools'] and not attempts[-1].get('tools')
+            assert attempts[0]['instructions'] != attempts[-1]['instructions']
         else:
             assert result['interrupted'] is True
 

@@ -70,6 +70,20 @@ Current native Chat Completions and Codex Responses delivery are covered with of
 
 The browsing guide normally favors Google query fields and observed links. Direct navigation remains available for supplied URLs and revisits. Security-warning departure, research strategy and source assessment are instructions for the model, not new action guards or guarantees of compliance.
 
+## How Scout decides when to finish
+
+When Hermes proposes a final answer, Scout asks the configured model to review it in a separate request without tools. The reviewer compares the original request with the draft, the full Hermes task list and observations from the browser. A task marked complete can still lack evidence. For example, finding a filter and clicking it does not establish that the displayed results changed.
+
+| Decision | What happens next |
+| --- | --- |
+| Complete | Scout delivers the researcher's answer. |
+| Continue | Hermes receives the missing requirement and a suggested next step. It keeps the browser, conversation and task list. Hermes decides how to investigate and updates its own tasks. |
+| Partial | Scout reports the shortfall and exits with an incomplete result. |
+
+The reviewer runs only at an attempted finish. Review and follow-up work share the mission's research limits. `scout_mission.max_review_rounds` allows two additional research rounds by default. Set it to zero to review the first answer without reopening research. A failed review cannot certify an answer. Cancellation and browser containment failures take precedence.
+
+Review is a judgment about the available evidence. The separate [Improve Scout workflow](../../.agents/skills/improve-scout/SKILL.md) evaluates benchmark criteria independently.
+
 ## Current proof and open work
 
 BT_003 manual live status smoke passed on 2026-09-10 after separate operator login, with two API calls and one verified status result/explanation. [Sanitized receipt](../../stuff/bootstrap-live-verification.json) remains manual `otherCoverage`. Required automatic live-test layer remains uncovered.
