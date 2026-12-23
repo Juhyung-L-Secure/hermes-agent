@@ -406,7 +406,7 @@
       "id": "SR_005",
       "subfeature": "browser-security",
       "title": "Disposable single-run browser lifecycle and owned replacement",
-      "contract": "One trusted host owns one active run and each fresh anonymous browser generation. Foreign/leftover resources are never adopted or disturbed. Automatic same-browser reconnect and explicit model-requested replacement follow AG_010, with mission-long host admission ledger retaining failed/ambiguous charges and duplicate identity. Replacement retires only exact owned controls, invalidates refs and preserves configured sandbox/network/download protections without configured-value readback. Host research-plus-finalization deadline bounds attach wait and initiates existing bounded exact cleanup. Normal end/failure/cancel retains auth/log volumes/images and restores helpers; pending exact creation reconciles before another launch. No arbitrary endpoint, cloud/local fallback, orphan scavenging, host-death watchdog or durable resume. Auxiliary helper policy remains unchanged except owned generation rebind.",
+      "contract": "One trusted host owns one active run and each fresh anonymous browser generation. Foreign/leftover resources are never adopted or disturbed. AG_010 governs reconnects and both automatic and requested replacements. The host counts admissions for the entire mission, including failed and ambiguous attempts, and recognizes duplicate requests. Replacement retires only exact owned controls, invalidates refs and preserves configured sandbox/network/download protections without configured-value readback. Host research-plus-finalization deadline bounds attach wait and initiates existing bounded exact cleanup. Normal end/failure/cancel retains auth/log volumes/images and restores helpers; pending exact creation reconciles before another launch. No arbitrary endpoint, cloud/local fallback, orphan scavenging, host-death watchdog or durable resume. Auxiliary helper policy remains unchanged except owned generation rebind.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -456,6 +456,36 @@
           "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_triage_integration.py",
           "test": "test_BR_003_BR_004_AE_006_AG_006_AG_010_SR_005_partial_input_requires_explicit_owned_restart"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_SR_005_unusable_browser_gets_one_verified_replacement"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab_integration.py",
+          "test": "test_BR_003_AG_004_AG_010_SR_005_crashed_renderer_recovery"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_010_SR_005_no_replacement_from_ambiguous_owner_status"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_SR_005_verify_exact_owner_loss_after_failed_reconnect"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_010_SR_005_transient_failure_allows_explicit_verified_adoption"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_010_SR_005_last_admission_allows_one_verification_retry"
         }
       ],
       "otherCoverage": [],

@@ -85,7 +85,7 @@
       "id": "BR_003",
       "subfeature": "native-browser-routing",
       "title": "Scoped binding and safe recovery across requests",
-      "contract": "Trusted browser binding captures one run-owned action session, mandatory fatal callback and complete fixed action reference, supports one mission binding and enforces configured allowed/blocked actions plus persistent code-owned browser permission on every call independently of model compliance. Unbound calls cannot create or attach an arbitrary browser. Contained action, unknown/protocol/transport failure or neutral reply timeout returns truthful feedback without fatal interruption. Disabled control cannot perform browser effects; unresolved mouse/key input requires a fresh owned browser before further ordinary input, without automatic release or replay. Each request retains its original authority and resources. Revocation prevents new command admission, while already admitted sends may remain in flight. Late abandoned work cannot publish current results/references/generation, stop continuing or newer bindings, or clean newer resources; the manager retains generation-scoped containment obligations. Owned cleanup may finish without regaining action authority. Scope exit and hard mission stop revoke binding authority. Browser exhaustion, ownership/protection failure and unavailable control restrict browser work and enter bounded report-only mode when eligible repair is unavailable. Operator cancellation, unrecoverable agent/runtime loss, absolute deadline and failure to contain retain hard-stop precedence and exact owned teardown.",
+      "contract": "Trusted browser binding captures one run-owned action session, mandatory fatal callback and complete fixed action reference, supports one mission binding and enforces configured allowed/blocked actions plus persistent code-owned browser permission on every call independently of model compliance. Unbound calls cannot create or attach an arbitrary browser. Contained action, unknown/protocol/transport failure or neutral reply timeout returns truthful feedback without fatal interruption. Disabled control cannot perform browser effects; unresolved mouse/key input requires an explicit restart before further ordinary input. Scout never automatically releases or replays that input. Each request retains its original authority and resources. Revocation prevents new command admission, while already admitted sends may remain in flight. Late abandoned work cannot publish current results/references/generation, stop continuing or newer bindings, or clean newer resources; the manager retains generation-scoped containment obligations. Owned cleanup may finish without regaining action authority. Scope exit and hard mission stop revoke binding authority. Browser exhaustion, ownership/protection failure and unavailable control restrict browser work and enter bounded report-only mode when eligible repair is unavailable. Operator cancellation, unrecoverable agent/runtime loss, absolute deadline and failure to contain retain hard-stop precedence and exact owned teardown.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -180,6 +180,51 @@
           "layer": "unit",
           "file": "tests/signal_scout/security/test_actions.py",
           "test": "test_BR_003_AG_005_AG_006_private_dispatch_defers_owned_cleanup"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_004_AG_010_acknowledged_navigate_recovers_without_replay"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_SR_005_unusable_browser_gets_one_verified_replacement"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_unusable_browser_respects_replacement_limits"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_004_AG_010_inconclusive_or_usable_browser_stays_owned"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab_integration.py",
+          "test": "test_BR_003_AG_004_AG_010_SR_005_crashed_renderer_recovery"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_SR_005_verify_exact_owner_loss_after_failed_reconnect"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_refuse_probe_activation_and_cleanup_after_ownership_loss"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_abandoned_probe_cannot_select_or_close_late_target"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_passive_observation_never_restarts_or_charges_twice"
         }
       ],
       "otherCoverage": [],
@@ -830,7 +875,7 @@
       "id": "AG_004",
       "subfeature": "browser-action-gate",
       "title": "Selected-page and ordinary browser controls",
-      "contract": "Back, reload, scroll, snapshots, explicit screenshots, image observations, tab listing, explicit existing-tab switching and close use the same run-owned browser and trusted allowed/blocked map as other actions. Reload reaches the selected owned target without requiring successful DOM/frame or accessibility inspection first, then attempts bounded fresh observation. No action is classified as a review exemption. Listing and switching do not create or select replacement tabs implicitly. Preserve native scroll direction, selected-page feedback, shared browser protections and close revocation; introduce no new selected-tab closure semantics. Ordinary controls do not choose infrastructure replacement, which follows AG_010.",
+      "contract": "Back, reload, scroll, snapshots, explicit screenshots, image observations, tab listing, explicit existing-tab switching and close use the same run-owned browser and trusted allowed/blocked map as other actions. Reload reaches the selected owned target without requiring successful DOM/frame or accessibility inspection first, then attempts bounded fresh observation. No action is classified as a review exemption. Listing and switching do not create or select replacement tabs implicitly. Preserve native scroll direction, selected-page feedback, shared browser protections and close revocation; introduce no new selected-tab closure semantics. AG_010 governs recovery when the selected page stops responding. If Scout changes tabs during recovery, it reports the new selection, invalidates stale references and leaves existing tabs open.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -855,6 +900,41 @@
           "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_recovery_observation.py",
           "test": "test_AG_004_AG_006_selected_crashed_renderer_reload_precedes_inspection"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_004_AG_010_acknowledged_navigate_recovers_without_replay"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_004_AG_010_live_document_after_one_timeout_keeps_selection"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_004_AG_010_unrelated_timeout_is_not_a_page_crash"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_004_AG_010_inconclusive_or_usable_browser_stays_owned"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab_integration.py",
+          "test": "test_BR_003_AG_004_AG_010_SR_005_crashed_renderer_recovery"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_004_AG_010_recovered_root_supersedes_queued_crash_before_child_timeout"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_004_AG_010_renderer_lost_during_activation_is_not_published"
         }
       ],
       "otherCoverage": [],
@@ -1414,7 +1494,7 @@
       "id": "AG_010",
       "subfeature": "infrastructure-recovery",
       "title": "Code-directed reconnect and owned browser replacement",
-      "contract": "Confirmed control loss may automatically reconnect the same exactly owned browser within cumulative repair time. Fresh replacement requires explicit model restart action through the fixed browser_scout schema and authenticated exact host ownership. Host charges actual replacement admission once per stable operation ID before side effects; failed/ambiguous attempts retain charge; duplicate, busy/status and lost-reply adoption cannot charge or launch twice. Pending owned creation must reconcile before another create. Generation is identity, not attempt count. Successful replacement clears browser-instance restrictions/refs and discloses state loss, never resets mission totals. Spent allowance leaves healthy browser usable. Unavailable browser with denied/spent/permanent repair enters bounded report-only; ownership/protection never permits foreign attachment or cleanup. Initial engineering defaults allow two actual mission replacement admissions and 120 cumulative repair seconds; pending authenticated host work remains charged until settled. Retired bootstrap transport is isolated from the accepted generation before disposal. Potentially blocking disposal leaves shared ownership and request-admission state available for concurrent admission, revocation and generation-publication decisions, and cannot affect an accepted newer generation. Retirement stays within the existing request deadline; failed retired-generation disposal is disclosed without discarding newer owned state.",
+      "contract": "Confirmed control loss may automatically reconnect the same exactly owned browser within cumulative repair time. On a selected page crash or repeated failure to read its main document, Scout tests a fresh tab by reading local content without contacting a website. It keeps the browser when that tab works and reports the selected tab separately from the original action outcome. A slow website, one missed reply, a broken iframe or an unrelated crash does not justify replacing the browser. Scout may automatically replace the browser once per incident after confirmed loss of the owned browser or a failed fresh renderer check with no responsive page. Otherwise replacement requires an explicit restart. Both paths require authenticated ownership and obey permissions, repair limits, cancellation and input restrictions. Scout never replays the action. Host charges actual replacement admission once per stable operation ID before side effects; failed/ambiguous attempts retain charge; duplicate, busy/status and lost-reply adoption cannot charge or launch twice. Pending owned creation must reconcile before another create. Generation is identity, not attempt count. Successful replacement clears browser-instance restrictions/refs and discloses state loss, never resets mission totals. Spent allowance leaves healthy browser usable. Unavailable browser with denied/spent/permanent repair enters bounded report-only; ownership/protection never permits foreign attachment or cleanup. Initial engineering defaults allow two actual mission replacement admissions and 120 cumulative repair seconds; pending authenticated host work remains charged until settled. Retired bootstrap transport is isolated from the accepted generation before disposal. Potentially blocking disposal leaves shared ownership and request-admission state available for concurrent admission, revocation and generation-publication decisions, and cannot affect an accepted newer generation. Retirement stays within the existing request deadline; failed retired-generation disposal is disclosed without discarding newer owned state.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -1524,6 +1604,91 @@
           "layer": "unit",
           "file": "tests/signal_scout/security/test_lifecycle_retirement.py",
           "test": "test_BR_003_BR_004_AG_006_AG_010_MI_035_generation_capture_is_atomic_with_admission"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_004_AG_010_acknowledged_navigate_recovers_without_replay"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_004_AG_010_live_document_after_one_timeout_keeps_selection"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_004_AG_010_unrelated_timeout_is_not_a_page_crash"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_SR_005_unusable_browser_gets_one_verified_replacement"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_unusable_browser_respects_replacement_limits"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_004_AG_010_inconclusive_or_usable_browser_stays_owned"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab_integration.py",
+          "test": "test_BR_003_AG_004_AG_010_SR_005_crashed_renderer_recovery"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_010_SR_005_no_replacement_from_ambiguous_owner_status"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_SR_005_verify_exact_owner_loss_after_failed_reconnect"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_004_AG_010_recovered_root_supersedes_queued_crash_before_child_timeout"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_refuse_probe_activation_and_cleanup_after_ownership_loss"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_abandoned_probe_cannot_select_or_close_late_target"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_passive_observation_never_restarts_or_charges_twice"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_004_AG_010_renderer_lost_during_activation_is_not_published"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_010_second_root_document_reply_missing_opens_one_tab"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_010_SR_005_transient_failure_allows_explicit_verified_adoption"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_010_SR_005_last_admission_allows_one_verification_retry"
         }
       ],
       "otherCoverage": [],

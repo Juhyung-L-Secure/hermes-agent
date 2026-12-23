@@ -50,7 +50,7 @@ docker compose -f docker/signal-scout/compose.yaml build scout browser proxy
 .venv/bin/python docker/signal-scout/mission_run.py --verbose "Research the history of bacon."
 ```
 
-One command owns one foreground mission. Normal stderr shows browser startup, model steps, proposed actions and activities, browser results, native recoverable warnings, and the outcome. Stdout contains a final answer on success or a labeled partial report on incomplete research. Exit codes are `0` for completed research with a nonempty answer, `1` for execution or cleanup failure, `2` for invalid input, and `130` for handled Ctrl+C. Closing the native Chromium window closes Scout's actual browser and follows existing browser-loss handling. Ctrl+C stops the exact owned Scout and browser, closes diagnostic observers, and restores helpers' initial running or stopped state while retaining auth and log volumes.
+One command owns one foreground mission. Normal stderr shows browser startup, model steps, proposed actions and activities, browser results, native recoverable warnings, and the outcome. Stdout contains a final answer on success or a labeled partial report on incomplete research. Exit codes are `0` for completed research with a nonempty answer, `1` for execution or cleanup failure, `2` for invalid input, and `130` for handled Ctrl+C. Closing the last Chromium window can trigger automatic browser replacement while a mission is running. Use Ctrl+C in the mission terminal to stop Scout. This stops the owned browser, closes diagnostic observers and restores helpers to their initial state while retaining auth and log volumes.
 
 The researcher has three tools, `browser_scout`, `todo` and `scout_report_blocker`. Scout loads the registered `signal-scout:browser-research` skill before inference. Missing or disabled guidance stops startup.
 
@@ -78,7 +78,7 @@ Configure `scout_reporting.interval_seconds`, `page_timeout_seconds`, and `shutd
 
 Host helper locks one run, rejects existing containers, starts healthy helpers and creates one run-labelled browser. Exact Docker ID/project/service/run labels and newly owned Chromium listener are checked before passing endpoint to Scout. Launcher checks its child listener and sets main-window contents before readiness. Scout checks discovery and actual sandbox before browsing. Redirects and wrong or stale endpoints fail closed. Create/start failure cleanup resolves exact attempted name/project/service/run, verifies full ID and removes only current owner; foreign collisions/old runs remain untouched.
 
-Native owner retains pinned Hermes helper and private action session. [Browser runtime mechanics](../../plugins/signal-scout/scout_runtime/browser/README.md#native-owner-and-action-session) describe startup, control checks, and cleanup. Confirmed action-driver loss may reconnect the same owned browser. Fresh replacement requires an explicit `restart` request and host admission within mission-wide limits. Missing replies and ordinary page failures return facts to Hermes. Existing auxiliary-supervisor reconnect policy remains unchanged.
+Native owner retains pinned Hermes helper and private action session. [Browser runtime mechanics](../../plugins/signal-scout/scout_runtime/browser/README.md#native-owner-and-action-session) describe startup, control checks, and cleanup. Confirmed action-driver loss may reconnect the same owned browser. Scout may replace a lost browser or one that fails the [fresh-tab check](../../plugins/signal-scout/scout_runtime/browser/README.md#recovering-an-unresponsive-page). Automatic and explicit restarts share the same host and mission limits. Missing replies and ordinary page failures return facts to Hermes. Existing auxiliary-supervisor reconnect policy remains unchanged.
 
 One run uses one fresh anonymous default context for tabs/popups; no incognito/additional contexts. Fresh container/process/profile every run and after owned replacement. Replacement invalidates all references and loses tabs and session state; the interrupted action is never replayed. Normal/fatal end removes only owned browser/temporary state. Helpers/images/volumes remain; browser has no Hermes runtime/credentials or shared writable artifact mount.
 
@@ -126,7 +126,7 @@ Raw Compose `status`, `login`, `chat`, and helper commands receive the default f
 | `browser.request_timeout/capture_timeout` | 400 seconds for the whole request / 3 seconds for best-effort capture |
 | `timeouts.tools.sequential_call` | 420 seconds, native outer backstop |
 | `scout_recovery.strategy` | `reconnect_then_restart`; alternatives `reconnect` and `restart` |
-| `scout_recovery.reconnect_attempts/restart_attempts/attempt_timeout` | 2 / 1 / 30 seconds for each complete repair attempt; fresh replacement requires model `restart` |
+| `scout_recovery.reconnect_attempts/restart_attempts/attempt_timeout` | 2 reconnect attempts / 1 restart attempt / 30 seconds per repair attempt |
 | `scout_recovery.max_replacements/max_repair_seconds` | 2 actual replacement admissions / 120 cumulative repair seconds |
 | `scout_mission.max_consecutive_failures` | 5 operational failures; ordinary format/stale/page rejections excluded |
 | `scout_mission.research_model_requests/research_seconds` | 100 logical model requests / 3600 seconds |
