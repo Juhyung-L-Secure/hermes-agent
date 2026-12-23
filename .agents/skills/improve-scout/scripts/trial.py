@@ -234,6 +234,9 @@ def analyze(directory: Path) -> dict:
     except ValueError:
         gaps.append("missing_or_unmatched_report")
         report = {}
+    outcome = known(report.get("outcome"), ("completed", "incomplete", "failed", "cancelled"))
+    if report and outcome == "unknown":
+        gaps.append("outcome")
     dashboard = mapping(report.get("dashboard"))
     review = completion_review(dashboard.get("completion_review"))
     if "completion_review" in dashboard and review is None:
@@ -264,7 +267,7 @@ def analyze(directory: Path) -> dict:
     blockers, tasks = dashboard.get("blockers"), dashboard.get("tasks")
     reason = report.get("stop_reason")
     return {
-        "outcome": known(report.get("outcome"), ("completed", "incomplete", "failed", "cancelled")),
+        "outcome": outcome,
         "stop_reason": STOP_REASONS.get(reason, "unknown") if isinstance(reason, str) else "unknown",
         "exit_code": exit_code, "cleanup": cleanup, "elapsed_seconds": elapsed,
         "trial_elapsed_seconds": trial_elapsed,

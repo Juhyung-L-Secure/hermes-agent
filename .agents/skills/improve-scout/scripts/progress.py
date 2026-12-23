@@ -260,6 +260,9 @@ def read_run(path):
     run = json.loads(path.read_text())
     for item in run["trials"]:
         evidence = item.get("execution")
+        if evidence and evidence["outcome"] == "unknown" and not evidence.get("gaps"):
+            evidence["gaps"] = ["outcome"]
+            run["stop_reason"] = run.get("stop_reason") or "trial evidence incomplete"
         if not evidence or evidence_digest(path.parent / item["id"]) == evidence.get("evidence_sha256"):
             continue
         if run.get("stop_reason") in (None, "goal reached", "pilot repair verified"):

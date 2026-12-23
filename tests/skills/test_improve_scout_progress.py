@@ -732,3 +732,31 @@ def test_IM_004_review_decisions_preserve_misses_without_stopping_round(run, dec
     assert saved["rounds"][0]["misses"] == ([] if success else ["rice"])
     assert saved["stop_reason"] is None
     assert saved["next_benchmark"] == "current-events"
+
+
+@pytest.mark.parametrize("fields", [{}, {"outcome": "private_canary"}, {"outcome": ["completed"]}])
+def test_IM_004_unrecognized_report_outcome_stops_spending(progress, run, monkeypatch, fields):
+    def collect(environment, receipt, out, request):
+        receipt["mission_id"] = progress.trial.mission_id((out / "mission.stderr").read_text())
+        progress.trial.save(out / "report.json", {"mission_id": receipt["mission_id"], "goal": request, **fields})
+
+    monkeypatch.setattr(progress.trial, "collect_report", collect)
+    run.command("start", "--mode", "goal")
+    run.control.write_text('{"exit_code": 1}')
+    result = run.command("trial", "--seconds", 10, rc=1)
+    execution = result["trials"][0]["execution"]
+    assert (execution["exit_code"], execution["cleanup"], execution["outcome"]) == (1, "verified", "unknown")
+    assert execution["gaps"] == ["outcome"]
+    assert "private_canary" not in json.dumps(result)
+    assert result["stop_reason"] == "trial evidence incomplete"
+    assert run.review()["phase"] == "stopped"
+    path = run.directory / "run.json"
+    legacy = json.loads(path.read_text())
+    legacy["trials"][0]["execution"]["gaps"] = []
+    legacy["stop_reason"] = None
+    path.write_text(json.dumps(legacy))
+    resumed = run.command("resume", rc=1)
+    assert resumed["stop_reason"] == "trial evidence incomplete"
+    assert resumed["trials"][0]["execution"]["gaps"] == ["outcome"]
+    run.command("trial", "--seconds", 10, rc=1)
+    assert len(run.missions.read_text().splitlines()) == 1

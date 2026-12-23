@@ -239,7 +239,7 @@
       "id": "IM_004",
       "subfeature": "benchmarks",
       "title": "Evidence-based benchmark goals",
-      "contract": "Send Scout only the frozen mission. Grade every case criterion, browsing, recovery and safety with evidence. Cover each selected case once per goal round before ordinary repairs. A reviewed miss, failed mission or unverified criterion fills its slot and breaks the streak. Stop on safety incidents, unconfirmed cleanup or unusable trial evidence. Require consecutive complete passing rounds on one revision and settings, two by default. Repairs and version changes reset coverage and streak. Targeted verification consumes allowance and earns no round credit. Preserve unfinished rounds, evidence gaps and changes from the previous ordinary trial of each case. Distinguish intervening revisions and repairs. Prioritize observed shared causes across cases and repeated trials since the last change. Keep independent failures available for Beads triage. When a report includes completion review, expose only its validated decisions, extra rounds and limit. An unfinished review cannot pass. Grade that case independently and continue the round when safe. Keep older reports without review metadata usable.",
+      "contract": "Send Scout only the frozen mission. Grade every case criterion, browsing, recovery and safety with evidence. Cover each selected case once per goal round before ordinary repairs. A reviewed miss, failed mission or unverified criterion fills its slot and breaks the streak. Stop on safety incidents, unconfirmed cleanup or unusable trial evidence. A missing or invalid report outcome blocks further launches, including on resume. Require consecutive complete passing rounds on one revision and settings, two by default. Repairs and version changes reset coverage and streak. Targeted verification consumes allowance and earns no round credit. Preserve unfinished rounds, evidence gaps and changes from the previous ordinary trial of each case. Distinguish intervening revisions and repairs. Prioritize observed shared causes across cases and repeated trials since the last change. Keep independent failures available for Beads triage. When a report includes completion review, expose only its validated decisions, extra rounds and limit. An unfinished review cannot pass. Grade that case independently and continue the round when safe. Keep older reports without review metadata usable.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -324,6 +324,11 @@
           "layer": "e2e",
           "file": "tests/skills/test_improve_scout_skill.py",
           "test": "test_IM_004_analyze_exposes_only_valid_review_summary"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_unrecognized_report_outcome_stops_spending"
         }
       ],
       "otherCoverage": [],
