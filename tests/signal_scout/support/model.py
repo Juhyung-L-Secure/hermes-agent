@@ -26,6 +26,9 @@ class FakeSession:
     def abandon(self, parent_tid, reason):
         pass
 
+    def watch_crashes(self, control, on_terminal):
+        pass
+
     def take_page_observation(self):
         return None
 

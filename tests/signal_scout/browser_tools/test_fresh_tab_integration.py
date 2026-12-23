@@ -25,7 +25,7 @@ from websockets.sync.client import connect
 mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
 crashes = []
 
-def crash(target):
+def crash(target, *, blank=False):
     with connect(browser.endpoint, proxy=None, open_timeout=5, close_timeout=1) as observer:
         deadline = time.monotonic() + 10
         events = []
@@ -59,7 +59,7 @@ def crash(target):
         command('Target.setDiscoverTargets', {'discover': True})
         sid = command('Target.attachToTarget', {'targetId': target, 'flatten': True})['sessionId']
         command('Inspector.enable', session=sid)
-        ready = 'window.fixtureReady === true' if target == tab else 'location.href === "about:blank"'
+        ready = 'location.href === "about:blank"' if blank else 'window.fixtureReady === true'
         while True:
             state = command('Runtime.evaluate', {
                 'expression': 'document.readyState === "complete" && ' + ready, 'returnByValue': True}, sid)
@@ -86,6 +86,8 @@ with Browser(config) as browser:
     created, effects = [], []
     original = g._CDP.command
     def command(self, method, params=None, session=None, **kwargs):
+        if outcome != 'healthy-sibling' and not crashes and method == 'Page.getFrameTree' and kwargs.get('root_target') == tab:
+            crash(tab)
         if method.startswith('Input.'):
             effects.append(params.get('type', method))
         if method in {'Page.reload', 'Page.navigateToHistoryEntry'}:
@@ -96,7 +98,7 @@ with Browser(config) as browser:
         if method == 'Target.createTarget':
             created.append((result['targetId'], params['url']))
         if outcome != 'fresh-tab' and method == 'Target.attachToTarget' and (params['targetId'], 'about:blank') in created:
-            crash(params['targetId'])
+            crash(params['targetId'], blank=True)
         if method == 'Input.dispatchMouseEvent' and params['type'] == 'mouseReleased':
             crash(tab)
         return result
@@ -111,7 +113,6 @@ with Browser(config) as browser:
                 assert failed['execution_started'] is True and failed['data']['operation']['action_acknowledged'] is True, failed
                 assert effects == ['mousePressed', 'mouseReleased'], effects
             else:
-                crash(tab)
                 failed = action('snapshot')
                 assert failed['execution_started'] is False and effects == [], (failed, effects)
             assert failed['status'] == 'incomplete', failed
@@ -150,6 +151,15 @@ with Browser(config) as browser:
             stale = action('click', ref=old_ref)
             assert stale['status'] == 'rejected' and stale['execution_started'] is False, stale
             assert effects == expected_effects, effects
+        if replace:
+            replacement_tab = gate._selected
+            crash(replacement_tab)
+            deadline = time.monotonic() + 15
+            while gate._selected == replacement_tab:
+                assert time.monotonic() < deadline, 'No idle recovery after browser replacement'
+                time.sleep(.02)
+            assert browser.generation == 2
+            assert browser.observe_selected_page(3)['url'] == 'about:blank'
 ''', *server.scout_options(), run=run, timeout=180)
         replaced = outcome == 'owned-replacement'
         assert len(server._receipts) == int(replaced)

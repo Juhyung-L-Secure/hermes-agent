@@ -90,6 +90,9 @@ class Chromium:
                 return {'result': {'objectId': 'doc'}}
             if params['expression'] == 'document.readyState':
                 return {'result': {'value': 'loading'}}
+            if params['expression'] == 'globalThis.__scoutPageChanges?.()':
+                return {'result': {'value': {'id': tab, 'sequence': 0, 'records': [],
+                                             'blank': self.pages[tab] == 'about:blank'}}}
             return {'result': {'value': self.marker}}
         if method == 'DOM.describeNode':
             return {'node': {'backendNodeId': 4}}

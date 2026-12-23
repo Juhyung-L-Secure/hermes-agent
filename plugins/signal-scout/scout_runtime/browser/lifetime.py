@@ -10,6 +10,7 @@ from agent.deadline import run_bounded_sync
 from tools.interrupt import is_thread_interrupted, set_interrupt
 
 from ._errors import ActionRejected, BrowserFailure, ControlUnavailable, RequestRevoked, OwnershipFailure
+from .crashes import Crash, CrashNotice
 from .facts import CommandTicket, EffectFacts, Intent, RendererCheck, RendererState
 from .observation import PAGE_OBSERVATION, UNAVAILABLE, PageObservation, collect_page
 from .sandbox import verify_sandbox
@@ -241,6 +242,9 @@ class BrowserRequests:
     def __init__(self, session):
         self.session = session
         self.lock = threading.RLock()
+        self.settled = threading.Condition(self.lock)
+        self.monitor = None
+        self.crash_notice = None
         self.active = None
         self.idle = None
         self.closed = False
@@ -267,8 +271,11 @@ class BrowserRequests:
         with self.lock:
             self.closed = True
             active = self.active
+            self.settled.notify_all()
         if active is not None:
             active.revoke()
+        if self.monitor is not None:
+            self.monitor.stop()
         self.session.close()
 
     def disconnect_idle(self, authority=None):
@@ -432,10 +439,23 @@ class BrowserRequests:
     def dispatch(self, proposal, *, call_id='', on_terminal=None):
         root = self.session
         policy = root._browser.settings['browser']
+        crash = isinstance(proposal, Crash)
         with self.lock:
+            if crash:
+                if proposal.generation != root._browser.generation:
+                    return
+                self.settled.wait_for(lambda: self.active is None or self.closed)
+                if (self.closed or self.monitor.control.check() != 'research'
+                        or (proposal.generation, proposal.target) != (root._browser.generation, root._selected)
+                        or self.unavailable_page == (proposal.generation, proposal.target)
+                        or self.use is not BrowserUse.READY or self.replacement_required or self.remote_pending):
+                    return
             self._settle_lifecycle()
             if self.closed:
                 return root._result('fatal', 'Browser binding is closing or closed.')
+            if (not crash and proposal is not PAGE_OBSERVATION and self.crash_notice
+                    and self.use is not BrowserUse.UNCONTAINED):
+                return root._result('rejected', 'The selected tab crashed. Wait for the new page observation.')
             if self.active is not None:
                 if not self.active.revoked.is_set():
                     return root._result('rejected', 'Another browser request is active.')
@@ -468,6 +488,8 @@ class BrowserRequests:
                 authority.check()
                 if self.use is BrowserUse.UNCONTAINED:
                     prepared, result = None, private._result('fatal', 'Browser execution containment failed.')
+                elif crash:
+                    prepared, result = None, self._handle_crash(private, authority)
                 elif proposal is PAGE_OBSERVATION:
                     prepared, result = None, self._observe_page(private, authority)
                 else:
@@ -582,8 +604,9 @@ class BrowserRequests:
                         self.use = BrowserUse.READY
                     root._refs, root._selected = private._refs, private._selected
                     root._page_cursor = private._page_cursor
-                    self.unavailable_page = ((root._browser.generation, root._selected)
-                        if result['data'].get('recovery', {}).get('kind') == 'page_unavailable' else None)
+                    if proposal is not PAGE_OBSERVATION:
+                        self.unavailable_page = ((root._browser.generation, root._selected)
+                            if result['data'].get('recovery', {}).get('kind') == 'page_unavailable' else None)
             result = self._finish(private, authority, result, on_terminal=notify_stop)
         except RequestRevoked:
             authority.revoke()
@@ -619,6 +642,15 @@ class BrowserRequests:
                         stop_sent.set()
                         stop_at_detach = True
                     self.active = None
+                    self.settled.notify_all()
+                    if not self.closed and not authority.revoked.is_set() and not failed_at_detach:
+                        if crash and result['status'] != 'success':
+                            self.crash_notice = CrashNotice.after(result, self.crash_notice)
+                            self.monitor.control.accept(result)
+                            _log(logging.WARNING, 'Scout tab crash recovery: %s', self.crash_notice.message)
+                        elif proposal is PAGE_OBSERVATION and self.crash_notice:
+                            result['data']['crash_notice'] = self.crash_notice.message
+                            self.crash_notice = None
             if discard is not None:
                 def discard_transport():
                     try:
@@ -648,6 +680,19 @@ class BrowserRequests:
                         'browser_use': 'uncontained', 'mission': 'stop', 'allowed_operations': [],
                         'operational_failure': True}}}
         return result
+
+    def _handle_crash(self, private, authority):
+        if private._browser.recovery is not None:
+            result = self._owner_status(private, authority)
+            if result is not None:
+                return result
+        # A navigation can restore the same target before we read its earlier crash event.
+        if self._renderer_check(private, authority).state is RendererState.RESPONSIVE:
+            return private._result('success')
+        self._borrow(private, authority)
+        failed = private._result('incomplete', 'The selected tab crashed.',
+                                 data={'failure': {'kind': 'renderer_crash'}})
+        return self._recover_page(private, authority, failed, 'crashed')
 
     def _observe_page(self, private, authority):
         if self.use is not BrowserUse.READY:
@@ -734,8 +779,9 @@ class BrowserRequests:
         return RendererCheck(RendererState.INCONCLUSIVE)
 
     def _recover_page(self, private, authority, failed, issue):
-        private._cdp.abort()
-        private._cdp = None
+        if private._cdp is not None:
+            private._cdp.abort()
+            private._cdp = None
         selected = private._selected
         check = (RendererCheck(RendererState.UNRESPONSIVE, selected) if issue == 'crashed'
                  else self._renderer_check(private, authority))

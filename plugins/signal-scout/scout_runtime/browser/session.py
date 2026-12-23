@@ -177,25 +177,36 @@ class BrowserSession:
         self._page_cursor = None
 
 
-    def request(self, proposal, *, call_id='', on_terminal=None):
+    def _request_owner(self):
         from .lifetime import BrowserRequests
 
         if self._requests is None:
             self._requests = BrowserRequests(self)
-        return self._requests.dispatch(proposal, call_id=call_id, on_terminal=on_terminal)
+        return self._requests
+
+    def watch_crashes(self, control, on_terminal):
+        from .crashes import CrashMonitor
+
+        owner = self._request_owner()
+        owner.monitor = CrashMonitor(owner, control, on_terminal)
+        owner.monitor.start()
+
+    def request(self, proposal, *, call_id='', on_terminal=None):
+        return self._request_owner().dispatch(proposal, call_id=call_id, on_terminal=on_terminal)
 
     def take_page_observation(self):
-        from .lifetime import BrowserRequests
         from .observation import PAGE_OBSERVATION, PageObservation, UNAVAILABLE
 
         if self._terminal:
             return None
-        if self._requests is None:
-            self._requests = BrowserRequests(self)
-        result = self._requests.dispatch(PAGE_OBSERVATION)
-        if result['status'] != 'success':
-            return PageObservation(note=UNAVAILABLE, failure=result)
-        return result['data'].get('page_observation')
+        result = self._request_owner().dispatch(PAGE_OBSERVATION)
+        page = (result['data'].get('page_observation') if result['status'] == 'success'
+                else PageObservation(note=UNAVAILABLE, failure=result))
+        notice = result['data'].get('crash_notice')
+        if notice:
+            page = page or PageObservation()
+            return replace(page, note=' '.join(filter(None, (notice, page.note))))
+        return page
 
 
     def abandon(self, parent_tid, reason):

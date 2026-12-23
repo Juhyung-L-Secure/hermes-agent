@@ -142,6 +142,8 @@ def bind_browser(session, *, on_fatal, action_reference, control=None):
     if control is not None:
         control.browser = session
     try:
+        if control is not None and control.check() == 'research':
+            session.watch_crashes(control, lambda authority: _stop(binding, binding.sequence, None, authority))
         yield
     finally:
         with _binding_lock:
