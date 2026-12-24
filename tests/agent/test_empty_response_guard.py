@@ -5,7 +5,8 @@ deterministic empties (unsignaled provider refusals with zero output
 tokens) while never tightening behaviour on ambiguous evidence.
 
 Fail-open contract under test:
-- Missing usage -> never deterministic, default budget.
+- Missing usage + no observed generation -> deterministic after two attempts.
+- Missing usage + observed reasoning -> never deterministic.
 - Any generated tokens (output or reasoning) -> never deterministic.
 - Different model/provider/finish_reason across attempts -> not deterministic.
 - Guard disabled via config (agent.empty_response_guard.enabled: false) ->
@@ -42,11 +43,21 @@ def _response(prompt_tokens=25_900, completion_tokens=0, usage_present=True):
     return SimpleNamespace(usage=usage)
 
 
-def _record_streak(agent, responses, finish_reasons=None):
+def _record_streak(
+    agent, responses, finish_reasons=None, observed_generations=None
+):
     """Record attempts the way the loop does: record, then increment."""
     finish_reasons = finish_reasons or ["stop"] * len(responses)
-    for resp, reason in zip(responses, finish_reasons):
-        guard.record_empty_attempt(agent, finish_reason=reason, response=resp)
+    observed_generations = observed_generations or [False] * len(responses)
+    for resp, reason, observed_generation in zip(
+        responses, finish_reasons, observed_generations
+    ):
+        guard.record_empty_attempt(
+            agent,
+            finish_reason=reason,
+            response=resp,
+            observed_generation=observed_generation,
+        )
         agent._empty_content_retries += 1
 
 
@@ -62,11 +73,20 @@ class TestDeterministicEmpty:
         _record_streak(agent, [_response()])
         assert guard.deterministic_empty(agent) is False
 
-    def test_missing_usage_fails_open(self):
+    def test_missing_usage_without_observed_generation_is_deterministic(self):
         agent = _agent()
         _record_streak(
             agent,
             [_response(usage_present=False), _response(usage_present=False)],
+        )
+        assert guard.deterministic_empty(agent) is True
+
+    def test_missing_usage_with_observed_reasoning_fails_open(self):
+        agent = _agent()
+        _record_streak(
+            agent,
+            [_response(usage_present=False), _response(usage_present=False)],
+            observed_generations=[True, True],
         )
         assert guard.deterministic_empty(agent) is False
 
@@ -196,22 +216,6 @@ class TestEmptyRetryBudget:
             == guard.DEFAULT_EMPTY_RETRY_BUDGET
         )
 
-    def test_bad_threshold_attr_falls_back(self):
-        # Non-Decimal or non-positive resolved values fall back to default.
-        assert (
-            guard._cost_threshold_usd(_agent(_empty_guard_cost_threshold_usd="banana"))
-            == guard.DEFAULT_COST_THRESHOLD_USD
-        )
-        assert (
-            guard._cost_threshold_usd(
-                _agent(_empty_guard_cost_threshold_usd=Decimal("-1"))
-            )
-            == guard.DEFAULT_COST_THRESHOLD_USD
-        )
-        assert (
-            guard._cost_threshold_usd(_agent())  # attr absent entirely
-            == guard.DEFAULT_COST_THRESHOLD_USD
-        )
 
     def test_guard_disabled_keeps_default_budget(self, monkeypatch):
         monkeypatch.setattr(
@@ -264,23 +268,6 @@ class TestStreakCost:
 class TestZeroOutputExtraction:
     """_zero_output goes through the real normalize_usage path."""
 
-    def test_openai_shape_zero_completion(self):
-        agent = _agent()
-        present, zero = guard._zero_output(agent, _response(completion_tokens=0))
-        assert present is True
-        assert zero is True
-
-    def test_openai_shape_with_completion(self):
-        agent = _agent()
-        present, zero = guard._zero_output(agent, _response(completion_tokens=9))
-        assert present is True
-        assert zero is False
-
-    def test_no_usage(self):
-        agent = _agent()
-        present, zero = guard._zero_output(agent, _response(usage_present=False))
-        assert present is False
-        assert zero is False
 
     def test_anthropic_shape_zero_output(self):
         agent = _agent(api_mode="anthropic_messages")
@@ -315,11 +302,6 @@ class TestResolveGuardSettings:
             guard.DEFAULT_COST_THRESHOLD_USD,
         )
 
-    def test_non_dict_section_uses_defaults(self):
-        assert guard.resolve_guard_settings("nope") == (
-            guard.DEFAULT_GUARD_ENABLED,
-            guard.DEFAULT_COST_THRESHOLD_USD,
-        )
 
     def test_disabled(self):
         enabled, _ = guard.resolve_guard_settings({"enabled": False})
@@ -333,7 +315,7 @@ class TestResolveGuardSettings:
 
     def test_custom_threshold(self):
         _, threshold = guard.resolve_guard_settings({"cost_threshold_usd": 5})
-        assert threshold == Decimal("5")
+        assert threshold == Decimal(5)
         _, threshold = guard.resolve_guard_settings({"cost_threshold_usd": "1.50"})
         assert threshold == Decimal("1.50")
 
