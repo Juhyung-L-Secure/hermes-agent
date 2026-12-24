@@ -35,7 +35,8 @@ def cli_images(tmp_path_factory, scout_stack):
         "RUN python -c " + __import__("shlex").quote("from pathlib import Path; Path('/var/lib/scout/auth.json').write_text(" + repr(json.dumps(auth)) + ")") + "\n")
     lifecycle.checked(["docker", "build", "-q", "-t", image, str(directory)], timeout=120)
     override = directory / "images.yaml"
-    override.write_text("services:\n  scout:\n    image: " + image + "\n    volumes: !override\n"
+    override.write_text("services:\n  scout:\n    image: " + image + "\n"
+        "    extra_hosts:\n      discord.com: 127.0.0.1\n    volumes: !override\n"
         "      - " + volume + ":/var/lib/scout\n      - scout-logs:/var/lib/scout/logs\nvolumes:\n  " + volume + ":\n    labels:\n      io.signal-scout.fixture: " + owner + "\n")
     image_id = lifecycle.checked(["docker", "image", "inspect", image, "--format", "{{.Id}}"])
     expected = {scout_stack.environment.volume(name) for name in ("scout-auth", "scout-logs")}
@@ -89,11 +90,11 @@ def receipt(directory, result):
     (directory / "exit.txt").write_text(str(result.returncode) + "\n")
 
 
-def wait_for_text(child, text, prefix=""):
+def wait_for_text(child, text, prefix="", *, timeout=60):
     selector = selectors.DefaultSelector()
     selector.register(child.stderr, selectors.EVENT_READ)
     lines = [prefix]
-    deadline = time.monotonic() + 60
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         assert child.poll() is None, "Mission exited before expected progress\n" + "".join(lines)
         for key, _ in selector.select(timeout=0.2):
@@ -104,5 +105,5 @@ def wait_for_text(child, text, prefix=""):
     raise AssertionError("Mission never reached expected progress\n" + "".join(lines))
 
 
-def wait_pending(child):
-    return wait_for_text(child, "Scout model working (step 1).")
+def wait_pending(child, *, timeout=60):
+    return wait_for_text(child, "Scout model working (step 1).", timeout=timeout)

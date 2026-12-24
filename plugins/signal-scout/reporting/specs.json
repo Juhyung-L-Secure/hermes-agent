@@ -303,6 +303,124 @@
       ],
       "otherCoverage": [],
       "blocker": ""
+    },
+    {
+      "id": "RP_039",
+      "subfeature": "discord",
+      "title": "Send saved dashboards and the final report to Discord",
+      "contract": "When the operator configures Discord, a foreground mission sends each saved periodic dashboard to the configured channel on the existing reporting schedule. After saving the final report, Scout sends the outcome and attaches the complete report.md for completed, incomplete, failed or cancelled research. A short mission can send just the final report. Delivery is best effort. When delivery falls behind, a newer update can replace a pending dashboard and the final report takes priority. A slow or failed send cannot block research, prevent a local save, change the mission result or keep shutdown waiting indefinitely. Scout reports delivery failures to the operator without exposing credentials. Abrupt termination can prevent delivery.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord.py",
+          "test": "test_RP_039_RP_040_fixed_post_preserves_bytes_and_suppresses_mentions"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord.py",
+          "test": "test_RP_039_final_delivery_only_after_save_and_failure_never_changes_result"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord.py",
+          "test": "test_RP_039_host_expiry_and_cancellation_leave_time_for_log_drains"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord.py",
+          "test": "test_RP_039_active_dashboard_can_finish_before_the_final"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord.py",
+          "test": "test_RP_039_RP_040_stalled_dashboard_gives_way_to_final_and_hides_process_output"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord.py",
+          "test": "test_RP_039_cancellation_deadline_stops_a_stalled_final"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_030_RP_036_actual_cancel_and_model_failure_save_truthful_terminal_reports"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "RP_040",
+      "subfeature": "discord",
+      "title": "Keep Discord delivery under operator control",
+      "contract": "Discord delivery requires the operator's bot token and a channel ID. Without them, reporting stays local. Scout keeps the token out of model input, browser processes, command arguments, reports and logs. Research content cannot change the destination, trigger Discord mentions or select files to upload. Delivery uses only the current mission's saved reports and adds no model calls or tools.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord.py",
+          "test": "test_RP_040_local_settings_never_expand_or_inherit_tokens"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord.py",
+          "test": "test_RP_040_only_regular_settings_files_need_dotenv"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord.py",
+          "test": "test_RP_040_only_operator_missions_in_this_checkout_can_read_credentials"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord.py",
+          "test": "test_RP_040_mission_captures_recipient_before_browser_startup"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord.py",
+          "test": "test_RP_040_invalid_destination_keeps_research_local_and_unknown_fields_fail"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord.py",
+          "test": "test_RP_039_RP_040_fixed_post_preserves_bytes_and_suppresses_mentions"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord.py",
+          "test": "test_RP_040_discord_redirect_cannot_forward_a_report"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord.py",
+          "test": "test_RP_039_RP_040_stalled_dashboard_gives_way_to_final_and_hides_process_output"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_030_RP_036_actual_cancel_and_model_failure_save_truthful_terminal_reports"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
     }
   ]
 }

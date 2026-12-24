@@ -1,43 +1,151 @@
+from base64 import b64decode
+from email import policy
+from email.parser import BytesParser
 import json
+import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
+import sys
 
 import yaml
 
-from tests.signal_scout.support.mission import assert_clean, receipt, wait_pending
+from tests.signal_scout.support.mission import CLI, assert_clean, receipt, wait_pending
 from tests.signal_scout.support.browser import IMPORT
+from tests.signal_scout.support.stack import lifecycle
 
 
 def _saved(stack, cli_images):
     code = """import json
 from pathlib import Path
 root=Path('/var/lib/scout/signal-scout/missions')
-print(json.dumps({p.name: {str(f.relative_to(p)): f.read_text() for f in p.rglob('*') if f.is_file()} for p in (root.iterdir() if root.exists() else [])}))
+missions = {p.name: {str(f.relative_to(p)): f.read_bytes().decode() for f in p.rglob('*') if f.is_file()} for p in (root.iterdir() if root.exists() else [])}
+posts = Path('/var/lib/scout/discord.jsonl')
+print(json.dumps([missions, [json.loads(line) for line in posts.read_text().splitlines()] if posts.exists() else []]))
 """
     return json.loads(stack.compose('run', '--rm', '--no-deps', '-T', '--entrypoint', 'python',
         'scout', '-c', code, compose_command=[*stack.compose_command, '-f', str(cli_images)]))
 
 
+def _discord_cli(stack, cli_images, tmp_path, config, channel='123'):
+    launcher = shutil.copy(CLI, tmp_path)
+    (tmp_path / '.env.local').write_text('DISCORD_BOT_TOKEN=offline-discord-fixture\n')
+    settings = tmp_path / '.config/signal-scout/config.yaml'
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(yaml.safe_dump({'platforms': {'discord': {'home_channel': {'chat_id': channel}}}}))
+    env = dict(os.environ, HOME=str(tmp_path), PYTHONPATH=str(CLI.parent))
+    wrapper = """import json, runpy, sys
+from dataclasses import replace
+from environment import ScoutEnvironment
+from pathlib import Path
+launcher, config, *files = map(Path, json.loads(sys.argv.pop(1)))
+resolve = ScoutEnvironment.resolve
+def controlled(*args, **kwargs):
+    return replace(resolve(*args, **kwargs), config_path=config, compose_files=tuple(files))
+ScoutEnvironment.resolve = controlled
+runpy.run_path(str(launcher), run_name='__main__')
+"""
+    paths = [launcher, config, *stack.browser_compose_files, cli_images]
+    command = [sys.executable, '-c', wrapper, json.dumps(paths, default=str)]
+    if stack.environment.path:
+        command.extend(['--environment', str(stack.environment.path)])
+    return command, env
+
+
+def _assert_discord(posts, files, outcome, console, channel='123'):
+    assert 'offline-discord-fixture' not in console + json.dumps(files)
+    assert posts
+    for post in posts:
+        assert post['authorized'] and post['method'] == 'POST'
+        assert post['url'] == f'https://discord.com/api/v10/channels/{channel}/messages'
+    *updates, report = posts
+    dashboards = [json.loads(b64decode(post['body'])) for post in updates]
+    saved = (text for name, text in sorted(files.items()) if name.startswith('periodic/') and name.endswith('.md'))
+    for dashboard in dashboards:
+        assert dashboard['content'] in saved
+    header = f"Content-Type: {report['content_type']}\r\n\r\n".encode()
+    message = BytesParser(policy=policy.default).parsebytes(header + b64decode(report['body']))
+    assert message.get_content_type() == 'multipart/form-data'
+    parts = {part.get_param('name', header='content-disposition'): part for part in message.iter_parts()}
+    assert len(message.get_payload()) == 2
+    assert set(parts) == {'payload_json', 'files[0]'}
+    assert parts['files[0]'].get_filename() == 'report.md'
+    assert parts['files[0]'].get_payload(decode=True) == files['report.md'].encode()
+    caption = json.loads(parts['payload_json'].get_payload(decode=True))
+    assert outcome in caption['content'].lower()
+    for payload in [*dashboards, caption]:
+        assert payload['allowed_mentions'] == {'parse': []}
+        assert payload['flags'] & 4
+
+
+def _assert_private_containers(stack):
+    runs = []
+    for service, label in [('scout', 'io.signal-scout.mission-run'), ('browser', 'io.signal-scout.browser-run')]:
+        identifier = lifecycle.checked(['docker', 'ps', '-q', '--no-trunc',
+            '--filter', 'label=com.docker.compose.project=' + stack.project,
+            '--filter', 'label=com.docker.compose.service=' + service, '--filter', 'label=' + label])
+        config = lifecycle.checked(['docker', 'inspect', '--format', '{{json .Config}}', identifier])
+        assert 'offline-discord-fixture' not in config
+        runs.append(json.loads(config)['Labels'][label])
+    assert runs[0] == runs[1]
+
+
+def _run_cli(command, env, *, cancel_stack=None):
+    child = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, start_new_session=True)
+    prefix = ''
+    try:
+        if cancel_stack is not None:
+            prefix = wait_pending(child, timeout=180)
+            _assert_private_containers(cancel_stack)
+            child.send_signal(signal.SIGINT)
+        output, error = child.communicate(timeout=240)
+        return subprocess.CompletedProcess(command, child.returncode, output, prefix + error)
+    finally:
+        if child.poll() is None:
+            child.send_signal(signal.SIGINT)
+            child.communicate(timeout=120)
+
+
 def test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions(cli_stack, cli_images, tmp_path):
-    """RP_037 RP_038"""
-    stack, command, _counts, _baseline = cli_stack
+    """RP_037 RP_038 RP_039 RP_040"""
+    stack, _command, _counts, _baseline = cli_stack
     config = yaml.safe_load(stack.browser_config_path.read_bytes())
     review_limit = 5
     config['scout_mission']['max_review_rounds'] = review_limit
-    config['scout_reporting'] = {'interval_seconds': 0.1, 'page_timeout_seconds': 0.2, 'shutdown_timeout_seconds': 2}
+    config['scout_reporting']['interval_seconds'] = 2
     operating_file = tmp_path / 'reporting.yaml'
     operating_file.write_text(yaml.safe_dump(config))
-    command = list(command)
-    command[command.index('--config') + 1] = str(operating_file)
-    result = subprocess.run([*command, 'CLI fixture reporting'], text=True, capture_output=True, timeout=120)
+    command, env = _discord_cli(stack, cli_images, tmp_path, operating_file)
+    before, previous = _saved(stack, cli_images)
+    offsets = stack.exec_proxy("""
+from pathlib import Path
+print({p.stat().st_ino: p.stat().st_size for p in Path('/var/log/scout').glob('agent.log*')})
+""")
+    result = _run_cli([*command, 'CLI fixture reporting'], env)
     receipt(tmp_path, result)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == 'Controlled rice findings. Irrigation and cultivation supported staple use.'
     assert 'Current page:' in result.stderr and 'Operational health:' in result.stderr
-    first = _saved(stack, cli_images)
-    assert len(first) == 1
-    first_id, files = next(iter(first.items()))
+    assert 'Discord dashboard delivery unconfirmed' in result.stderr
+    assert 'private fixture rejection' not in result.stderr
+    stack.exec_proxy(f"""
+from pathlib import Path
+offsets = {offsets}
+current = []
+for path in Path('/var/log/scout').glob('agent.log*'):
+    with path.open('rb') as stream:
+        stream.seek(offsets.get(path.stat().st_ino, 0))
+        current.append(stream.read())
+assert any(b'Discord dashboard delivery unconfirmed' in data for data in current)
+assert all(b'offline-discord-fixture' not in data and b'private fixture rejection' not in data for data in current)
+""")
+    first, posts = _saved(stack, cli_images)
+    first_id, = first.keys() - before.keys()
+    files = first[first_id]
+    assert len(posts) - len(previous) >= 2
+    _assert_discord(posts[len(previous):], files, 'completed', result.stdout + result.stderr)
     final = json.loads(files['report.json'])
     assert final['outcome'] == 'completed' and final['goal'] == 'CLI fixture reporting'
     assert final['dashboard']['operational_health'] == {
@@ -66,11 +174,12 @@ def test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retaine
     assert any(all(line in text.splitlines() for line in expected_text) for text in snapshots)
     assert '## References' not in files['report.md'] and '## Sources' not in files['report.md']
     assert_clean(stack)
-    second = subprocess.run([*command, 'CLI fixture blocked'], text=True, capture_output=True, timeout=120)
+    second = _run_cli([*command, '--no-discord', 'CLI fixture blocked'], env)
     assert second.returncode == 1, second.stderr
-    saved = _saved(stack, cli_images)
-    assert len(saved) == 2 and saved[first_id] == files
-    second_files = next(value for key, value in saved.items() if key != first_id)
+    saved, after = _saved(stack, cli_images)
+    assert after == posts and saved[first_id] == files
+    second_id, = saved.keys() - first.keys()
+    second_files = saved[second_id]
     blocked = json.loads(second_files['report.json'])
     assert blocked['outcome'] == 'incomplete'
     assert blocked['dashboard']['completion_review']['decisions'] == ['partial']
@@ -79,34 +188,28 @@ def test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retaine
 
 
 def test_RP_030_RP_036_actual_cancel_and_model_failure_save_truthful_terminal_reports(cli_stack, cli_images, tmp_path):
-    stack, command, _counts, _baseline = cli_stack
-    before = set(_saved(stack, cli_images))
-    child = subprocess.Popen([*command, 'CLI fixture cancel'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             text=True, start_new_session=True)
-    prefix = ''
-    try:
-        prefix = wait_pending(child)
-        child.send_signal(signal.SIGINT)
-        output, error = child.communicate(timeout=30)
-        assert child.returncode == 130 and output == '', prefix + error
-        receipt(tmp_path, subprocess.CompletedProcess(command, child.returncode, output, prefix + error))
-    finally:
-        if child.poll() is None:
-            child.send_signal(signal.SIGINT)
-            child.communicate(timeout=30)
-    saved = _saved(stack, cli_images)
-    added = set(saved) - before
-    assert len(added) == 1
-    value = json.loads(saved[added.pop()]['report.json'])
+    """RP_039 RP_040"""
+    stack, _command, _counts, _baseline = cli_stack
+    command, env = _discord_cli(stack, cli_images, tmp_path, stack.browser_config_path)
+    before, previous = _saved(stack, cli_images)
+    cancelled = _run_cli([*command, 'CLI fixture cancel'], env, cancel_stack=stack)
+    receipt(tmp_path, cancelled)
+    assert cancelled.returncode == 130 and cancelled.stdout == '', cancelled.stderr
+    saved, posts = _saved(stack, cli_images)
+    added, = saved.keys() - before.keys()
+    _assert_discord(posts[len(previous):], saved[added], 'cancelled', cancelled.stderr)
+    value = json.loads(saved[added]['report.json'])
     assert value['outcome'] == 'cancelled' and value['findings'] == 'No completed findings available.'
     assert value['dashboard']['operational_health']['model_calls'] <= 1
-    before = set(saved)
-    result = subprocess.run([*command, 'CLI fixture startupfail'], text=True, capture_output=True, timeout=120)
+    command, env = _discord_cli(stack, cli_images, tmp_path, stack.browser_config_path, channel='403')
+    result = _run_cli([*command, 'CLI fixture startupfail'], env)
     assert result.returncode == 1, result.stderr
-    saved = _saved(stack, cli_images)
-    added = set(saved) - before
-    assert len(added) == 1
-    final = json.loads(saved[added.pop()]['report.json'])
+    assert any('discord' in line and 'delivery unconfirmed' in line for line in result.stderr.lower().splitlines())
+    assert 'private fixture rejection' not in result.stdout + result.stderr
+    after, rejected = _saved(stack, cli_images)
+    added, = after.keys() - saved.keys()
+    _assert_discord(rejected[len(posts):], after[added], 'incomplete', result.stdout + result.stderr, channel='403')
+    final = json.loads(after[added]['report.json'])
     assert final['outcome'] == 'incomplete'
     assert final['dashboard']['operational_health']['technical_errors'] == 1
     assert final['dashboard']['token_usage']['mission']['status'] == 'unavailable'
@@ -122,13 +225,13 @@ def test_RP_030_cli_interrupted_retry_reports_no_completed_findings(cli_stack, c
     operating_file.write_text(yaml.safe_dump(config))
     command = list(command)
     command[command.index('--config') + 1] = str(operating_file)
-    before = set(_saved(stack, cli_images))
+    before, _ = _saved(stack, cli_images)
     result = subprocess.run([*command, 'CLI fixture interrupted'], text=True, capture_output=True, timeout=120)
     receipt(tmp_path, result)
     assert result.returncode == 1, result.stderr
     assert 'browser result snapshot incomplete' in result.stderr
-    saved = _saved(stack, cli_images)
-    added = set(saved) - before
+    saved, _ = _saved(stack, cli_images)
+    added = saved.keys() - before.keys()
     assert len(added) == 1
     files = saved[added.pop()]
     final = json.loads(files['report.json'])
@@ -145,12 +248,12 @@ def test_RP_030_cli_interrupted_retry_reports_no_completed_findings(cli_stack, c
 def test_RP_034_native_retry_metrics_match_actual_cli_attempts(cli_stack, cli_images, tmp_path):
     """RP_038"""
     stack, command, _counts, _baseline = cli_stack
-    before = set(_saved(stack, cli_images))
+    before, _ = _saved(stack, cli_images)
     result = subprocess.run([*command, 'CLI fixture success'], text=True, capture_output=True, timeout=180)
     receipt(tmp_path, result)
     assert result.returncode == 0, result.stderr
-    saved = _saved(stack, cli_images)
-    added = set(saved) - before
+    saved, _ = _saved(stack, cli_images)
+    added = saved.keys() - before.keys()
     assert len(added) == 1
     final = json.loads(saved[added.pop()]['report.json'])
     assert final['dashboard']['operational_health'] == {

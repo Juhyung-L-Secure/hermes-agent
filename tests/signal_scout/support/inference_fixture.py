@@ -1,6 +1,8 @@
+from base64 import b64encode
 from copy import deepcopy
 import json
 import logging
+from pathlib import Path
 import signal
 import time
 
@@ -75,10 +77,22 @@ def _result(body):
 
 def _send(self, request, **kwargs):
     global _main_calls, _scenario, _retry_body
+    if request.url.host == "discord.com":
+        post = {
+            "method": request.method, "url": str(request.url),
+            "authorized": request.headers.get("Authorization") == "Bot offline-discord-fixture",
+            "content_type": request.headers["Content-Type"], "body": b64encode(request.read()).decode(),
+        }
+        with Path("/var/lib/scout/discord.jsonl").open("a") as stream:
+            stream.write(json.dumps(post) + "\n")
+        if post["content_type"].startswith("application/json") or request.url.path == "/api/v10/channels/403/messages":
+            return httpx.Response(403, json={"message": "private fixture rejection"}, request=request)
+        return httpx.Response(200, json={"id": "123"}, request=request)
     if request.url.host != "chatgpt.com" or request.url.path != "/backend-api/codex/responses":
         if request.url.host in {"127.0.0.1", "localhost"}:
             return _native_send(self, request, **kwargs)
         raise AssertionError("Unexpected external HTTP request in offline CLI fixture")
+    assert b"offline-discord-fixture" not in request.content
     body = json.loads(request.content)
     if not body.get('tools'):
         item, = body['input']
@@ -119,8 +133,6 @@ def _send(self, request, **kwargs):
             logger.exception("fixture native diagnostic")
         if _scenario in {"cancel", "headed"}:
             time.sleep(90)
-        if _scenario == 'reporting':
-            time.sleep(0.3)
         if _scenario in {"fatal", "interrupted"}:
             import importlib
             evidence = importlib.import_module('plugins.signal-scout.scout_runtime.browser.session')
@@ -136,7 +148,6 @@ def _send(self, request, **kwargs):
             adapter._binding.session._permissions['navigate'] = 'blocked'
         return _reply(request, body, [_tool("navigate", {"url": "http://public.test/cli-mission"}, "Read controlled research source")])
     if _scenario == 'reporting':
-        time.sleep(0.25)
         if _main_calls == 2:
             assert _result(body)['status'] == 'success'
             return _reply(request, body, [
@@ -147,6 +158,16 @@ def _send(self, request, **kwargs):
         if _main_calls == 3:
             assert json.loads(_output_text(body, 'blocker-set'))['status'] == 'success'
             assert json.loads(_output_text(body, 'task-write'))['todos'] == _REPORT_TASKS
+            from hermes_cli.plugins import get_plugin_manager
+            reports = get_plugin_manager()._plugins['signal-scout'].module.reporting._binding
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                saved = sorted((reports.directory / 'periodic').glob('*.json'))
+                if len(saved) >= 2 and json.loads(saved[-1].read_text())['tasks'] == _REPORT_TASKS:
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError('No saved dashboard with the active task list')
             return _reply(request, body, [
                 _function_call('scout_report_blocker', 'blocker-clear', {'operation': 'clear', 'key': 'editor-login'}),
                 _function_call('todo', 'task-read', {}),

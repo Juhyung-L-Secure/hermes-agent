@@ -62,7 +62,7 @@ Review and research share the logical request and time limits in `scout_mission`
 
 For local headed debugging, set `browser.mode: headed` in `docker/signal-scout/config.yaml`, then invoke the same mission command. The next run captures that setting without rebuilding images. Chromium stays in its container and opens a native WSLg window. The host resolves the standard `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` environment to an existing WSLg socket. Missing or invalid display fails startup without changing modes. Restore `browser.mode: headless` for production. Headless operation does not require WSLg or a host display.
 
-Select another operating file with `--config /absolute/path/scout.yaml`. Repeated `--compose-file PATH` arguments apply explicit operator overrides in merge order, with the base Compose file first. Each process parses its supplied operating file at entry. Missing or malformed raw settings fail before work. Another active or leftover Scout/browser prevents startup. Host death, SIGKILL, and Docker loss can prevent cleanup. Durable missions, saved stop requests, resume, and Discord remain separate work.
+Select another operating file with `--config /absolute/path/scout.yaml`. Repeated `--compose-file PATH` arguments apply explicit operator overrides in merge order, with the base Compose file first. Each process parses its supplied operating file at entry. Missing or malformed raw settings fail before work. Another active or leftover Scout/browser prevents startup. Host death, SIGKILL, and Docker loss can prevent cleanup. Durable missions, saved stop requests, and resume remain separate work.
 
 ## Mission reports
 
@@ -73,6 +73,27 @@ Periodic reports use `periodic/000001.json` and `periodic/000001.md`, followed b
 The mission-only `scout_report_blocker` tool sets and clears researcher-reported website blockers. Runtime blockers remain code-owned. The final `report.json` and `report.md` record the goal, outcome, stop reason, available findings, and measured totals. Research instructions request findings, conclusions, useful recommendations, and gaps without citations. The formatter preserves the model answer and adds no reference list. Handled cancellation writes known terminal state without another model call.
 
 Configure `scout_reporting.interval_seconds`, `page_timeout_seconds`, and `shutdown_timeout_seconds` in the operating file. Defaults are 900, 2, and 5 seconds. The page observer uses a separate read-only browser connection. File writes replace complete documents independently. Storage failure appears in native logs and stderr. Process or host loss can prevent final output.
+
+### Send reports to Discord
+
+Choose a private text channel whose members can see the research request, page URLs, task list, and findings. Give the bot permission to view the channel, send messages, and attach files. Scout only sends reports. It needs no interactions endpoint or running chat gateway.
+
+1. Use the project's Python environment for the launcher. It includes `python-dotenv`.
+2. In the checkout that launches the mission, put `DISCORD_BOT_TOKEN=your-bot-token` in the ignored file `docker/signal-scout/.env.local`. Keep this file private.
+3. Set the destination in `~/.config/signal-scout/config.yaml`. Replace the example with the channel ID. Leave the ID in quotes.
+
+   ```yaml
+   platforms:
+     discord:
+       home_channel:
+         chat_id: "123456789012345678"
+   ```
+
+4. Run a foreground mission as usual. For a named worker, use its own `--environment` file. Use `--no-discord` for a local-only mission. Runs with an explicit `--compose-file` also stay local.
+
+The first dashboard is due after 15 minutes by default. If a dashboard is too long for one message, Scout attaches the full Markdown. A mission that finishes sooner sends only the outcome and `report.md`. Handled cancellations, failures, and incomplete missions also send their saved final reports.
+
+Scout saves each report before sending it. If delivery falls behind, Scout keeps the newest pending dashboard and gives the final report priority. All saved dashboards stay on disk. If Discord rejects a message or times out, check stderr and read the saved report. Scout does not retry a post that might already have reached Discord.
 
 ## Ownership and lifetime
 
