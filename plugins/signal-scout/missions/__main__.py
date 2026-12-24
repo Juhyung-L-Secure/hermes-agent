@@ -8,13 +8,14 @@ import os
 import signal
 import sys
 
+from ..reporting.discord import Delivery, Destination
 from ..scout_runtime.mission import MissionControl, MissionOutcome, MissionRequest
 from .console import MissionConsole
 from ..scout_runtime.settings import load_settings
 from ..scout_runtime.runtime_logging import configure_logging
 
 
-def research(request, config, console):
+def research(request, config, console, *, delivery=None):
     from hermes_cli.plugins import discover_plugins, get_plugin_manager
     from hermes_cli.runtime_provider import resolve_runtime_provider
     from run_agent import AIAgent
@@ -26,7 +27,7 @@ def research(request, config, console):
     research = plugin.research_context.ResearchContext()
     provider, model = config["model"]["provider"], config["model"]["default"]
     control = MissionControl(config["scout_mission"])
-    with plugin.reporting.MissionReports(request.text, config['scout_reporting'], console) as reports:
+    with plugin.reporting.MissionReports(request.text, config['scout_reporting'], console, delivery=delivery) as reports:
         agent = None
         result = None
         failure_reason = None
@@ -92,16 +93,30 @@ def main(argv=None):
     args = parser.parse_args(argv)
     os.umask(0o077)
     data = json.load(sys.stdin)
-    if not isinstance(data, dict) or set(data) != {"text"}:
+    if not isinstance(data, dict) or set(data) not in ({"text"}, {"text", "discord"}):
         raise ValueError("Invalid Scout research request.")
     request = MissionRequest(data["text"])
     config = load_settings()
     configure_logging("scout", config)
+    delivery = None
+    if "discord" in data:
+        try:
+            delivery = Delivery(Destination(**data.pop("discord")), verbose=args.verbose)
+        except (ValueError, TypeError, OverflowError):
+            import logging
+
+            logging.getLogger(__name__).warning("Scout Discord settings invalid. Reports will stay local.")
+
+    def cancel(*_):
+        if delivery is not None:
+            delivery.stop_after(config["scout_lifecycle"]["shutdown_timeout"])
+        raise KeyboardInterrupt
+
     for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+        signal.signal(sig, cancel)
     with MissionConsole(config, verbose=args.verbose) as console, redirect_stdout(sys.stderr):
         try:
-            result = research(request, config, console)
+            result = research(request, config, console, delivery=delivery)
             outcome = MissionOutcome.from_native(result)
             answer = result.get("final_response")
             console.progress("Scout native conversation %s.", "completed" if outcome == MissionOutcome.SUCCESS else "failed")

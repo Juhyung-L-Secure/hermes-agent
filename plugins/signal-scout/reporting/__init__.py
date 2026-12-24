@@ -219,10 +219,11 @@ def dashboard_text(value):
 
 
 class MissionReports:
-    def __init__(self, goal, settings, console):
+    def __init__(self, goal, settings, console, *, delivery=None):
         from hermes_constants import get_hermes_home
 
         self.goal, self.settings, self.console = goal, settings, console
+        self._delivery = delivery
         self.directory = get_hermes_home() / 'signal-scout' / 'missions' / uuid.uuid4().hex
         self._queue = queue.Queue()
         self._lock = threading.Lock()
@@ -297,12 +298,18 @@ class MissionReports:
             self._page = observer
 
     def finish(self, outcome, reason='', answer=None):
+        deadline = time.monotonic() + self.settings['shutdown_timeout_seconds']
         with self._lock:
             if not self._closing.is_set():
                 self._closing.set()
                 self._queue.put(_Final(outcome, reason, answer))
         if self._worker is not None:
-            self._worker.join(timeout=self.settings['shutdown_timeout_seconds'])
+            self._worker.join(timeout=max(0, deadline - time.monotonic()))
+        if self._delivery is not None:
+            try:
+                self._delivery.close(deadline)
+            except Exception:
+                logger.warning('Scout Discord delivery unconfirmed at shutdown.')
         if not self.saved:
             logger.error('Scout final report unavailable directory=%s', self.directory)
             self.console.progress('Scout final report unavailable. See native errors.log.')
@@ -330,11 +337,16 @@ class MissionReports:
         try:
             self._write(prefix + '.json', json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + '\n')
             self._write(prefix + '.md', text)
-            return True
         except (OSError, ValueError):
             logger.exception('Scout report write failed directory=%s document=%s', self.directory, prefix)
             self.console.progress('Scout report write failed. See native errors.log.')
             return False
+        if self._delivery is not None:
+            try:
+                self._delivery.offer(text, value.get('outcome'))
+            except Exception:
+                logger.warning('Scout Discord sender unavailable.')
+        return True
 
     def _refresh_page(self, state):
         with self._lock:

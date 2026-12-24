@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+from dataclasses import asdict, dataclass
 import importlib
 import json
 from pathlib import Path
@@ -11,11 +12,45 @@ import subprocess
 import sys
 import time
 
-from browser_run import BrowserRun, COMPOSE, CONFIG, DOCKER_COMMAND_TIMEOUT, checked
+from browser_run import BrowserRun, COMPOSE, CONFIG, DOCKER_COMMAND_TIMEOUT, ROOT, checked
 from repair_server import RecoveryServer
 
 MissionRequest = importlib.import_module("scout_runtime.mission").MissionRequest
+Destination = importlib.import_module("reporting.discord").Destination
 MISSION_LABEL = "io.signal-scout.mission-run"
+
+
+@dataclass(frozen=True, repr=False)
+class DiscordSettings:
+    token: str
+    channel: str
+
+    def destination(self, deadline):
+        try:
+            return Destination(self.token, self.channel, time.time() + (deadline - time.monotonic()))
+        except ValueError:
+            print("Scout Discord settings invalid. Reports will stay local.", file=sys.stderr)
+            return None
+
+
+def discord_settings(env_path, config_path):
+    try:
+        if not env_path.is_file() or not config_path.is_file():
+            return None
+        from dotenv import dotenv_values
+        import yaml
+
+        token = dotenv_values(env_path, interpolate=False).get("DISCORD_BOT_TOKEN")
+        if token is None:
+            return None
+        config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        channel = config["platforms"]["discord"]["home_channel"]["chat_id"]
+        return DiscordSettings(token, channel)
+    except ImportError:
+        print("Scout Discord unavailable. Install python-dotenv for delivery.", file=sys.stderr)
+    except Exception:
+        print("Scout Discord settings unavailable or invalid. Reports will stay local.", file=sys.stderr)
+    return None
 
 
 @contextmanager
@@ -70,7 +105,7 @@ class MissionRun:
             raise RuntimeError("Mission ownership verification failed.")
         return info
 
-    def run(self):
+    def run(self, *, discord=None):
         code = 1
         started = time.monotonic()
         try:
@@ -95,9 +130,14 @@ class MissionRun:
             info = self._scout()
             if info is None or not info["State"]["Running"]:
                 raise RuntimeError("Scout mission startup failed.")
+            payload = {"text": self.request.text}
+            if discord is not None:
+                destination = discord.destination(deadline)
+                if destination is not None:
+                    payload["discord"] = asdict(destination)
             self.child = subprocess.Popen(["docker", "attach", "--sig-proxy=false", info["Id"]],
                 stdin=subprocess.PIPE, text=True, start_new_session=True)
-            self.child.stdin.write(json.dumps({"text": self.request.text}))
+            self.child.stdin.write(json.dumps(payload))
             self.child.stdin.close()
             attached = self.child.wait(timeout=max(0, deadline - time.monotonic()))
             info = self._scout()
@@ -169,6 +209,7 @@ class MissionRun:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verbose", action="store_true", help="Stream configured native diagnostics.")
+    parser.add_argument("--no-discord", action="store_true", help="Save reports locally without Discord delivery.")
     parser.add_argument("--compose-file", action="append", help="Explicit operator Compose file; repeat in merge order.")
     parser.add_argument("--environment", type=Path, help="Prepared Scout environment; conflicts with explicit Compose/config flags.")
     parser.add_argument("--config", default=None, help="Operator settings captured for this run.")
@@ -188,8 +229,13 @@ def main(argv=None):
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     try:
-        return MissionRun(request, verbose=args.verbose, compose_files=args.compose_file,
-                          config_path=args.config, environment=environment).run()
+        discord = None
+        if not args.no_discord and not args.compose_file and (environment is None or environment.source_root == ROOT):
+            discord = discord_settings(Path(__file__).with_name(".env.local"),
+                                       Path.home() / ".config/signal-scout/config.yaml")
+        mission = MissionRun(request, verbose=args.verbose, compose_files=args.compose_file,
+                             config_path=args.config, environment=environment)
+        return mission.run(discord=discord) if discord is not None else mission.run()
     except KeyboardInterrupt:
         return 130
     except Exception:
