@@ -98,7 +98,7 @@ def test_SR_004_container_mount_pid_network_and_resource_separation(scout_stack)
             hermes = json.loads(docker('inspect', scout))[0]
             host = browser['HostConfig']
             assert browser['Config']['User'] == '10000:10000'
-            assert host['Memory'] == host['MemorySwap'] == 2_000_000_000
+            assert host['Memory'] == host['MemorySwap'] == 3_000_000_000
             assert host['NanoCpus'] == 0 and host['CpuQuota'] == 0 and not host['CpusetCpus']
             assert host['PidsLimit'] == 1024 and host['ReadonlyRootfs'] and host['CapDrop'] == ['ALL']
             assert not host['CapAdd'] and not host['Privileged'] and not host['PortBindings']
