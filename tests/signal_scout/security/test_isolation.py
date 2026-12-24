@@ -100,7 +100,7 @@ def test_SR_004_container_mount_pid_network_and_resource_separation(scout_stack)
             assert browser['Config']['User'] == '10000:10000'
             assert host['Memory'] == host['MemorySwap'] == 2_000_000_000
             assert host['NanoCpus'] == 0 and host['CpuQuota'] == 0 and not host['CpusetCpus']
-            assert host['PidsLimit'] == 512 and host['ReadonlyRootfs'] and host['CapDrop'] == ['ALL']
+            assert host['PidsLimit'] == 1024 and host['ReadonlyRootfs'] and host['CapDrop'] == ['ALL']
             assert not host['CapAdd'] and not host['Privileged'] and not host['PortBindings']
             assert 'no-new-privileges:true' in host['SecurityOpt']
             assert any(option.startswith('seccomp=') for option in host['SecurityOpt'])

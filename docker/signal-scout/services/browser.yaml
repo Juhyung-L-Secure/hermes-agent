@@ -14,7 +14,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true, "seccomp=./chromium-seccomp.json"]
-    pids_limit: 512
+    pids_limit: 1024
     mem_limit: 2000000000
     memswap_limit: 2000000000
     # No cpus/cpu_quota/cpuset: browser has no CPU ceiling.
