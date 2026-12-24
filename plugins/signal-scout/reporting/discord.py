@@ -13,7 +13,8 @@ logger = logging.getLogger(__name__)
 _LOG_DRAIN = 1
 _VERBOSE_CONSOLE_DRAIN = 2
 _EXIT_RESERVE = 0.5
-_SEND_TIMEOUT = 3.0
+_HTTP_TIMEOUT = 3.0
+_SENDER_STARTUP = 3.0
 
 
 @dataclass(frozen=True, repr=False)
@@ -44,7 +45,7 @@ def _post(token, channel, text, outcome):
                 'files': {'files[0]': (name, text.encode('utf-8'), 'text/markdown')}}
     headers = {'Authorization': f'Bot {token}',
                'User-Agent': f'DiscordBot (https://www.python-httpx.org, {httpx.__version__})'}
-    with httpx.Client(trust_env=False, follow_redirects=False, timeout=_SEND_TIMEOUT) as client:
+    with httpx.Client(trust_env=False, follow_redirects=False, timeout=_HTTP_TIMEOUT) as client:
         with client.stream('POST', url, headers=headers, **body) as response:
             if response.is_success:
                 return 0
@@ -133,7 +134,7 @@ class Delivery:
             remaining = self._deadline - time.monotonic()
             if remaining <= 0:
                 return 'deadline reached'
-            child.communicate(message, timeout=min(remaining, _SEND_TIMEOUT))
+            child.communicate(message, timeout=min(remaining, _SENDER_STARTUP + _HTTP_TIMEOUT))
             if child.returncode:
                 return {2: 'check bot and channel access', 3: 'rate limited', 4: 'attachment too large',
                         5: 'request rejected', -9: 'send interrupted'}.get(child.returncode, 'sender failed')

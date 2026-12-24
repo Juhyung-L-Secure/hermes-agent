@@ -156,6 +156,7 @@ def test_RP_039_RP_040_fixed_post_preserves_bytes_and_suppresses_mentions(monkey
     assert discord._post(TOKEN, CHANNEL, text, outcome) == 0
     request, = requests
     assert request.method == 'POST' and str(request.url) == f'https://discord.com/api/v10/channels/{CHANNEL}/messages'
+    assert set(request.extensions['timeout'].values()) == {discord._HTTP_TIMEOUT}
     assert request.headers['authorization'] == 'Bot ' + TOKEN
     assert request.headers['user-agent'].startswith('DiscordBot (')
     assert TOKEN.encode() not in request.content
@@ -234,6 +235,7 @@ def test_RP_039_host_expiry_and_cancellation_leave_time_for_log_drains(monkeypat
 
 
 def test_RP_039_active_dashboard_can_finish_before_the_final(monkeypatch):
+    mission_seconds, shutdown_seconds = 30, 2
     ready = threading.Event()
     finished = threading.Event()
     posts = []
@@ -244,7 +246,7 @@ def test_RP_039_active_dashboard_can_finish_before_the_final(monkeypatch):
             ready.set()
             if not finished.wait(timeout):
                 return
-        posts.append(status)
+        posts.append((status, timeout))
 
     def wait(timeout):
         if timeout > 0:
@@ -252,12 +254,15 @@ def test_RP_039_active_dashboard_can_finish_before_the_final(monkeypatch):
 
     monkeypatch.setattr(discord.subprocess, 'Popen', lambda *_args, **_kwargs: SimpleNamespace(
         stdin=io.BytesIO(), communicate=communicate, returncode=0, poll=lambda: 0, wait=wait))
-    delivery = discord.Delivery(discord.Destination(TOKEN, CHANNEL, time.time() + 30))
+    delivery = discord.Delivery(discord.Destination(TOKEN, CHANNEL, time.time() + mission_seconds))
     delivery.offer('Dashboard')
     assert ready.wait(3)
     delivery.offer(TEXT, 'completed')
-    delivery.close(time.monotonic() + 3)
-    assert posts == [None, 'completed']
+    delivery.close(time.monotonic() + shutdown_seconds)
+    (dashboard, dashboard_seconds), (report, report_seconds) = posts
+    assert dashboard is None and report == 'completed'
+    assert discord._HTTP_TIMEOUT < dashboard_seconds < mission_seconds
+    assert 0 < report_seconds <= shutdown_seconds < dashboard_seconds
 
 
 def test_RP_039_RP_040_stalled_dashboard_gives_way_to_final_and_hides_process_output(tmp_path, monkeypatch, caplog, capfd):
