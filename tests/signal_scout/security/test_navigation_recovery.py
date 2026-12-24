@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.signal_scout.support.unit_browser import transport, navigation
+from tests.signal_scout.support.unit_browser import navigation, page_transport, transport
 
 cdp_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser._cdp')
 session_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser.session')
@@ -39,13 +39,23 @@ def test_AG_008_reply_pins_loader_despite_old_same_root_events(before):
     assert sent == [{'id':1,'sessionId':'owned','method':'Page.navigate','params':{'url':'http://public.test/original'}}]
 
 
-@pytest.mark.parametrize('events', [[], [load('old')], [
-    {'sessionId':'owned','method':'Page.navigatedWithinDocument','params':{'frameId':'root'}}], [
-    {'sessionId':'owned','method':'Page.frameNavigated',
-     'params':{'frame':{'id':'root','loaderId':'old'},'type':'BackForwardCacheRestore'}}]])
-def test_AG_008_old_events_cannot_finish_acknowledged_load(events):
-    cdp, _ = transport([reply(loaderId='current'),*events])
-    assert navigation(cdp, 'http://public.test/', 'owned', 'root').value == 'observation_timeout'
+@pytest.mark.parametrize('events,loader', [
+    ([load('old')], 'current'),
+    ([load('old')], 'old'),
+    ([load()], 'old'),
+    ([load(frameId='child')], 'current'),
+    ([{**load(), 'sessionId': 'other'}], 'current'),
+    ([{'sessionId': 'owned', 'method': 'Page.navigatedWithinDocument',
+       'params': {'frameId': 'root'}}], 'current'),
+    ([{'sessionId': 'owned', 'method': 'Page.frameNavigated',
+       'params': {'frame': {'id': 'root', 'loaderId': 'old'}, 'type': 'BackForwardCacheRestore'}}], 'old'),
+])
+@pytest.mark.parametrize('before_ack', [True, False])
+def test_AG_008_old_events_cannot_finish_acknowledged_load(events, loader, before_ack):
+    ack = reply(loaderId='current')
+    cdp, sent = transport([*events, ack] if before_ack else [ack, *events])
+    assert navigation(cdp, loader=loader).value == 'observation_timeout'
+    assert [item['method'] for item in sent] == ['Page.navigate']
 
 
 def test_AG_008_SR_022_observation_deadline_is_not_missing_command_reply(caplog):
@@ -58,11 +68,16 @@ def test_AG_008_SR_022_observation_deadline_is_not_missing_command_reply(caplog)
 
 
 @pytest.mark.parametrize('result,expected', [({},'same_document'),
+    ({'frameId': 'other'}, 'unconfirmed'),
+    ({'frameId': 'other', 'loaderId': 'current'}, 'observation_timeout'),
     ({'errorText':'net::ERR_NAME_NOT_RESOLVED'},'loading_error'),
     ({'errorText':'net::ERR_ABORTED','isDownload':True},'download_denied'),
     ({'errorText':'net::ERR_ABORTED','isDownload':False},'loading_error')])
 def test_AG_008_native_navigation_facts(result, expected):
-    cdp, _ = transport([reply(**result)])
+    messages = [reply(**result)]
+    if 'loaderId' in result:
+        messages.append(load(frameId=result['frameId']))
+    cdp, _ = transport(messages)
     assert navigation(cdp, 'http://public.test/', 'owned', 'root').value == expected
 
 
@@ -70,15 +85,20 @@ def test_AG_008_native_navigation_facts(result, expected):
     ([reply(99,loaderId='old'),load('old')],TimeoutError),
     ([reply(loaderId=None)],ValueError), ([reply(loaderId=12)],ValueError),
     ([{'id':1,'sessionId':'other','result':{'frameId':'root','loaderId':'new'}}],ValueError),
-    ([reply(frameId='other',loaderId='new')],ValueError),
+    ([{'id': 1, 'sessionId': 'owned', 'result': {}}], ValueError),
+    ([reply(frameId='')], ValueError), ([reply(frameId=42)], ValueError),
+    ([reply(loaderId='')], ValueError), ([reply(errorText=False)], ValueError),
+    ([reply(errorText='')], ValueError), ([reply(isDownload=True)], ValueError),
+    ([reply(exceptionDetails={'text': 'unexpected response'})], ValueError),
     ([reply(errorText='native',isDownload='true')],ValueError),
     ([reply(loaderId='new'),load(loaderId=None)],ValueError),
     ([reply(loaderId='new'),reply(loaderId='different')],ValueError),
     ([{'id':1,'sessionId':'owned','error':{'code':-32601,'message':'unsupported'}}],cdp_module._ProtocolError)])
 def test_AG_008_unacknowledged_or_malformed_navigation_has_no_completed_effect(messages, error):
-    cdp, _ = transport(messages)
+    cdp, sent = transport(messages)
     with pytest.raises(error):
         navigation(cdp, 'http://public.test/', 'owned', 'root')
+    assert [item['method'] for item in sent] == ['Page.navigate']
 
 
 def test_AG_008_sequential_attempt_ignores_late_previous_reply_and_load():
@@ -95,7 +115,7 @@ def test_AG_008_sequential_attempt_ignores_late_previous_reply_and_load():
 
 
 def observed(outcome, page):
-    return cdp_module._ObservedEffect(outcome, cdp_module._DocumentKey('owned','root','old',1), page, 5, 5)
+    return cdp_module._ObservedEffect(outcome, 'unknown', page, 5, 5)
 
 
 def recovery_boundary(boundary, monkeypatch, outcomes, retries=1):
@@ -305,7 +325,7 @@ def test_AG_008_compound_input_requires_every_ack_even_after_ready(kind, method)
 @pytest.mark.parametrize('started,actual,captured,expected', [
     (True,'current','current','ready'), (False,'current','current','observation_timeout'),
     (True,'baseline','baseline','observation_timeout'),
-    (True,'current','different','observation_timeout'),
+    (True,'current','different','unconfirmed'),
 ])
 def test_AG_008_successor_lineage_and_final_capture_must_match(started,actual,captured,expected):
     events=[]
@@ -426,14 +446,75 @@ def test_AG_008_long_replay_instrumentation_installs_against_current_private_api
     assert observations[-1][1]['outcome']=='ready'
 
 
-def test_AG_008_ready_loader_cannot_certify_another_backend_document():
-    cdp,_=transport([reply(loaderId='current'),load()])
-    baseline=cdp_module._DocumentKey('owned','root','old',1)
-    inspected=cdp_module._DocumentKey('owned','root','current',2)
-    captured=cdp_module._DocumentKey('owned','root','current',3)
-    result=cdp.observe(lambda:cdp.command('Page.navigate',{},'owned'),baseline,lambda:inspected,
-        lambda:cdp_module._Page(captured,'- heading "New document"','http://public.test/current','loading'),explicit=True)
-    assert result.outcome.value=='observation_timeout' and result.page.key==captured
+@pytest.mark.parametrize('messages', [[reply(loaderId='current'), load()], [reply()]])
+@pytest.mark.parametrize('document,url', [(3, 'http://public.test/current'), (2, 'about:blank')])
+def test_AG_008_ready_loader_cannot_certify_another_backend_document(messages, document, url):
+    cdp, sent = transport(messages)
+    inspected = cdp_module._DocumentKey('owned', 'root', 'current', 2)
+    captured = cdp_module._DocumentKey('owned', 'root', 'current', document)
+    args = {'url': 'http://public.test/current'}
+    result = cdp.observe(lambda: cdp.command('Page.navigate', args, 'owned'), 'owned', lambda: inspected,
+        lambda: cdp_module._Page(captured, '- heading "Observed"', url, 'complete'), explicit=True)
+    assert result.outcome.value == 'unconfirmed' and result.page.key == captured
+    assert result.document_relation == 'unknown'
+    assert [row['params'] for row in sent] == [args]
+
+
+@pytest.mark.parametrize('navigated,requested_suffix,url,expected', [
+    ('child', '?q=1#section', 'http://public.test/current?q=1#section', 'success'),
+    ('root', '?q=1#section', 'http://public.test/current?q=1#section', 'incomplete'),
+    ('child', '?q=1#section', 'http://public.test/current?q=1#old', 'incomplete'),
+    ('child', '?q=1#section', 'http://other.test/current?q=1#section', 'incomplete'),
+    ('child', '?q=1#section', 'http://public.test/current?q=2#section', 'incomplete'),
+    ('child', '?q=1#section', 'http://public.test//current?q=1#section', 'incomplete'),
+    ('child', '?', 'http://public.test/current', 'incomplete'),
+    ('child', '#', 'http://public.test/current', 'incomplete'),
+    ('child', '?#', 'http://public.test/current', 'incomplete'),
+    ('child', '?', 'http://public.test/current#', 'incomplete'),
+    ('child', '?#section?', 'http://public.test/current#section?', 'incomplete'),
+    ('child', '?#', 'http://public.test/current?#', 'success'),
+])
+def test_AG_008_same_document_requires_matching_root_and_requested_url(
+        boundary, monkeypatch, caplog, navigated, requested_suffix, url, expected):
+    gate = boundary.session
+    del gate._execute
+    monkeypatch.setattr(cdp_module, 'time', SimpleNamespace(monotonic=lambda: 10.0))
+    loader = 'new' if navigated == 'root' else 'current'
+    gate._cdp, sent = page_transport([
+        reply(3),
+        {'sessionId': 'owned', 'method': 'Page.frameNavigated',
+         'params': {'frame': {'id': navigated, 'loaderId': 'new'}}},
+        {'id': 4, 'sessionId': 'owned', 'result': {
+            'frameTree': {'frame': {'id': 'root', 'loaderId': loader}}}},
+    ], receive_error=AssertionError('Unexpected wait after same-document reply'))
+    def frames(tab, *, root_only):
+        frame = gate._command('Page.getFrameTree', session='owned')['frameTree']['frame']
+        return session_module._FrameScan({frame['id']: SimpleNamespace(
+            parent=None, session='owned', loader=frame['loaderId'], document=2)})
+    gate._frames = frames
+    key = cdp_module._DocumentKey('owned', 'root', loader, 2)
+    gate._page = lambda _: cdp_module._Page(key, '- heading "Observed"', url, 'complete')
+    args = {'url': 'http://PUBLIC.TEST:80/path/../current' + requested_suffix}
+    with caplog.at_level(logging.INFO):
+        result = gate.dispatch({'action': 'navigate', 'args': args})
+    assert result['status'] == expected and result['execution_started'] is True, result
+    data = result['data']
+    assert data['snapshot'] == '- heading "Observed"' and data['target_id'] == 'owned-page'
+    assert data['requested_url'] == args['url']
+    observation = data['observation']
+    assert observation['url'] == url and observation['commands_acknowledged'] is True
+    assert observation['action_completed'] is (expected == 'success')
+    assert observation['elapsed_seconds'] < observation['timeout_seconds']
+    assert observation['document_relation'] == ('same' if expected == 'success' else 'unknown')
+    if expected == 'success':
+        assert observation['state'] == 'same_document' and result['reason'] is None
+    else:
+        assert observation['state'] == 'unconfirmed', result
+        reason = result['reason'].lower()
+        assert reason and 'deadline' not in reason and 'timeout' not in reason
+    assert 'Browser observation deadline' not in caplog.text
+    assert [(row['method'], row['params']) for row in sent[2:]] == [
+        ('Page.navigate', args), ('Page.getFrameTree', {})]
 
 
 def test_AG_008_unrelated_packets_cannot_extend_missing_ack_deadline(monkeypatch):
@@ -450,16 +531,27 @@ def test_AG_008_unrelated_packets_cannot_extend_missing_ack_deadline(monkeypatch
     assert len(sent)==1 and len(calls)==3 and cdp._observation is None
 
 
-@pytest.mark.parametrize('started,expected',[(True,'ready'),(False,'observation_timeout')])
-def test_AG_008_explicit_redirect_requires_observed_successor_identity(started,expected):
-    events=[reply(loaderId='requested')]
-    if started:
-        events.append({'sessionId':'owned','method':'Page.frameStartedNavigating',
-            'params':{'frameId':'root','loaderId':'successor'}})
-    events += [{'sessionId':'owned','method':'Page.frameNavigated',
-        'params':{'frame':{'id':'root','loaderId':'successor'}}},load('successor')]
-    cdp,_=transport(events)
-    assert navigation(cdp,loader='successor').value==expected
+@pytest.mark.parametrize('sequence,expected', [
+    ('ack start commit ready', 'ready'),
+    ('ack commit ready', 'observation_timeout'),
+    ('ack start ready', 'observation_timeout'),
+    ('start commit ready ack', 'observation_timeout'),
+    ('start ack commit ready', 'observation_timeout'),
+    ('ready ack start commit', 'observation_timeout'),
+    ('ack start ready commit', 'observation_timeout'),
+])
+def test_AG_008_explicit_redirect_requires_observed_successor_identity(sequence, expected):
+    events = {
+        'ack': reply(loaderId='requested'),
+        'start': {'sessionId': 'owned', 'method': 'Page.frameStartedNavigating',
+                  'params': {'frameId': 'root', 'loaderId': 'successor'}},
+        'commit': {'sessionId': 'owned', 'method': 'Page.frameNavigated',
+                   'params': {'frame': {'id': 'root', 'loaderId': 'successor'}}},
+        'ready': load('successor'),
+    }
+    cdp, sent = transport([events[name] for name in sequence.split()])
+    assert navigation(cdp, loader='successor').value == expected
+    assert [row['method'] for row in sent] == ['Page.navigate']
 
 
 @pytest.mark.parametrize('unavailable', ['selected-child','other-tab-iframe'])
@@ -501,31 +593,106 @@ def test_AG_008_AE_007_root_readiness_and_partial_child_capture(unavailable):
     assert not browser.failed
 
 
-def test_AG_008_gate_observes_ready_root_without_child_inspection(boundary):
-    messages=[{'id':number,'sessionId':'owned','result':{}} for number in (1,2)]
-    messages += [reply(3,loaderId='current'),load()]
-    connection,sent=transport(messages)
-    boundary.session._cdp=connection
-    boundary.session._command=connection.command
-    boundary.session._document_key=session_module.BrowserSession._document_key
-    changed=False
-    def frames(tab,*,root_only=False):
-        if changed and not root_only:
-            raise cdp_module._ProtocolError({'code':-32602,'message':'No frame for given id found'})
-        return session_module._FrameScan({'root':SimpleNamespace(parent=None,session='owned',loader='current' if changed else 'old',document=2 if changed else 1)})
-    boundary.session._frames=frames
-    page=cdp_module._Page(cdp_module._DocumentKey('owned','root','current',2),
-        '- heading "Selected ready document"','http://public.test/current','interactive')
-    boundary.session._page=lambda _: page
-    boundary.browser.verify_control=lambda:None
-    def effect():
-        nonlocal changed
-        changed=True
-        connection.command('Page.navigate',{'url':'http://public.test/current'},'owned')
-    result=boundary.session._observe_effect('navigate',SimpleNamespace(session='owned'),effect,
-        lambda operation,**kwargs:operation(), baseline=cdp_module._DocumentKey('owned','root','old',1))
-    assert result.outcome.value=='ready' and result.page==page
-    assert [entry['method'] for entry in sent]==['Page.enable','Page.setLifecycleEventsEnabled','Page.navigate']
+@pytest.mark.parametrize('selected', [[], [{'targetId': 'owned-page', 'type': 'iframe'}]])
+def test_AG_002_AG_008_navigation_requires_selected_page(boundary, selected):
+    gate = boundary.session
+    del gate._execute
+    targets = [{'targetId': 'popup', 'type': 'page'}, *selected]
+    gate._cdp, sent = transport([{'id': 1, 'result': {'targetInfos': targets}}])
+    gate._cdp._connection.sessions['owned-page'] = 'owned'
+    result = gate.dispatch({'action': 'navigate', 'args': {'url': 'http://public.test/current'}})
+    assert result == {'status': 'rejected', 'reason': 'Browser context changed.',
+                      'execution_started': False, 'data': {}}
+    assert [item['method'] for item in sent] == ['Target.getTargets']
+
+
+@pytest.mark.parametrize('when', ['before_reply', 'during_setup', 'after_setup'])
+def test_AG_008_gate_observes_ready_root_without_child_inspection(boundary, when):
+    gate = boundary.session
+    del gate._execute
+    messages = [reply(3, loaderId='current'), {'id': 4, 'sessionId': 'owned', 'result': {}},
+                {'id': 5, 'sessionId': 'owned', 'result': {}}]
+    messages.insert({'before_reply': 0, 'during_setup': 2, 'after_setup': 3}[when], load())
+    gate._cdp, sent = page_transport(messages)
+    args = {'url': 'http://public.test/current'}
+    def frames(tab, *, root_only=False):
+        if not root_only or not any(row['method'] == 'Page.navigate' for row in sent):
+            pytest.fail('Navigation inspected the previous document or required a child frame')
+        assert tab == 'owned-page'
+        return session_module._FrameScan({'root': SimpleNamespace(
+            parent=None, session='owned', loader='current', document=2)})
+    gate._frames = frames
+    gate._page = lambda _: cdp_module._Page(cdp_module._DocumentKey('owned', 'root', 'current', 2),
+        '- heading "Selected ready document"', 'http://public.test/current', 'interactive')
+    result = gate.dispatch({'action': 'navigate', 'args': args})
+    assert result['status'] == 'success' and result['execution_started'] is True
+    data = result['data']
+    assert data['snapshot'] == '- heading "Selected ready document"' and data['target_id'] == 'owned-page'
+    assert data['observation']['state'] == 'ready' and data['observation']['document_relation'] == 'changed'
+    assert data['observation']['url'] == data['requested_url'] == args['url']
+    assert sent[1]['params'] == {'targetId': 'owned-page', 'flatten': True}
+    assert [(row['method'], row['params'], row['sessionId']) for row in sent[2:]] == [
+        ('Page.navigate', args, 'owned'), ('Page.enable', {}, 'owned'),
+        ('Page.setLifecycleEventsEnabled', {'enabled': True}, 'owned')]
+
+
+@pytest.mark.parametrize('failed', ['Page.enable', 'Page.setLifecycleEventsEnabled'])
+def test_AG_005_AG_008_navigation_setup_failure_preserves_ack(boundary, failed):
+    gate = boundary.session
+    del gate._execute
+    messages = [reply(3, loaderId='current')]
+    if failed == 'Page.setLifecycleEventsEnabled':
+        messages.append({'id': 4, 'sessionId': 'owned', 'result': {}})
+    gate._cdp, sent = page_transport(messages)
+    gate._inspect_snapshot = lambda _: '- heading "Current after setup failure"'
+    result = gate.dispatch({'action': 'navigate', 'args': {'url': 'http://public.test/current'}})
+    assert result['status'] == 'incomplete' and result['execution_started'] is True
+    failure = result['data']['failure']
+    assert failure['phase'] == 'observation' and failure['kind'] == 'command_timeout'
+    assert failure['command']['method'] == failed and failure['command']['acknowledged'] is False
+    assert failure['action_acknowledged'] is True and failure['remote_effects'] == 'acknowledged'
+    assert failure['effect_commands_sent'] == failure['effect_commands_acknowledged'] == 1
+    assert result['data']['snapshot'] == '- heading "Current after setup failure"'
+    assert [row['params'] for row in sent if row['method'] == 'Page.navigate'] == [{'url': 'http://public.test/current'}]
+
+
+@pytest.mark.parametrize('arrival,loader,expected,relation', [
+    (14.9, 'current', 'ready', 'changed'),
+    (15.1, 'current', 'observation_timeout', 'changed'),
+    (14.9, 'previous', 'observation_timeout', 'unknown'),
+])
+def test_AG_008_explicit_observation_deadline_starts_at_navigation_reply(
+        boundary, monkeypatch, arrival, loader, expected, relation):
+    gate = boundary.session
+    del gate._execute
+    gate._cdp, sent = page_transport([
+        reply(3, loaderId='current'), {'id': 4, 'sessionId': 'owned', 'result': {}},
+        load(), {'id': 5, 'sessionId': 'owned', 'result': {}},
+    ])
+    clock = [0.0]
+    monkeypatch.setattr(cdp_module, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    ticks = iter([0, 0, 10, 12, arrival, 16])
+    native = gate._cdp.connection.recv
+    def receive(**kwargs):
+        clock[0] = next(ticks)
+        return native(**kwargs)
+    gate._cdp.connection.recv = receive
+    gate._frames = lambda _, **kwargs: session_module._FrameScan({'root': SimpleNamespace(
+        parent=None, session='owned', loader=loader, document=2)})
+    url = 'about:blank' if loader == 'previous' else 'http://public.test/current'
+    gate._page = lambda _: cdp_module._Page(cdp_module._DocumentKey('owned', 'root', loader, 2),
+        '- heading "Observed"', url, 'complete')
+    result = gate.dispatch({'action': 'navigate', 'args': {'url': 'http://public.test/current'}})
+    assert result['status'] == ('success' if expected == 'ready' else 'incomplete')
+    observation = result['data']['observation']
+    assert observation['state'] == expected and observation['elapsed_seconds'] == 6
+    assert observation['document_relation'] == relation and observation['url'] == url
+    assert observation['action_completed'] is (expected == 'ready')
+    assert result['data']['requested_url'] == 'http://public.test/current'
+    assert observation['commands_acknowledged'] is True and observation['timeout_seconds'] == 5
+    if expected == 'observation_timeout':
+        assert result['reason'] == 'Browser document observation deadline reached after 5 seconds.'
+    assert [row['method'] for row in sent].count('Page.navigate') == 1
 
 
 @pytest.mark.parametrize('change', ['blocked', 'control', 'connection', 'interrupt'])

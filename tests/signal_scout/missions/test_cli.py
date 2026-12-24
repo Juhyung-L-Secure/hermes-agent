@@ -94,12 +94,13 @@ def test_MI_032_BR_006_missing_reference_prevents_provider_and_inference(native_
 def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(native_plugin, monkeypatch, tmp_path):
     from contextlib import nullcontext
     from types import SimpleNamespace
+    from hermes_cli.plugins import get_plugin_manager
+    from tools.todo_tool import TodoStore
     import hermes_cli.runtime_provider
     import run_agent
 
     runner = importlib.import_module("plugins.signal-scout.missions.__main__")
     browser_module = importlib.import_module("plugins.signal-scout.scout_runtime.browser.owner")
-    gate_module = importlib.import_module("plugins.signal-scout.scout_runtime.browser.session")
     reference_path = tmp_path / "action-reference.md"
     guide = "# Required fixture reference\n\nExact Unicode guidance 雪.\n"
     reference_path.write_text(guide)
@@ -108,6 +109,8 @@ def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(na
     result = {"status":"rejected", "reason":"args for click must contain exactly: ref.", "execution_started":False,
               "data":{"error":{"kind":"request_format","code":"args_fields","field":"args"}}}
     gate = FakeSession(result)
+    review = get_plugin_manager()._plugins['signal-scout'].module.research_context.review
+    monkeypatch.setattr(review, 'review', lambda *_a, **_kw: review.Partial('rice', 'Source blocked.'))
     captured = {}
     monkeypatch.setattr(hermes_cli.runtime_provider, "resolve_runtime_provider", lambda **_: {
         "provider":config["model"]["provider"], "api_mode":"chat_completions", "base_url":"https://offline.test", "api_key":"offline"})
@@ -119,6 +122,7 @@ def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(na
         run_budget_seconds = None
         def __init__(self, **kwargs):
             captured["options"] = kwargs
+            self._todo_store = TodoStore()
             reference_path.unlink()
         def interrupt(self, **kwargs):
             pytest.fail("Format rejection stopped mission")
@@ -137,7 +141,8 @@ def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(na
     monkeypatch.setattr(run_agent, "AIAgent", Agent)
     with console_module.MissionConsole(config, stream=io.StringIO()) as console:
         outcome = runner.research(mission.MissionRequest("Research fixture rice."), config, console)
-    assert outcome == {"completed":True,"final_response":"Fixture answer."}
+    assert outcome['scout_incomplete'] is True
+    assert 'Fixture answer.' in outcome['final_response'] and 'Source blocked.' in outcome['final_response']
     assert captured['text'] == 'Research fixture rice.'
     assert captured['request']['messages'][1]['content'].count(guide) == 1
     assert captured['request']['messages'][1]['content'].endswith('Research fixture rice.')
@@ -145,7 +150,7 @@ def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(na
     assert guide not in captured['role']
     assert captured["feedback"] == {**result,"data":{**result["data"],"action_reference":guide}}
     assert captured["closed"] and gate.closed
-    assert captured["options"]["enabled_toolsets"] == ["signal_scout_browser", "signal_scout_reporting"]
+    assert set(captured["options"]["enabled_toolsets"]) == {"signal_scout_browser", "signal_scout_reporting", "todo"}
 
 
 def test_MI_034_native_console_preserves_saved_handlers_levels_redaction_and_traceback(tmp_path):

@@ -106,13 +106,11 @@ class MissionConsole(logging.Handler):
                       json.dumps(args.get("activity", ""), ensure_ascii=False))
 
     def tool_complete(self, _identifier, _name, args, result):
-        try:
-            value = json.loads(result) if isinstance(result, str) else result
-            if value.get("_multimodal"):
-                value = json.loads(value["text_summary"])
-            self.progress("Scout browser result %s %s. %s", args.get("action"), value.get("status"), value.get("reason") or "")
-        except (ValueError, TypeError, AttributeError):
+        status, reason = result.get("status"), result.get("reason")
+        if not isinstance(status, str) or not status or (reason is not None and not isinstance(reason, str)):
             self.progress("Scout browser result unavailable.")
+            return
+        self.progress("Scout browser result %s %s. %s", args.get("action"), status, reason or "")
 
     def __enter__(self):
         root = logging.getLogger()

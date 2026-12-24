@@ -41,7 +41,6 @@ def fixture_web(scout_stack, tmp_path_factory):
     created = False
     image_id = None
     local = tmp_path_factory.mktemp('scout-network-fixture')
-    public_https = json.loads(scout_stack.exec_proxy("import json, socket; print(json.dumps(sorted({a[4][0] for a in socket.getaddrinfo('example.com', 443, family=socket.AF_INET, type=socket.SOCK_STREAM)})))"))
     prefix = 'scout-web-' + uuid.uuid4().hex
     image, volume = prefix + ':local', prefix + '-state'
     override = local / 'dns.yaml'
@@ -56,8 +55,7 @@ def fixture_web(scout_stack, tmp_path_factory):
                         '-subj', '/CN=public.test', '-keyout', str(local / 'key.pem'),
                         '-out', str(local / 'cert.pem')], check=True, capture_output=True)
         initial = {'public.test': [public4], 'v6.test': [public6], 'private.test': [scout_stack.network['proxy_address']],
-                   'rebind.test': [public4], 'mixed.test': [public4, '::1'], 'missing.test': [],
-                   'example.com': public_https}
+                   'rebind.test': [public4], 'mixed.test': [public4, '::1'], 'missing.test': []}
         (local / 'records.json').write_text(json.dumps(initial))
         subprocess.run(['cp', str(Path(__file__).with_name('fixture_server.py')), str(local / 'fixture_server.py')], check=True)
         (local / 'Dockerfile').write_text('FROM ' + scout_stack.image('proxy') + '\n'
@@ -80,7 +78,6 @@ def fixture_web(scout_stack, tmp_path_factory):
         scout_stack.browser_compose_files = (*original_files, override)
         scout_stack.compose('up', '-d', '--force-recreate', '--wait', '--no-build', '--pull', 'never', 'proxy', 'firewall')
         def records(value):
-            value['example.com'] = public_https
             scout_stack.exec_proxy(f"from pathlib import Path; Path('{BASE}/records.json').write_text({json.dumps(value)!r})")
         for _ in range(50):
             if scout_stack.exec_proxy(f"from pathlib import Path; print(Path('{BASE}/ready').exists())") == 'True':
@@ -286,7 +283,11 @@ with Browser(config) as browser:
 
 
 def assert_SR_019_public_http_https_tls_and_forbidden_main_redirects(fixture_web):
-    stack, _, counts, baseline = fixture_web
+    stack, records, counts, baseline = fixture_web
+    hosts = json.loads(stack.exec_proxy(f"from pathlib import Path; print(Path('{BASE}/records.json').read_text())"))
+    hosts['example.com'] = sorted({a[4][0] for a in socket.getaddrinfo(
+        'example.com', 443, family=socket.AF_INET, type=socket.SOCK_STREAM)})
+    records(hosts)
     stack.browser_probe(IMPORT + f"""
 with Browser(config) as browser:
     for invalid in ('https://user:password@public.test/', 'file:///etc/passwd', 'http://public.test/ '):

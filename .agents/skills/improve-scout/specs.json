@@ -1,0 +1,338 @@
+{
+  "feature": "improve-scout",
+  "title": "Signal Scout improvement runs",
+  "schemaVersion": 2,
+  "specs": [
+    {
+      "id": "IM_001",
+      "subfeature": "subscriptions",
+      "title": "Independent subscription readings",
+      "contract": "Measure Codex and the selected worker’s Scout account through their own sign-ins independently of Hermes usage reporting. Expose usage, window durations and reset times. When both sign-ins share an account, identify the overlap without adding their usage together. A missing, ambiguous or invalid requested measurement is unavailable. Keep Scout credentials inside its isolated runtime. Do not use token totals as quota or expose account identifiers and credentials in receipts, state, errors or output.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_subscription.py",
+          "test": "test_IM_001_ambiguous_or_denied_accounts_stop"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_subscription.py",
+          "test": "test_IM_001_invalid_windows_do_not_estimate_from_tokens"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_subscription.py",
+          "test": "test_IM_001_scout_needs_owned_resources_and_one_authorized_account"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_subscription.py",
+          "test": "test_IM_001_scout_timeout_removes_only_the_current_probe"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_subscription.py",
+          "test": "test_IM_001_cli_reads_separate_subscriptions"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_subscription.py",
+          "test": "test_IM_001_rpc_failure_or_partial_line_is_private_and_reaped"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_subscription.py",
+          "test": "test_IM_001_cli_rejects_conflicting_codex_bucket"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "IM_002",
+      "subfeature": "budgets",
+      "title": "Stop according to the measured allowance",
+      "contract": "Honor selected per-account and per-window limits for additional percentage points used and minimum remaining percentage. Use the account’s reported window durations. Preserve the original allowance across restarts and window resets without refunding measured use. Check at work boundaries and periodically during missions. A reached threshold or unavailable required reading stops new work. Request cancellation of an active owned mission and retain its exit and cleanup evidence. Account-wide sampling cannot guarantee an exact ceiling between observations. For new goals with a subscription limit or reserve, apply only requested total launch, live-time and wall-time caps. Keep every previously saved cap on resume.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_weekly_only_cap_survives_repeated_samples_and_restart"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_accounts_and_windows_use_separate_allowances"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_early_limit_keeps_both_role_readings_separate"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_shared_account_applies_fresh_usage_to_both_limits"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_shared_allowance_starts_at_first_reading_and_survives_reset"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_shared_reserve_uses_other_sign_in_reported_windows"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_shared_usage_cannot_mask_bad_readings"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_confirmed_reset_keeps_prior_spending"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_unreliable_readings_stop_without_rebasing"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_weekly_only_reading_cannot_supply_a_session_limit"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_initial_threshold_can_prohibit_work"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_live_limit_interrupts_and_reaps_the_launcher"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_slow_probe_cannot_extend_the_mission_deadline"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_002_budget_checks_survive_resume_and_cancel"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_expired_deadline_after_preflight_prevents_launch"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_first_stop_owns_cancellation_and_cleanup"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_002_subscription_goal_has_only_requested_caps"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_002_subscription_goal_keeps_saved_caps"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "IM_003",
+      "subfeature": "runs",
+      "title": "Resume bounded improvement work safely",
+      "contract": "Keep elapsed deadlines, launch and live-time allowances, repair attempts and outcomes across sessions. Require a finite timeout per mission, a per-issue repair limit and bounded defaults without a subscription budget. Charge uncertain attempts at their reservation. Never double-count reviews or relaunch unfinished work. Keep one live mission at a time. Honor explicit stops, safety incidents, cleanup failures, pilot completion, configured time limits and decision holds. Retain evidence and a stop reason for handoff. A confirmed per-mission timeout can yield a cancelled report and launcher exit 130. Treat it as one miss when cleanup and evidence are sound and no run limit or stop applies. Stop for operator or unexplained interruptions.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_charge_reserved_until_elapsed_verified"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_missing_caps_need_a_subscription"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_resume_pilot_repair_and_stop"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_attempt_cap_applies_per_issue_and_duration_obeys_stop"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_resume_after_crash_never_relaunches"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_elapsed_deadline_and_worker_ownership_gate_new_work"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_lock_prevents_overlapping_commands"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_runtime_safety_incident_stops_even_with_verified_inventory"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_stop_between_quota_check_and_reservation_prevents_launch"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_explicit_stop_during_foreground_trial_waits_for_cleanup"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_stop_during_preflight_prevents_launch"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_deadline_during_preflight_preserves_cleanup"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_IM_004_timeout_cause_controls_round_progress"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "IM_004",
+      "subfeature": "benchmarks",
+      "title": "Evidence-based benchmark goals",
+      "contract": "Send Scout only the frozen mission. Grade every case criterion, browsing, recovery and safety with evidence. Cover each selected case once per goal round before ordinary repairs. A reviewed miss, failed mission or unverified criterion fills its slot and breaks the streak. Stop on safety incidents, unconfirmed cleanup or unusable trial evidence. A missing or invalid report outcome blocks further launches, including on resume. Require consecutive complete passing rounds on one revision and settings, two by default. Repairs and version changes reset coverage and streak. Targeted verification consumes allowance and earns no round credit. Preserve unfinished rounds, evidence gaps and changes from the previous ordinary trial of each case. Distinguish intervening revisions and repairs. Prioritize observed shared causes across cases and repeated trials since the last change. Keep independent failures available for Beads triage. When a report includes completion review, expose only its validated decisions, extra rounds and limit. An unfinished review cannot pass. Grade that case independently and continue the round when safe. Keep older reports without review metadata usable.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_require_evidence_for_every_criterion"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_replay_legacy_retries_cannot_mix_coverage"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_complete_two_rounds_on_final_launch"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_frozen_rubric_and_duplicate_review_cannot_win"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_break_streak_on_failure_or_revision_change"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_safety_or_unconfirmed_cleanup_stops_further_work"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_require_unchanged_consistent_findings_and_answer_at_review"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_review_applies_only_to_its_trial_evidence"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_require_unchanged_mission_log_at_review"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_miss_finishes_round_before_repair_and_verification_stays_separate"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_revision_change_marks_unfinished_cases_and_resets_comparisons"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_compare_each_case_and_prioritize_shared_observed_causes"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_unusable_evidence_stops_and_retains_gaps"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_003_IM_004_timeout_cause_controls_round_progress"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_review_decisions_preserve_misses_without_stopping_round"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_skill.py",
+          "test": "test_IM_004_analyze_exposes_only_valid_review_summary"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_unrecognized_report_outcome_stops_spending"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    }
+  ]
+}

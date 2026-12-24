@@ -14,11 +14,11 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true, "seccomp=./chromium-seccomp.json"]
-    pids_limit: 512
-    mem_limit: 2000000000
-    memswap_limit: 2000000000
+    pids_limit: 1024
+    mem_limit: 3000000000
+    memswap_limit: 3000000000
     # No cpus/cpu_quota/cpuset: browser has no CPU ceiling.
-    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=512m,mode=1777"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=1g,mode=1777"]
     restart: "no"
     logging:
       driver: local

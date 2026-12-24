@@ -15,15 +15,18 @@ from tools.interrupt import is_thread_interrupted
 _SCHEMA = {
     "name": "browser_scout",
     "description": (
-        "Use the run-owned browser. Exact args by action: click {ref}; "
-        "navigate {url}; type {ref,text} replaces field contents; keypress {key}; "
-        "scroll {direction:up|down}; switch_tab {target_id} selects an existing tab; "
-        "back, reload, snapshot, screenshot, get_images, list_tabs, close, restart {}. "
+        "Use the run-owned browser with the exact args shown. To search, use type {ref,text} "
+        "to replace a field's contents, then keypress {key} with Enter while it has focus. "
+        "Use click {ref} for links and controls, navigate {url} for known URLs, "
+        "scroll {direction:up|down} to move the viewport, "
+        "and switch_tab {target_id} to select an existing tab. "
+        "Use {} for back, reload, snapshot, screenshot, get_images, list_tabs, close and restart. "
         "Optional activity describes browsing progress. "
         "Use exact references from returned snapshots and IDs from list_tabs. "
-        "Rejected actions did not execute; fatal outcomes stop the run. "
-        "Incomplete navigation returns current page content; choose another URL if needed. "
-        "Snapshots describe current capture state, not a settled-page guarantee."
+        "Rejected actions did not execute. Fatal outcomes stop the run. "
+        "Navigation success confirms execution, even on an error page. Check data.observation.url "
+        "and the snapshot for the actual destination and content. Incomplete navigation can still "
+        "return useful content. The page may keep changing after capture."
     ),
     "parameters": {
         "type": "object",
@@ -139,6 +142,8 @@ def bind_browser(session, *, on_fatal, action_reference, control=None):
     if control is not None:
         control.browser = session
     try:
+        if control is not None and control.check() == 'research':
+            session.watch_crashes(control, lambda authority: _stop(binding, binding.sequence, None, authority))
         yield
     finally:
         with _binding_lock:

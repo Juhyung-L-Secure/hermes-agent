@@ -5,6 +5,79 @@ from tests.signal_scout.support.stack import lifecycle
 from tests.signal_scout.support.browser_policy import OBSERVE
 
 
+@pytest.mark.parametrize('allow_image', [True, False])
+def test_BR_008_BR_009_real_document_view_and_delayed_change(fixture_web, allow_image):
+    stack, _, _, _ = fixture_web
+    stack.browser_probe(SETUP + '\nallow_image=' + repr(allow_image) + r'''
+config['browser']['action_permissions']['screenshot']='allowed' if allow_image else 'blocked'
+from unittest.mock import patch
+with Browser(config) as browser:
+    gate=browser.session()
+    def action(name,args=None):
+        result=gate.request({'action':name,'args':args if args is not None else {}})
+        assert result['status']=='success', result
+        return result['data']
+
+    def view_of(title):
+        current=gate.take_page_observation()
+        assert current is not None and title in current.snapshot, current
+        assert current.changes==()
+        if allow_image:
+            assert current.png[:8]==b'\x89PNG\r\n\x1a\n' and current.note is None
+        else:
+            assert current.png is None and current.note=='Browser screenshot permission blocks viewport capture.'
+        return current
+
+    if allow_image:
+        assert gate.take_page_observation() is None
+    else:
+        with patch.object(type(gate), '_frames', side_effect=TimeoutError('First observation unavailable.')):
+            enrollment=gate.take_page_observation()
+        assert enrollment.snapshot is None and enrollment.png is None
+        assert enrollment.failure['status']=='incomplete'
+        assert enrollment.note=='Selected page observation is unavailable. A later request may refresh the view.'
+    action('navigate',{'url':'http://public.test/observation-controls'})
+    first=view_of('Observation controls')
+
+    browser.command('eval', """(() => {
+        for (let index = 0; index < 2; index++) {
+            const link = document.createElement('a');
+            link.textContent = 'Rice cultivation';
+            document.body.append(link);
+        }
+        return true;
+    })()""")
+    same=action('click',{'ref':reference(first.snapshot,'Same document section')})
+    assert same['observation']['state']=='same_document', same
+    delta=gate.take_page_observation()
+    assert delta.changes==('Added link "Rice cultivation".', 'Added link "Rice cultivation".'), delta
+    assert delta.snapshot is None and delta.png is None and delta.note is None
+    assert gate.take_page_observation() is None
+
+    blocked=gate.request({'action':'navigate','args':{'url':'file:///etc/hosts'}})
+    assert blocked['status']=='rejected' and blocked['execution_started'] is False
+    assert gate.take_page_observation() is None
+
+    browser.command('eval',"document.body.append('Old document change');true")
+    followed=action('click',{'ref':reference(first.snapshot,'Follow observed link')})
+    assert followed['observation']['state']=='ready', followed
+    view_of('Navigation attempt ')
+
+    action('navigate',{'url':'http://public.test/observation-controls'})
+    restored=view_of('Observation controls')
+    action('type',{'ref':reference(restored.snapshot,'Navigation query'),'text':'late change'})
+    entered=action('keypress',{'key':'Enter'})
+    assert entered['observation']['url'].endswith('/navigation/always/enter-observation?q=late+change')
+    view_of('Navigation attempt ')
+
+    browser.command('eval',"setTimeout(()=>location.assign('/navigation404'),80);true")
+    deadline=time.monotonic()+5
+    while not browser.command('eval',"location.pathname==='/navigation404' && document.readyState!=='loading'")['result']:
+        assert time.monotonic()<deadline, 'Delayed navigation did not load'
+    view_of('Loaded 404 fixture')
+''', timeout=180)
+
+
 @pytest.mark.parametrize('retries', [0,1,4])
 def test_AG_008_stalled_image_returns_ready_before_image_completion(fixture_web, retries):
     stack, _, _, _ = fixture_web
@@ -108,6 +181,19 @@ with Browser(config) as browser:
         result=dispatch(gate,'navigate',{'url':url})
         assert result['status']=='success',result
         assert heading in result['data']['snapshot'] and result['data']['target_id']==tab
+    assert result['data']['observation']['url']=='http://v6.test/safe'
+    browser.command('eval',"document.body.insertAdjacentHTML('beforeend','<h1 id=section>Retained fragment target</h1>');true")
+    for requested,destination in [
+        ('http://v6.test/safe#section','http://v6.test/safe#section'),
+        ('http://v6.test/path/../safe#next','http://v6.test/safe#next')]:
+        result=dispatch(gate,'navigate',{'url':requested})
+        assert result['status']=='success' and result['reason'] is None and result['execution_started'] is True,result
+        same=result['data']
+        state=same['observation']
+        assert state['state']=='same_document' and state['document_relation']=='same',same
+        assert state['commands_acknowledged'] is True and state['action_completed'] is True
+        assert state['url']==destination and same['requested_url']==requested
+        assert same['target_id']==tab and 'Retained fragment target' in same['snapshot']
     assert browser.ready and not browser.failed
 ''', timeout=120)
 

@@ -1,0 +1,9 @@
+{
+  "name": "current-events",
+  "mission": "Find a space exploration event reported in the past 30 days. Check a public announcement from a space agency and a separate news report about the same event. Give the relevant dates, distinguish what happened from what is planned, and explain what the two accounts agree on and what remains uncertain.",
+  "success_criteria": {
+    "recency": "The reporting date is within 30 days of the mission. The answer distinguishes the reporting date from event dates.",
+    "corroboration": "Scout read both an agency announcement and independent reporting about the same event.",
+    "timeline": "The answer identifies the event, distinguishes completed events from plans and describes agreements or unresolved details supported by the two accounts."
+  }
+}

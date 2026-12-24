@@ -35,6 +35,10 @@ class Wire:
     def close(self):
         self.closed += 1
 
+    def close_socket(self):
+        self.socket.shutdown()
+        self.socket.close()
+
 
 @pytest.fixture
 def requests(boundary, monkeypatch):

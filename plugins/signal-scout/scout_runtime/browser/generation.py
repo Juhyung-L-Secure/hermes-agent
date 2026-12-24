@@ -13,8 +13,11 @@ class GenerationHelper:
         self.retired = threading.Event()
         self.finished = threading.Event()
 
-    def start(self):
-        threading.Thread(target=self._start, daemon=True, name='scout-generation-helper').start()
+    def start(self, *, wait=False):
+        if wait:
+            self._start()
+        else:
+            threading.Thread(target=self._start, daemon=True, name='scout-generation-helper').start()
 
     def _start(self):
         from tools.browser_tool import _get_dialog_policy_config
@@ -27,7 +30,7 @@ class GenerationHelper:
                 if self.retired.is_set():
                     SUPERVISOR_REGISTRY.stop(self.task)
         except Exception:
-            logger.exception('Replacement generation helper unavailable generation_task=%s', self.task)
+            logger.exception('Browser generation helper unavailable generation_task=%s', self.task)
         finally:
             self.finished.set()
 

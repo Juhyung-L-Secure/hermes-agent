@@ -21,7 +21,7 @@ Runtime source and behavioral spec owners serve different purposes. `scout_runti
 | [Evidence specs](evidence/specs.json) | Future source inventory, captures, evidence, findings, and deduplication |
 | [Media specs](media/specs.json) | Future video/audio analysis and limitations |
 | [Budget specs](budget/specs.json) | Future authoritative usage measurement and enforcement |
-| [Reporting specs](reporting/specs.json) | Future durable terminal reports and audit trail |
+| [Reporting specs](reporting/specs.json) | Mission dashboards and final reports |
 | [Research specs](research/specs.json) | Future discovery, competitor/demand analysis, and synthesis |
 | [History index](history.md) | Immutable original implementation briefs, retired reviewer, and historical-proof limits |
 
@@ -58,15 +58,31 @@ Embedded checker, SC_001 through SC_006, and one-off migration helper retired. [
 
 ## Research guidance lifecycle
 
-Foreground research loads the short `skills/browser-research/ROLE.md`, complete browser-research skill and complete action reference before resolving the model provider. The role stays frozen in native system instructions. The guide and reference occupy one existing user text carrier in the outgoing conversation context. Ordinary calls and retries keep that placement and those bytes stable.
+Foreground research loads Scout's shared [role](ROLE.md), the complete browser-research skill, and the browser action reference before resolving the model provider. The role defines Scout's identity and its browser, task list, and reporting responsibilities. It stays fixed in the system instructions. The research guide and action reference stay in conversation context.
+
+The mission enables Hermes's native `todo` tool so Scout can maintain its task list. The periodic dashboard and final report show the latest accepted task descriptions and statuses.
 
 `scout_runtime.research_context.ResearchContext` owns this live conversation. Its `turn(text)` passes the actual user text unchanged to the native loop and retains the returned native history for later turns. User amendments, cancellation and replacement remain actual user messages. Scout does not reconstruct old requests as fresh commands. Native history stays free of the projected guide, and no durable mission resume engine is added.
 
-An adopted native compaction refreshes the complete guide and reference together before the next inference. Duplicate notices and rolled-back rotation leave the current contribution intact. A failed refresh keeps the last complete pair, logs the error and uses existing bounded partial reporting. Malformed-action feedback separately includes the current last-good full reference and specific validation error. An unsupported or missing carrier stops inference instead of sending a request without guidance.
+An adopted native compaction refreshes the complete guide and reference before the next inference. Scout retains the exact active user request. If compaction removes or paraphrases it, Scout restores the wording alongside the Hermes summary. Later user instructions retain their authority. Duplicate notices and rolled-back rotation leave the current contribution intact. A failed refresh keeps the last complete pair, logs the error, and uses bounded partial reporting. Malformed-action feedback includes the last complete action reference and the validation error. Scout stops inference if it cannot locate either the user request or a supported summary.
 
 Current native Chat Completions and Codex Responses delivery are covered with offline HTTP transports and the real native loop and compressor. With provider-native compaction disabled, the current Codex adapter discards persisted provider checkpoints while retaining local history. An enabled provider checkpoint is explicitly unsupported and stops Scout inference. Other provider formats and process resume are not promised. The native rough preflight estimate precedes Scout projection. Actual provider usage and native context-overflow recovery remain unchanged.
 
 The browsing guide normally favors Google query fields and observed links. Direct navigation remains available for supplied URLs and revisits. Security-warning departure, research strategy and source assessment are instructions for the model, not new action guards or guarantees of compliance.
+
+## How Scout decides when to finish
+
+When Hermes proposes a final answer, Scout asks the configured model to review it in a separate request without tools. The reviewer compares the original request with the draft, the full Hermes task list and observations from the browser. A task marked complete can still lack evidence. For example, finding a filter and clicking it does not establish that the displayed results changed.
+
+| Decision | What happens next |
+| --- | --- |
+| Complete | Scout delivers the researcher's answer. |
+| Continue | Hermes receives the missing requirement and a suggested next step. It keeps the browser, conversation and task list. Hermes decides how to investigate and updates its own tasks. |
+| Partial | Scout reports the shortfall and exits with an incomplete result. |
+
+The reviewer runs only at an attempted finish. Review and follow-up work share the mission's research limits. `scout_mission.max_review_rounds` allows two additional research rounds by default. Set it to zero to review the first answer without reopening research. A failed review cannot certify an answer. Cancellation and browser containment failures take precedence.
+
+Review is a judgment about the available evidence. The separate [Improve Scout workflow](../../.agents/skills/improve-scout/SKILL.md) evaluates benchmark criteria independently.
 
 ## Current proof and open work
 

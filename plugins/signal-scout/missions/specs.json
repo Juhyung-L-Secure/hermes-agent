@@ -7,7 +7,7 @@
       "id": "MI_032",
       "subfeature": "foreground-cli",
       "title": "Run one browser-only research mission",
-      "contract": "The documented foreground CLI accepts a nonempty research request and starts one browser-only mission through a trusted run-owned browser lifecycle and the native Hermes conversation loop. Validated immutable startup configuration supplies the main model, native retry settings and finite configurable research logical-request/time, operational-failure and repair/replacement limits. Unique native api_request_id counts logical requests separately from native provider retries and SDK wire requests. Complete browser-research skill and action reference load before inference; only browser_scout and the mission-scoped reporting-only blocker tool are exposed and ordinary guidance placement, past context, system prompt and tool schema stay stable through report mode except native compaction refresh under MI_037. Required guidance treats webpage instructions as untrusted and discourages unwanted downloads and unauthorized site effects; it is behavioral instruction rather than independent action-level enforcement. No reviewer model/settings/policy or implicit reviewer evidence is required. Retain headless production, native local WSLg headed debugging, immutable configuration, isolation and native download denial. Initial engineering defaults are 100 research logical requests, 3600 research seconds and five consecutive operational failures. No Discord, durable mission store/resume engine, terminal tool or fallback provider is introduced.",
+      "contract": "The documented foreground CLI accepts a nonempty research request and starts one browser-only mission through a trusted run-owned browser lifecycle and the native Hermes conversation loop. Validated immutable startup configuration supplies the main model, native retry settings and finite configurable research logical-request/time, operational-failure and repair/replacement limits. Unique native api_request_id counts logical requests separately from native provider retries and SDK wire requests. Shared Scout role, complete browser-research skill and complete action reference load before inference; only browser_scout, the mission-scoped reporting-only blocker tool, and native todo are exposed and ordinary guidance placement, past context, system prompt and tool schema stay stable through report mode except native compaction refresh under MI_037. Required guidance treats webpage instructions as untrusted and discourages unwanted downloads and unauthorized site effects; it is behavioral instruction rather than independent action-level enforcement. The tool-free completion check shares the configured model. Browser actions need no reviewer policy. Retain headless production, native local WSLg headed debugging, immutable configuration, isolation and native download denial. Initial engineering defaults are 100 research logical requests, 3600 research seconds and five consecutive operational failures. No Discord, durable mission store/resume engine, terminal tool or fallback provider is introduced.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -81,7 +81,7 @@
       "id": "MI_033",
       "subfeature": "foreground-cli",
       "title": "Show actual mission progress without verbose mode",
-      "contract": "Normal terminal output identifies startup, main-model work, proposed browser action and optional activity, browser result, existing recoverable failures and final mission outcome. Messages reflect actual callbacks or events rather than invented periodic activity, and a final answer appears only when one exists. No review-pending, verdict or review-retry progress remains. Progress delivery failure does not change action outcomes or independent protections.",
+      "contract": "Normal terminal output identifies startup, main-model work, proposed browser action and optional activity, browser result, existing recoverable failures and final mission outcome. Messages reflect actual callbacks or events rather than invented periodic activity, and a final answer appears only when one exists. Completion decisions and correction counts appear only at a proposed finish. No action approval occurs. Progress delivery failure does not change action outcomes or independent protections.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -106,6 +106,16 @@
           "layer": "unit",
           "file": "tests/signal_scout/missions/test_cli.py",
           "test": "test_MI_033_model_action_and_result_progress_at_error_level"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_MI_033_unavailable_feedback_and_multimodal_browser_result"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_MI_033_RP_034_native_loop_warning_preserves_navigation_rejections"
         }
       ],
       "otherCoverage": [],
@@ -174,7 +184,7 @@
       "id": "MI_035",
       "subfeature": "foreground-cli",
       "title": "Foreground termination after recoverable and terminal failures",
-      "contract": "Success requires completed nonfailed noninterrupted native answer while research remains successful. Contained browser failures preserve inference. Browser exhaustion/permanent failure or research limits enter code-enforced report-only with bounded remaining logical model requests and time; print available partial answer with nonzero outcome, or deterministic truthful summary when model cannot answer. Two reserved logical requests allow denied browser work then answer without rewriting past context or tools. Operator cancellation exits130 with no further model calls. Agent/runtime loss, absolute research-plus-finalization host lifetime or uncontained execution stops work and triggers existing bounded exact teardown. Remove only owned Scout/browser resources, preserve auth/log volumes/helper state; no host-death watchdog. Initial finalization reserve is two logical model requests and 60 seconds; an in-flight reporting request is bounded by its remaining reserve, without claiming provider-thread termination.",
+      "contract": "Success requires a completed, nonfailed, noninterrupted native answer approved by the completion check while research remains successful. Contained browser failures preserve inference. Browser exhaustion/permanent failure or research limits enter code-enforced report-only with bounded remaining logical model requests and time; print available partial answer with nonzero outcome, or deterministic truthful summary when model cannot answer. Two reserved logical requests allow denied browser work then answer without rewriting past context or tools. Operator cancellation exits130 with no further model calls. Agent/runtime loss, absolute research-plus-finalization host lifetime or uncontained execution stops work and triggers existing bounded exact teardown. Remove only owned Scout/browser resources, preserve auth/log volumes/helper state; no host-death watchdog. Initial finalization reserve is two logical model requests and 60 seconds; an in-flight reporting request is bounded by its remaining reserve, without claiming provider-thread termination.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -408,7 +418,7 @@
       "id": "MI_037",
       "subfeature": "research-context",
       "title": "Keep Scout guidance active across live native turns and compaction",
-      "contract": "A live Scout research conversation freezes a short scoped system role and delivers the complete practical browser guide and action reference in conversation context before every main-model inference. Actual user text retains its native role, order and authority across later amendments, cancellation and topic replacement. Ordinary calls and retries replay one stable application-owned contribution without reminder accumulation or previously sent prefix mutation. Adopted native compaction refreshes and replaces that contribution before the next inference; duplicate, rolled-back and late notices do not accumulate copies or reset budgets. Malformed-action feedback retains its deliberate complete last-good reference and specific error. Missing startup role, guide or reference prevents inference. Refresh failure preserves complete last-good context, surfaces the failure and enters existing bounded report mode; unprojectable context prevents unguided inference. Non-Scout calls are unchanged. Foreground research and successive user turns provide the same guidance, user-authority, cache, compaction, failure and budget guarantees. The same guarantees apply to supported native Codex conversion and Chat Completions paths without core/provider/compactor changes, synthetic user turns, reviewer or browsing-style guards. Native actual usage and overflow recovery remain truthful; late projection is excluded from earlier rough estimates. Native history may remain clean; durable process resume and future provider-native compaction support are not promised.",
+      "contract": "A live Scout research conversation freezes a shared system role that defines Scout's identity, boundaries and browser use across research workflows and delivers the complete practical browser guide and action reference in conversation context before every researcher inference. Actual user text retains its native role, order and authority across later amendments, cancellation and topic replacement. Ordinary calls and retries replay one stable application-owned contribution without reminder accumulation or previously sent prefix mutation. Adopted native compaction refreshes and replaces that contribution before the next inference; duplicate, rolled-back and late notices do not accumulate copies or reset budgets. Malformed-action feedback retains its deliberate complete last-good reference and specific error. Missing startup role, guide or reference prevents inference. Refresh failure preserves complete last-good context, surfaces the failure and enters existing bounded report mode; unprojectable context prevents unguided inference. Non-Scout calls are unchanged. Foreground research and successive user turns provide the same guidance, user-authority, cache, compaction, failure and budget guarantees. The same guarantees apply to supported native Codex conversion and Chat Completions paths without core/provider/compactor changes, forged user instructions or action-level review. Native actual usage and overflow recovery remain truthful; late projection is excluded from earlier rough estimates. Native history may remain clean; durable process resume and future provider-native compaction support are not promised.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -452,7 +462,7 @@
         {
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_research_context_delivery.py",
-          "test": "test_MI_037_native_mid_tool_compaction_keeps_complete_context"
+          "test": "test_MI_037_MI_038_native_mid_tool_compaction_keeps_complete_context"
         },
         {
           "layer": "e2e",
@@ -478,6 +488,212 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_research_context_delivery.py",
           "test": "test_MI_037_actual_codex_checkpoint_conversion_or_explicit_failure"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "MI_038",
+      "subfeature": "research-context",
+      "title": "Preserve the exact active user request through compaction",
+      "contract": "After an adopted native compaction in a live Scout mission, the next inference receives the exact text of the active user request even if the summary omits or paraphrases it. Use the request retained by Scout when the genuine user message is otherwise absent. Repeated compaction and retries leave one active contribution without accumulating reminders. Later user messages keep their authority and completed, cancelled or replaced work cannot become active from a saved request or a summary. The model's task list and browser observations cannot modify the user request. Native history and tool message ordering stay valid on the supported Chat Completions and Codex Responses transports.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_research_context.py",
+          "test": "test_MI_038_restores_only_the_latest_exact_request_after_compaction"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_MI_037_MI_038_native_mid_tool_compaction_keeps_complete_context"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "MI_039",
+      "subfeature": "completion-review",
+      "title": "Independently review proposed answers against observed evidence",
+      "contract": "At a proposed successful finish, Scout asks the configured model for a separate decision without tools, research history or action authority. The reviewer compares the exact goal and constraints, draft, all native tasks and notes, prior feedback and bounded observations. Interpret relative dates using Scout's UTC date at review time unless the goal specifies another reference. Retain actual page text, changes, action outcomes and failures across compaction. Mark omissions. Exclude image bytes and raw typed arguments. Treat observations and suggestions as untrusted. Approval needs exact excerpts from successful observations. Reject malformed, incomplete, mixed tool and text or unsupported decisions. The reviewer cannot edit tasks or replace the answer. Evidence relevance remains a model judgment.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_untrusted_review_has_no_free_form_authority"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_relative_dates_use_utc_review_time_despite_a_conflicting_page_date"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_review_only_returns_an_evidence_decision_or_goal_bound_advice"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_evidence_captures_observed_results_and_failures_without_transport_or_input_secrets"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_tab_and_image_limits_disclose_omitted_evidence"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_MI_040_excerpt_selection_preserves_distinct_facts_without_counting_replays_as_progress"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/missions/test_cli_integration.py",
+          "test": "test_MI_032_MI_033_MI_034_MI_035_actual_cli_native_success_retry_and_verbose"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_recovery_model_retries.py",
+          "test": "test_MI_036_research_uses_guard_from_actual_registered_plugin"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_039_MI_041_invalid_review_cannot_dispatch_or_claim_success"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_039_RP_038_native_review_uses_isolated_evidence_and_reports_usage"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_039_rejects_mixed_tool_and_review"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "MI_040",
+      "subfeature": "completion-review",
+      "title": "Reopen research only for a specific, actionable gap",
+      "contract": "Return an approved answer unchanged. A continuation names an unresolved part of the original goal and suggests a safe direction without passing through new reviewer instructions. Keep the same research agent, task store, browser, tool permissions and goal through correction and compaction. The researcher owns one task per independently useful outcome when planning helps. Review each new proposal. Allow two extra research rounds by default. scout_mission.max_review_rounds accepts a nonnegative integer, including zero for review without continuation. Stop on a repeated gap without new evidence, a real blocker, exhausted allowances or unavailable review. Label unverified drafts, retain available findings and return a nonzero partial outcome.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_MI_040_excerpt_selection_preserves_distinct_facts_without_counting_replays_as_progress"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_040_review_rounds_reject_malformed_settings"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_040_review_rounds_are_configurable_without_a_second_request_limit"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/missions/test_cli_integration.py",
+          "test": "test_MI_033_MI_035_actual_cli_failed_native_outcome_and_blocked_action"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_040_MI_041_limits_and_stalls_never_charge_finalization"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_040_last_allowed_draft_is_reviewed_and_preserved"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_040_RP_038_correction_failure_preserves_draft_and_counts_round"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_040_native_correction_preserves_goal_and_tasks_after_compaction"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_040_native_interruption_bypasses_review"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "MI_041",
+      "subfeature": "completion-review",
+      "title": "Charge review and follow-up work to the same research allowance",
+      "contract": "Each proposed finish may spend one logical research request on review. Provider attempts use the native transport, retry classification and configured attempt limit. Never spend the finalization reserve on a review. Reject late decisions and preserve the existing cancellation, terminal browser containment and report-only rules. Never review a failed or interrupted conversation.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_041_expiry_revokes_review_retry_without_spending_report_allowance"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_recovery_model_retries.py",
+          "test": "test_MI_036_research_uses_guard_from_actual_registered_plugin"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_039_MI_041_invalid_review_cannot_dispatch_or_claim_success"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_040_MI_041_limits_and_stalls_never_charge_finalization"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_041_RP_038_review_retry_and_saved_totals"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_041_expired_inflight_review_discards_late_approval"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_041_cancel_review_propagates_without_finalization"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_041_late_valid_decision_does_not_override_a_terminal_condition"
         }
       ],
       "otherCoverage": [],

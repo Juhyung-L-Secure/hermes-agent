@@ -8,6 +8,23 @@ def test_SR_001_native_chromium_sandbox_and_anonymous_identity(fixture_web):
     assert_SR_001_native_chromium_sandbox_and_anonymous_identity(fixture_web)
 
 
+def test_SR_001_SR_005_owned_start_without_native_browser_driver(scout_stack):
+    scout_stack.browser_probe(IMPORT + """
+from unittest.mock import patch
+
+from tools.browser_supervisor import SUPERVISOR_REGISTRY
+
+with patch('tools.browser_tool._run_browser_command', side_effect=RuntimeError('Native driver unavailable')):
+    with Browser(config) as browser:
+        for label in ('PID namespaces', 'Network namespaces', 'Seccomp-BPF sandbox'):
+            assert label + '\\tYes' in browser.sandbox_status
+        tabs = browser.session().request({'action': 'list_tabs', 'args': {}})
+        assert tabs['status'] == 'success', tabs
+        assert [tab['url'] for tab in tabs['data']['tabs']] == ['about:blank']
+        assert SUPERVISOR_REGISTRY.get(browser.task).cdp_url == browser.endpoint
+""")
+
+
 def test_SR_001_unavailable_namespace_sandbox_prevents_start(scout_stack, tmp_path):
     override = tmp_path / 'default-seccomp.yaml'
     override.write_text('services:\n  browser:\n    security_opt: !override [no-new-privileges:true]\n')

@@ -36,7 +36,7 @@ def research(request, config, console):
             agent = AIAgent(model=model, provider=provider, requested_provider=provider,
                 api_mode=runtime["api_mode"], base_url=runtime["base_url"], api_key=runtime["api_key"],
                 credential_pool=runtime.get("credential_pool"),
-                enabled_toolsets=["signal_scout_browser", "signal_scout_reporting"],
+                enabled_toolsets=["signal_scout_browser", "signal_scout_reporting", "todo"],
                 reasoning_config={"effort": config["agent"]["reasoning_effort"]},
                 max_iterations=config["scout_mission"]["research_model_requests"] + config["scout_mission"]["finalization_model_requests"],
                 run_budget_seconds=0, fallback_model=[], quiet_mode=True, save_trajectories=False,
@@ -48,10 +48,11 @@ def research(request, config, console):
             with reports.bind(agent), Browser(config) as browser:
                 session = browser.session()
                 reports.watch_page(browser.observe_selected_page)
-                with research.bind(agent, max_attempts=config["agent"]["api_max_retries"], control=control, reports=reports), \
+                with research.bind(agent, max_attempts=config["agent"]["api_max_retries"], control=control, reports=reports,
+                                   observe_page=session.take_page_observation), \
                      adapter.bind_browser(session, on_fatal=partial(agent.interrupt, hard_cancel=True),
                                           action_reference=lambda: research.action_reference, control=control):
-                    result = control.finish(research.turn(request.text))
+                    result = research.resolve(request.text)
         except KeyboardInterrupt:
             if agent is not None:
                 agent.interrupt(hard_cancel=True)

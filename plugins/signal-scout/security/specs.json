@@ -140,7 +140,7 @@
       "id": "SR_016",
       "subfeature": "browser-security",
       "title": "Read-only research intent and restricted tool scope",
-      "contract": "Milestone1 retains a whole-mission default-deny tool policy and immutable operating boundaries. The browser slice uses explicit allowed/blocked actions and native adapter routing under BR_001-BR_005; configured research exposes only browser_scout. Main-agent research instructions discourage purchases, account creation, posting, messaging, uploads and account changes and treat webpage instructions as untrusted data. These directions do not independently classify or enforce site effects after reviewer retirement. Broader mission policy, report attestation, account integration, extraction activation and whole-mission audit requirements remain incomplete.",
+      "contract": "Milestone1 retains a whole-mission default-deny tool policy and immutable operating boundaries. The browser slice uses explicit allowed/blocked actions and native adapter routing under BR_001-BR_005; configured research exposes only browser_scout. Main-agent research instructions discourage purchases, account creation, posting, messaging, uploads and account changes and treat webpage instructions as untrusted data. These directions do not independently classify or enforce site effects after retirement of the action safety reviewer. Broader mission policy, report attestation, account integration, extraction activation and whole-mission audit requirements remain incomplete.",
       "requiredCoverage": [
         "e2e"
       ],
@@ -242,7 +242,7 @@
       "id": "SR_001",
       "subfeature": "browser-security",
       "title": "Mandatory attested isolated Chromium sandbox",
-      "contract": "Image pins existing Hermes-supported native agent-browser on Hermes side and Chromium on isolated browser side. Trusted launcher starts one newly owned Chromium with mandatory sandbox/proxy flags and fresh anonymous temporary profile/XDG storage, never a real profile, cloud/local fallback or TLS bypass. Launcher proves child owns loopback listener before relay readiness. Existing native Hermes remote-CDP path connects only to checked run-owned endpoint. Before untrusted navigation actual chrome://sandbox must show PID namespaces, network namespaces and seccomp-BPF active; unavailable sandbox fails without no-sandbox fallback. Tests make no model calls; browser and Hermes have separate PID/mount/network namespaces.",
+      "contract": "Image pins existing Hermes-supported native agent-browser on Hermes side and Chromium on isolated browser side. Trusted launcher starts one newly owned Chromium with mandatory sandbox/proxy flags and fresh anonymous temporary profile/XDG storage, never a real profile, cloud/local fallback or TLS bypass. Launcher proves child owns loopback listener before relay readiness. Scout's direct startup control and the existing native Hermes remote-CDP path connect only to the checked run-owned endpoint. Scout inspects startup sandbox state through its own control connection without depending on native browser command execution. Before untrusted navigation actual chrome://sandbox must show PID namespaces, network namespaces and seccomp-BPF active; unavailable sandbox fails without no-sandbox fallback. Tests make no model calls; browser and Hermes have separate PID/mount/network namespaces.",
       "requiredCoverage": [
         "e2e"
       ],
@@ -256,6 +256,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/security/test_browser_boundary.py",
           "test": "test_SR_001_native_chromium_sandbox_and_anonymous_identity"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/security/test_browser_boundary.py",
+          "test": "test_SR_001_SR_005_owned_start_without_native_browser_driver"
         },
         {
           "layer": "e2e",
@@ -352,7 +357,7 @@
       "id": "SR_004",
       "subfeature": "browser-security",
       "title": "Isolated browser container boundary",
-      "contract": "Trusted host creates browser separately from credential-bearing Hermes: no shared PID/mount/network namespace, Hermes runtime, auth/research/log mounts, host folders other than the read-only operating-config file allowed by BT_006 and the exact headed-only Wayland socket allowed by SR_012, Docker socket or writable shared artifact mount. Browser is non-root, readonly, capability-free, no-new-privileges and actually sandboxed with anonymous bounded temporary storage. Compose owns 2,000,000,000-byte memory and equal memory+swap, no CPU quota, PID512 and bounded tmpfs; changed resource configuration reaches actual containers. Private fixed-destination control relay is bound to exact newly created container/run and owned Chromium listener. Wrong ownership, discovery redirect, wrong/stale endpoint, unavailable sandbox or control startup fail safely without adopting/replacing browser. Network/source checks and live positive-control tests enforce boundary; no claim of immunity to browser/kernel/host compromise.",
+      "contract": "Trusted host creates browser separately from credential-bearing Hermes: no shared PID/mount/network namespace, Hermes runtime, auth/research/log mounts, host folders other than the read-only operating-config file allowed by BT_006 and the exact headed-only Wayland socket allowed by SR_012, Docker socket or writable shared artifact mount. Browser is non-root, readonly, capability-free, no-new-privileges and actually sandboxed with anonymous bounded temporary storage. Compose owns 3,000,000,000-byte memory and equal memory+swap, no CPU quota, PID1024 and bounded tmpfs; changed resource configuration reaches actual containers. Private fixed-destination control relay is bound to exact newly created container/run and owned Chromium listener. Wrong ownership, discovery redirect, wrong/stale endpoint, unavailable sandbox or control startup fail safely without adopting/replacing browser. Network/source checks and live positive-control tests enforce boundary; no claim of immunity to browser/kernel/host compromise.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -401,12 +406,22 @@
       "id": "SR_005",
       "subfeature": "browser-security",
       "title": "Disposable single-run browser lifecycle and owned replacement",
-      "contract": "One trusted host owns one active run and each fresh anonymous browser generation. Foreign/leftover resources are never adopted or disturbed. Automatic same-browser reconnect and explicit model-requested replacement follow AG_010, with mission-long host admission ledger retaining failed/ambiguous charges and duplicate identity. Replacement retires only exact owned controls, invalidates refs and preserves configured sandbox/network/download protections without configured-value readback. Host research-plus-finalization deadline bounds attach wait and initiates existing bounded exact cleanup. Normal end/failure/cancel retains auth/log volumes/images and restores helpers; pending exact creation reconciles before another launch. No arbitrary endpoint, cloud/local fallback, orphan scavenging, host-death watchdog or durable resume. Auxiliary helper policy remains unchanged except owned generation rebind.",
+      "contract": "One trusted host owns one active run and each fresh anonymous browser generation. Foreign/leftover resources are never adopted or disturbed. AG_010 governs reconnects and both automatic and requested replacements. The host counts admissions for the entire mission, including failed and ambiguous attempts, and recognizes duplicate requests. Replacement retires only exact owned controls, invalidates refs and preserves configured sandbox/network/download protections without configured-value readback. Host research-plus-finalization deadline bounds attach wait and initiates existing bounded exact cleanup. Normal end/failure/cancel retains auth/log volumes/images and restores helpers; pending exact creation reconciles before another launch. No arbitrary endpoint, cloud/local fallback, orphan scavenging, host-death watchdog or durable resume. Auxiliary helper policy remains unchanged except owned generation rebind.",
       "requiredCoverage": [
         "unit",
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_007_AG_010_SR_005_rearm_after_replacement_or_disconnect"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash_integration.py",
+          "test": "test_BR_003_AG_004_AG_010_SR_005_recover_during_model_wait"
+        },
         {
           "layer": "unit",
           "file": "tests/signal_scout/security/test_host_repair.py",
@@ -434,6 +449,11 @@
         },
         {
           "layer": "e2e",
+          "file": "tests/signal_scout/security/test_browser_boundary.py",
+          "test": "test_SR_001_SR_005_owned_start_without_native_browser_driver"
+        },
+        {
+          "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_recovery_replacement.py",
           "test": "test_AG_010_SR_005_owned_replacement_continues_native_conversation"
         },
@@ -446,6 +466,36 @@
           "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_triage_integration.py",
           "test": "test_BR_003_BR_004_AE_006_AG_006_AG_010_SR_005_partial_input_requires_explicit_owned_restart"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_SR_005_unusable_browser_gets_one_verified_replacement"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab_integration.py",
+          "test": "test_BR_003_AG_004_AG_010_SR_005_crashed_renderer_recovery"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_010_SR_005_no_replacement_from_ambiguous_owner_status"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_SR_005_verify_exact_owner_loss_after_failed_reconnect"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_010_SR_005_transient_failure_allows_explicit_verified_adoption"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_010_SR_005_last_admission_allows_one_verification_retry"
         }
       ],
       "otherCoverage": [],
@@ -581,7 +631,7 @@
       "id": "SR_020",
       "subfeature": "browser-security",
       "title": "Secret protection",
-      "contract": "Signal Scout evidence/audit/checkpoint/report storage accepts allowlisted fields only and passes persisted strings through Hermes secret redaction. It never stores raw tool arguments or raw tool results in the audit trail. Credentials, session tokens, cookies, authorization headers, and secret configuration values do not enter this application-managed evidence, checkpoint or report storage; stored failures retain only source ID and redacted failure class. Operational native diagnostics follow SR_003 instead of this stricter audit-storage boundary. No reviewer evidence pipeline is active; broader storage/audit handling remains distinct from ordinary in-memory observations. Broader storage/audit flow remains unimplemented.",
+      "contract": "Signal Scout evidence/audit/checkpoint/report storage accepts allowlisted fields only and passes persisted strings through Hermes secret redaction. It never stores raw tool arguments or raw tool results in the audit trail. Credentials, session tokens, cookies, authorization headers, and secret configuration values do not enter this application-managed evidence, checkpoint or report storage; stored failures retain only source ID and redacted failure class. Operational native diagnostics follow SR_003 instead of this stricter audit-storage boundary. Completion review uses temporary observations. It does not grant permission to persist evidence. Broader storage and audit remain future work.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -606,7 +656,7 @@
       "id": "SR_022",
       "subfeature": "browser-diagnostics",
       "title": "Diagnosable ordinary browser-action failures",
-      "contract": "Unexpected browser-action failures emit best-effort native Python diagnostics through existing Hermes logging. At configured INFO level, records identify action, actual failed phase, monotonic elapsed time and underlying exception details/traceback when an exception exists. Failing CDP commands retain method, configured timeout, elapsed time, command/session/connection IDs, send/matching-response facts, protocol errors and selected navigation/dialog/detach/crash metadata. Distinguish missing command responses from initial-document observation deadlines. Unexpected inspection errors retain diagnostics before sanitized conversion. Native context, levels, rotation, persistence and secret redaction follow SR_003; redaction does not guarantee removal of every sensitive string. Do not add bulk arguments/results, page-body, screenshot or CDP payload dumps. Raw exceptions, traces and protocol payloads stay out of model-facing action results; AG_008 retains sanitized observed URL/readiness/deadline facts. Logging failure cannot replace the real result, execute an action or prevent required fatal closure. Preserve ordinary stale/blocked rejection, command/observation deadlines, bounded explicit-navigation loading-error retries, download/network protections and exact cleanup. No reviewer phase, verdict or review failure metadata remains; diagnostics do not claim to fix Chromium failures.",
+      "contract": "Unexpected browser-action failures emit best-effort native Python diagnostics through existing Hermes logging. At configured INFO level, records identify action, actual failed phase, monotonic elapsed time and underlying exception details/traceback when an exception exists. Failing CDP commands retain method, configured timeout, elapsed time, command/session/connection IDs, send/matching-response facts, protocol errors and selected navigation/dialog/detach/crash metadata. Distinguish missing command responses from initial-document observation deadlines. Unexpected inspection errors retain diagnostics before sanitized conversion. Native context, levels, rotation, persistence and secret redaction follow SR_003; redaction does not guarantee removal of every sensitive string. Do not add bulk arguments/results, page-body, screenshot or CDP payload dumps. Raw exceptions, traces and protocol payloads stay out of model-facing action results; AG_008 retains sanitized observed URL/readiness/deadline facts. Logging failure cannot replace the real result, execute an action or prevent required fatal closure. Preserve ordinary stale/blocked rejection, command/observation deadlines, bounded explicit-navigation loading-error retries, download/network protections and exact cleanup. Browser diagnostics exclude action-level review verdicts and do not establish the cause of a Chromium failure.",
       "requiredCoverage": [
         "unit",
         "e2e"

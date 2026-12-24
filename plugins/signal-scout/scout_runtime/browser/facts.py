@@ -10,6 +10,19 @@ class Intent(StrEnum):
     UNKNOWN = 'unknown'
 
 
+class RendererState(StrEnum):
+    RESPONSIVE = 'responsive'
+    FRESH = 'fresh_tab'
+    UNRESPONSIVE = 'unresponsive'
+    INCONCLUSIVE = 'inconclusive'
+
+
+@dataclass(frozen=True)
+class RendererCheck:
+    state: RendererState
+    target: str | None = None
+
+
 _READ_COMMANDS = frozenset({
     'Target.getTargets', 'Target.attachToTarget',
     'Page.enable', 'Page.setLifecycleEventsEnabled', 'Page.getFrameTree',
@@ -17,7 +30,8 @@ _READ_COMMANDS = frozenset({
     'DOM.describeNode', 'DOM.resolveNode', 'DOM.getFrameOwner', 'DOM.getNodeForLocation',
     'DOM.getContentQuads', 'DOM.getBoxModel', 'Runtime.releaseObject', 'Accessibility.getFullAXTree',
 })
-_MUTATE_COMMANDS = frozenset({'Target.activateTarget', 'Page.navigate', 'Page.reload', 'Page.navigateToHistoryEntry',
+_MUTATE_COMMANDS = frozenset({'Target.activateTarget', 'Target.createTarget', 'Target.closeTarget',
+                              'Page.navigate', 'Page.reload', 'Page.navigateToHistoryEntry',
                               'DOM.scrollIntoViewIfNeeded', 'Input.insertText'})
 
 

@@ -1,4 +1,5 @@
 import importlib
+from io import StringIO
 import json
 from pathlib import Path
 import time
@@ -120,13 +121,57 @@ def test_RP_033_RP_034_periodic_intervals_pending_usage_and_terminal_order(repor
         assert reports.observe(reporting._Blocker('researcher', 'late', 'Should not appear.')) is False
         time.sleep(0.06)
         assert sorted(path.name for path in (reports.directory / 'periodic').iterdir()) == before
-    assert set(first) == {'current_page', 'operational_health', 'token_usage', 'blockers'}
+    assert set(first) == {'current_page', 'operational_health', 'token_usage', 'blockers', 'tasks'}
     assert first['current_page']['url'] == 'https://actual.test/rice'
     text = (reports.directory / 'periodic' / first_name.replace('.json', '.md')).read_text()
     assert [line for line in text.splitlines() if line and not line.startswith(' ')] == [
         'Current page: https://actual.test/rice (current, observed observed)',
-        'Operational health:', 'Token usage:', 'Blockers:']
+        'Operational health:', 'Token usage:', 'Blockers:', 'Task list']
     assert json.loads((reports.directory / 'report.json').read_text())['dashboard']['operational_health']['model_calls'] == 2
+
+
+@pytest.mark.parametrize('outcome', ['completed', 'cancelled', 'failed'])
+def test_RP_037_preserves_the_accepted_native_list_in_both_reports(reporting, outcome):
+    from tools.todo_tool import TodoStore, todo_tool
+
+    tasks = [
+        {'id': 'search', 'content': 'Find sources.', 'status': 'completed'},
+        {'id': 'read', 'content': 'Read the second source.', 'status': 'in_progress'},
+        {'id': 'compare', 'content': 'Compare explanations.', 'status': 'pending'},
+        {'id': 'visit', 'content': 'Visit the archive.\nLogin required.', 'status': 'cancelled'},
+    ]
+    store = TodoStore()
+    with reporting.MissionReports('Research rice.', settings(), Console()) as reports:
+        complete = reports.callback('tool_complete')
+        complete('write', 'todo', {'todos': tasks}, todo_tool(todos=tasks, store=store))
+        first_name, first = wait_dashboard(reports, lambda value: value.get('tasks') == tasks)
+        complete('read', 'todo', {}, todo_tool(store=store))
+        complete('invalid', 'todo', {'todos': 'invalid'}, todo_tool(todos='invalid', store=store))
+        unrelated = todo_tool(todos=[], store=TodoStore())
+        complete('unrelated', 'browser_scout', {'action': 'snapshot'}, unrelated)
+        reports.model(('session', 'after-updates', 1), 'started')
+        _, second = wait_dashboard(reports, lambda value: value['operational_health']['model_calls'] == 1,
+                                   after=first_name)
+        assert first['tasks'] == second['tasks'] == tasks
+
+        expected = tasks
+        if outcome == 'completed':
+            complete('clear', 'todo', {'todos': []}, todo_tool(todos=[], store=store))
+            newer_name, _ = wait_dashboard(reports, lambda value: value.get('tasks') == [], after=first_name)
+            expected = []
+        assert reports.finish(outcome)
+
+    dashboard_text = (reports.directory / 'periodic' / first_name).with_suffix('.md').read_text()
+    assert '  [cancelled] Visit the archive.\n  Login required.' in dashboard_text
+    result = json.loads((reports.directory / 'report.json').read_text())
+    assert result['outcome'] == outcome
+    assert result['dashboard']['tasks'] == expected
+    final_text = (reports.directory / 'report.md').read_text()
+    if expected:
+        assert all(f"  [{task['status']}] {task['content'].splitlines()[0]}" in final_text for task in tasks)
+    else:
+        assert 'Task list\n  No tasks' in final_text
+        assert 'Task list\n  No tasks' in (reports.directory / 'periodic' / newer_name).with_suffix('.md').read_text()
 
 
 def test_RP_035_registered_blocker_tool_separates_runtime_and_researcher(reporting):
@@ -162,7 +207,7 @@ def test_RP_033_RP_035_multiline_blocker_stays_inside_dashboard_section(reportin
     text = (reports.directory / 'periodic/000001.md').read_text()
     assert '  researcher: Login required.\n  Unexpected heading:\n  Details.' in text
     assert [line for line in text.splitlines() if line and not line.startswith(' ')] == [
-        'Current page: Unavailable', 'Operational health:', 'Token usage:', 'Blockers:']
+        'Current page: Unavailable', 'Operational health:', 'Token usage:', 'Blockers:', 'Task list']
 
 
 @pytest.mark.parametrize('args', [None, [], {'operation': [], 'key': 'bad'},
@@ -170,6 +215,27 @@ def test_RP_033_RP_035_multiline_blocker_stays_inside_dashboard_section(reportin
 def test_RP_035_malformed_blocker_payload_rejected_without_exception(reporting, args):
     assert json.loads(reporting._blocker(args)) == {'status': 'rejected',
         'reason': 'Expected set with key and message, or clear with key.'}
+
+
+def test_MI_033_unavailable_feedback_and_multimodal_browser_result(reporting, native_plugin):
+    from tests.signal_scout.support.model import FakeSession, dispatch
+
+    stream = StringIO()
+    console = importlib.import_module('plugins.signal-scout.missions.console').MissionConsole({}, stream=stream)
+    screenshot = {'action': 'screenshot', 'args': {}}
+    session = FakeSession({'status': 'success', 'reason': None, 'execution_started': False,
+                           'data': {'screenshot': {'mime_type': 'image/png', 'bytes': b'private image'}}})
+    malformed = [None, '{"status":"success"', '{"status":"success"}\n\nstray text', {'_multimodal': True}]
+    with reporting.MissionReports('Rice.', settings(interval_seconds=30), console) as reports, \
+            native_plugin.bind_browser(session, action_reference=native_plugin.load_action_reference(), on_fatal=pytest.fail):
+        complete = reports.callback('tool_complete')
+        for index, result in enumerate(malformed):
+            complete(str(index), 'browser_scout', screenshot, result)
+        complete('image', 'browser_scout', screenshot, dispatch(screenshot))
+        assert reports.finish('completed')
+    assert [line.rstrip() for line in stream.getvalue().splitlines() if line.startswith('Scout browser result')] == (
+        ['Scout browser result unavailable.'] * len(malformed) + ['Scout browser result screenshot success.'])
+    assert 'data:image/' not in stream.getvalue() + (reports.directory / 'report.json').read_text()
 
 
 def test_RP_034_RP_035_normal_page_conditions_not_technical_failures(reporting):
@@ -235,6 +301,8 @@ def test_RP_036_storage_failure_logged_without_erasing_previous_report(reporting
 def test_RP_030_cleanup_failure_preserves_findings_and_terminal_failure(reporting, native_plugin, monkeypatch, fault):
     import hermes_cli.runtime_provider
     import run_agent
+    from hermes_cli.plugins import get_plugin_manager
+    from tools.todo_tool import TodoStore
     from tests.signal_scout.support.model import FakeSession
 
     runner = importlib.import_module('plugins.signal-scout.missions.__main__')
@@ -242,6 +310,8 @@ def test_RP_030_cleanup_failure_preserves_findings_and_terminal_failure(reportin
     mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
     config = yaml.safe_load((ROOT / 'docker/signal-scout/config.yaml').read_text())
     events = []
+    review = get_plugin_manager()._plugins['signal-scout'].module.research_context.review
+    monkeypatch.setattr(review, 'review', lambda *_a, **_kw: review.Complete())
     class Browser:
         def __enter__(self):
             return SimpleNamespace(session=lambda: FakeSession(), observe_selected_page=lambda _: {'url': None})
@@ -253,7 +323,7 @@ def test_RP_030_cleanup_failure_preserves_findings_and_terminal_failure(reportin
     class Agent:
         session_id = 'cleanup-test'
         def __init__(self, **_):
-            pass
+            self._todo_store = TodoStore()
         def run_conversation(self, *_args, **_kwargs):
             events.append('inference')
             return {'completed': True, 'final_response': 'Known rice findings.'}
@@ -306,3 +376,21 @@ def test_RP_033_non_mapping_yaml_root_has_canonical_settings_error(contents):
     module = importlib.import_module('plugins.signal-scout.scout_runtime.settings')
     with pytest.raises(ValueError, match='^Invalid Scout operating settings\\.$'):
         module.parse_settings(contents)
+
+
+def test_RP_038_final_report_separates_reviewer_advice_from_research_status(reporting):
+    console = Console()
+    with reporting.MissionReports('Compare the routes.', settings(), console) as reports:
+        reports.review('continue', 1, 2)
+        reports.review('partial', 1, 2)
+        assert reports.finish('incomplete', 'Access blocked.', 'Unverified draft. One route found.')
+    saved = json.loads((reports.directory / 'report.json').read_text())
+    assert saved['dashboard']['completion_review'] == {
+        'decisions': ['continue', 'partial'], 'extra_rounds': 1, 'limit': 2}
+    assert saved['outcome'] == 'incomplete' and saved['dashboard']['operational_health']['state'] == 'Incomplete'
+    report = (reports.directory / 'report.md').read_text()
+    assert 'Completion reviews: continue, partial' in report and 'Extra research rounds: 1 of 2' in report
+    assert 'research and completion review responses' in report
+    assert saved['dashboard']['token_usage']['scope'] == saved['limitations'][0]
+    assert saved['limitations'][0] in report
+    assert 'Unverified draft. One route found.' in report

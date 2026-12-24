@@ -16,6 +16,7 @@ class _Binding:
     control: object = None
     prepare: object = None
     reports: object = None
+    observe: object = None
     attempts: dict[str, int] = field(default_factory=dict)
     dispatched: set = field(default_factory=set)
     stopped: bool = False
@@ -36,9 +37,9 @@ _request_attempt = ContextVar('scout_model_request_attempt', default=None)
 
 
 @contextmanager
-def bind_model_requests(agent, *, max_attempts, control=None, prepare=None, reports=None):
+def bind_model_requests(agent, *, max_attempts, control=None, prepare=None, reports=None, observe=None):
     global _binding
-    binding = _Binding(agent, max_attempts, control, prepare, reports)
+    binding = _Binding(agent, max_attempts, control, prepare, reports, observe)
     with _binding_lock:
         if _binding is not None:
             raise RuntimeError('A Scout model request budget is already bound.')
@@ -75,6 +76,14 @@ def _execute(*, request, next_call, session_id='', api_request_id='', **context)
     if binding.control is not None and not binding.control.before_model_request(api_request_id):
         binding.agent.interrupt(hard_cancel=True)
         return None
+    if binding.observe is not None:
+        request = binding.observe(request, api_request_id=api_request_id,
+                                  collect=binding.control.mode == 'research')
+        if request is None:
+            return None
+        if not binding.control.before_model_request(api_request_id, reclassify=True):
+            binding.agent.interrupt(hard_cancel=True)
+            return None
     key = (session_id, api_request_id, number)
 
     def dispatch():
@@ -149,3 +158,54 @@ def register(ctx):
     ctx.register_middleware('llm_execution', _execute)
     ctx.register_hook('api_request_error', _on_error)
     ctx.register_hook('post_api_request', _on_response)
+
+
+def review_response(agent, control, reports, request, request_id, max_attempts):
+    """Run a single logical review outside the research conversation middleware."""
+    import time
+    from agent.deadline import run_bounded_sync
+    from agent.error_classifier import classify_api_error
+    from agent.retry_utils import jittered_backoff, parse_retry_after_seconds
+
+    for number in range(1, max_attempts + 1):
+        remaining = control.remaining_research_seconds()
+        if remaining <= 0 or agent.is_interrupted or control.check() != 'research':
+            return None
+        key = agent.session_id, request_id, number
+        if reports is not None:
+            reports.model(key, 'started')
+        delay = None
+        try:
+            result = run_bounded_sync(lambda: agent._interruptible_api_call(request), remaining,
+                                      label='scout-completion-review')
+        except Exception as error:
+            if reports is not None:
+                reports.model(key, 'failed')
+            failure = classify_api_error(error, provider=agent.provider, model=agent.model)
+            if not failure.retryable or failure.is_auth or isinstance(error, InterruptedError):
+                return None
+            delay = parse_retry_after_seconds(getattr(getattr(error, 'response', None), 'headers', None))
+        else:
+            if result.timed_out:
+                control.require_report('Research time allowance reached during completion review.')
+                agent.interrupt(hard_cancel=True)
+                if reports is not None:
+                    reports.model(key, 'failed')
+                return None
+            valid = agent._get_transport().validate_response(result.value)
+            if reports is not None:
+                usage = agent._usage_summary_for_api_request_hook(result.value)
+                reports.model(key, 'completed' if valid else 'failed', usage)
+            if valid:
+                return result.value
+        if number == max_attempts or agent.is_interrupted or control.check() != 'research':
+            return None
+        if delay is None:
+            delay = jittered_backoff(number, base_delay=2, max_delay=60)
+        if delay >= control.remaining_research_seconds():
+            return None
+        until = time.monotonic() + delay
+        while (wait := until - time.monotonic()) > 0:
+            if agent.is_interrupted or control.check() != 'research':
+                return None
+            time.sleep(min(0.2, wait))

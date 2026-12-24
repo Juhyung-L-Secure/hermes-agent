@@ -7,7 +7,7 @@
       "id": "BR_001",
       "subfeature": "native-browser-routing",
       "title": "Separate native discovery and restricted conversation surface",
-      "contract": "Native plugin discovery registers exactly browser_scout in the separate signal_scout_browser toolset, without a scout_browser alias. Existing signal_scout status exposure, bootstrap selection and readiness remain unchanged. A browser research conversation explicitly selects only browser_scout, plus status only if explicitly selected; native browser, terminal, arbitrary code/JavaScript/file, uploads, MCP, messaging, delegation and scheduling supply no alternative execution route. Unavailable names cannot invoke their native handlers; existing native name repair can reach only the same bound browser_scout gate, which rejects invalid raw-executor arguments. Tool schema and system prompt stay stable during each conversation; registration does not override a built-in or modify Hermes core.",
+      "contract": "Native plugin discovery registers exactly browser_scout in the separate signal_scout_browser toolset, without a scout_browser alias. Existing signal_scout status exposure, bootstrap selection and readiness remain unchanged. A browser research conversation selects browser_scout, scoped blocker reporting and native todo. Status is available only when explicitly selected. The planning and reporting tools have no browser effects; native browser, terminal, arbitrary code/JavaScript/file, uploads, MCP, messaging, delegation and scheduling supply no alternative execution route. Unavailable names cannot invoke their native handlers; existing native name repair can reach only the same bound browser_scout gate, which rejects invalid raw-executor arguments. Tool schema and system prompt stay stable during each conversation; registration does not override a built-in or modify Hermes core.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -85,12 +85,37 @@
       "id": "BR_003",
       "subfeature": "native-browser-routing",
       "title": "Scoped binding and safe recovery across requests",
-      "contract": "Trusted browser binding captures one run-owned action session, mandatory fatal callback and complete fixed action reference, supports one mission binding and enforces configured allowed/blocked actions plus persistent code-owned browser permission on every call independently of model compliance. Unbound calls cannot create or attach an arbitrary browser. Contained action, unknown/protocol/transport failure or neutral reply timeout returns truthful feedback without fatal interruption. Disabled control cannot perform browser effects; unresolved mouse/key input requires a fresh owned browser before further ordinary input, without automatic release or replay. Each request retains its original authority and resources. Revocation prevents new command admission, while already admitted sends may remain in flight. Late abandoned work cannot publish current results/references/generation, stop continuing or newer bindings, or clean newer resources; the manager retains generation-scoped containment obligations. Owned cleanup may finish without regaining action authority. Scope exit and hard mission stop revoke binding authority. Browser exhaustion, ownership/protection failure and unavailable control restrict browser work and enter bounded report-only mode when eligible repair is unavailable. Operator cancellation, unrecoverable agent/runtime loss, absolute deadline and failure to contain retain hard-stop precedence and exact owned teardown.",
+      "contract": "Trusted browser binding captures one run-owned action session, mandatory fatal callback and complete fixed action reference, supports one mission binding and enforces configured allowed/blocked actions plus persistent code-owned browser permission on every call independently of model compliance. Unbound calls cannot create or attach an arbitrary browser. Contained action, unknown/protocol/transport failure or neutral reply timeout returns truthful feedback without fatal interruption. Disabled control cannot perform browser effects; unresolved mouse/key input requires an explicit restart before further ordinary input. Scout never automatically releases or replays that input. Each request retains its original authority and resources. Revocation prevents new command admission, while already admitted sends may remain in flight. Late abandoned work cannot publish current results/references/generation, stop continuing or newer bindings, or clean newer resources; the manager retains generation-scoped containment obligations. Owned cleanup may finish without regaining action authority. Scope exit and hard mission stop revoke binding authority. Browser exhaustion, ownership/protection failure and unavailable control restrict browser work and enter bounded report-only mode when eligible repair is unavailable. Operator cancellation, unrecoverable agent/runtime loss, absolute deadline and failure to contain retain hard-stop precedence and exact owned teardown.",
       "requiredCoverage": [
         "unit",
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_003_AG_010_idle_alerts_only_recover_the_current_failed_page"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_003_AG_010_switch_destination_crashes_before_publication"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_003_AG_010_idle_recovery_obeys_tab_permission"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_003_BR_007_AG_010_exit_revokes_pending_idle_probe"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash_integration.py",
+          "test": "test_BR_003_AG_004_AG_010_SR_005_recover_during_model_wait"
+        },
         {
           "layer": "unit",
           "file": "tests/signal_scout/browser_tools/test_adapter.py",
@@ -180,6 +205,51 @@
           "layer": "unit",
           "file": "tests/signal_scout/security/test_actions.py",
           "test": "test_BR_003_AG_005_AG_006_private_dispatch_defers_owned_cleanup"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_004_AG_010_acknowledged_navigate_recovers_without_replay"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_SR_005_unusable_browser_gets_one_verified_replacement"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_unusable_browser_respects_replacement_limits"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_004_AG_010_inconclusive_or_usable_browser_stays_owned"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab_integration.py",
+          "test": "test_BR_003_AG_004_AG_010_SR_005_crashed_renderer_recovery"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_SR_005_verify_exact_owner_loss_after_failed_reconnect"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_refuse_probe_activation_and_cleanup_after_ownership_loss"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_abandoned_probe_cannot_select_or_close_late_target"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_passive_observation_never_restarts_or_charges_twice"
         }
       ],
       "otherCoverage": [],
@@ -242,7 +312,7 @@
       "id": "BR_005",
       "subfeature": "native-browser-routing",
       "title": "Native text and in-memory multimodal observation",
-      "contract": "Explicit screenshot success consumes only data.screenshot.bytes and its PNG MIME from the gate and returns the supported Hermes _multimodal envelope with a text summary and native image content. Image bytes are not embedded as prose, saved to a temporary screenshot, or sent through an auxiliary vision model. Other actions return ordinary JSON text feedback and do not cause an automatic main-agent screenshot. Independently observed AX field values remain, including Scout-typed text. Private bindings and action/request payloads are not copied into results; normal observation intentionally enters main-agent context. Native make_tool_result_message recognizes the actual browser_scout name, frames plain or multimodal result text using that matching source, neutralizes embedded delimiter tokens and preserves image parts. Adapter does not supply its own wrapper/source alias or mutate Hermes core. Offline fake-model transport establishes envelope wiring, not live main-agent/provider image support, safety quality or a new conversation-retention guarantee.",
+      "contract": "An explicit successful screenshot returns the supported Hermes _multimodal envelope with a text summary and native image content. Automatic navigation images under BR_008 use the same native image representation and respect the provider's supported image delivery. Image bytes are not embedded as prose, saved to a temporary screenshot, or sent through an auxiliary vision model. Other actions return ordinary JSON text feedback unless the selected page loads a new document under BR_008. Independently observed AX field values remain, including Scout-typed text. Private bindings and action/request payloads are not copied into results; normal observation intentionally enters main-agent context. Native make_tool_result_message recognizes the actual browser_scout name, frames plain or multimodal result text using that matching source, neutralizes embedded delimiter tokens and preserves image parts. Adapter does not supply its own wrapper/source alias or mutate Hermes core. Offline fake-model transport establishes envelope wiring, not live main-agent/provider image support, safety quality or a new conversation-retention guarantee.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -355,12 +425,22 @@
       "id": "BR_007",
       "subfeature": "native-browser-routing",
       "title": "Reuse healthy browser connections between completed actions",
-      "contract": "Sequential normally completed browser requests in the same owned browser generation reuse their healthy private browser connection and valid attached page sessions. Each request retains its own command authority, result and observation. Reuse does not replay an action, skip current target or ownership checks, or let earlier request cleanup or cancellation affect a later request. Connections with command timeout or transport/protocol failure are discarded after any existing bounded diagnostic capture; request expiry, cancellation, browser replacement and mission teardown invalidate and close their owned connection. A later eligible request may connect again under the existing recovery and browser permission policy. Browser actions, feedback, configured deadlines and recovery limits retain their existing meaning.",
+      "contract": "Sequential normally completed browser requests in the same owned browser generation reuse their healthy private browser connection and valid attached page sessions. Each request retains its own command authority, result and observation. Reuse does not replay an action, skip current target or ownership checks, or let earlier request cleanup or cancellation affect a later request. Connections with command timeout or transport/protocol failure are discarded after any existing bounded diagnostic capture; request expiry, cancellation, browser replacement and mission teardown invalidate and close their owned connection. A later eligible request may connect again under the existing recovery and browser permission policy. Browser actions, feedback, configured deadlines and recovery limits retain their existing meaning. Idle and bootstrap connections release their sockets and readers promptly at shutdown, including when incoming events have paused a receiver. A missing close reply does not consume another browser command deadline.",
       "requiredCoverage": [
         "unit",
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_007_AG_010_SR_005_rearm_after_replacement_or_disconnect"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_003_BR_007_AG_010_exit_revokes_pending_idle_probe"
+        },
         {
           "layer": "unit",
           "file": "tests/signal_scout/browser_tools/test_connection_reuse.py",
@@ -425,6 +505,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_connection_reuse_integration.py",
           "test": "test_BR_007_expired_idle_close_aborts_actual_socket"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_interactions_integration.py",
+          "test": "test_BR_007_close_and_abort_release_paused_receivers"
         }
       ],
       "otherCoverage": [],
@@ -434,7 +519,7 @@
       "id": "AE_001",
       "subfeature": "action-evidence",
       "title": "Compact snapshots and immutable exact references",
-      "contract": "Scout-owned snapshot lists compact accessibility role/name text and monotonic @s refs for an explicit CDP page target ID, never full HTML/DOM. Private refs bind original browser node, frame, target and document lifetime. Same node can retain its ref across snapshots; existing refs never bind another node or substitute role/name lookalikes. Same-origin and cross-origin iframe nodes retain their exact frame and CDP target identities. Native agent-browser and Hermes core remain unchanged.",
+      "contract": "Scout-owned snapshot lists compact accessibility role/name text and monotonic @s refs for an explicit CDP page target ID, never full HTML/DOM. Private refs bind original browser node, frame, target and document lifetime. Same node can retain its ref across snapshots; existing refs never bind another node or substitute role/name lookalikes. Same-origin and cross-origin iframe nodes retain their exact frame and CDP target identities. Native agent-browser and Hermes core remain unchanged. For radio buttons and checkboxes, a native naming label can have its own click reference tied to the observed control. Incomplete label metadata or a text-only ARIA association cannot create a label reference or discard other observations. Radio and checkbox snapshots preserve the reported accessibility checked state (true, false or mixed) for the researcher and completion review. Unknown or absent state remains unspecified. A selection change alone preserves the element reference.",
       "requiredCoverage": [
         "e2e"
       ],
@@ -453,6 +538,21 @@
           "layer": "e2e",
           "file": "tests/signal_scout/security/test_actions_browser.py",
           "test": "test_AG_002_AG_003_rejection_never_executes_proposal_and_browser_continues"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_interactions_integration.py",
+          "test": "test_AE_001_AE_004_AE_005_explicit_label_click_keeps_both_original_nodes"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_interactions.py",
+          "test": "test_AE_001_incomplete_label_metadata_keeps_unambiguous_controls"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_interactions.py",
+          "test": "test_AE_001_checked_state_changes_reach_review_without_rebinding"
         }
       ],
       "otherCoverage": [],
@@ -495,7 +595,7 @@
       "id": "AE_004",
       "subfeature": "action-evidence",
       "title": "Ordinary original-target and focus verification",
-      "contract": "Before an input effect, verify the original reference still identifies its original tab, frame, document and node, and verify actual required typing or keyboard focus. Replaced or detached original targets reject without substitution or proposed effect; healthy browsing can continue from a fresh observation. No label or role fallback, target replacement or action replay occurs. There is no pre-approval versus post-approval comparison of page titles, link/form destinations, accessibility semantics or unrelated context. Current checks do not promise atomic page or server effects.",
+      "contract": "Before an input effect, verify the original reference still identifies its original tab, frame, document and node, and verify actual required typing or keyboard focus. Replaced or detached original targets reject without substitution or proposed effect; healthy browsing can continue from a fresh observation. No label or role fallback, target replacement or action replay occurs. There is no pre-approval versus post-approval comparison of page titles, link/form destinations, accessibility semantics or unrelated context. Current checks do not promise atomic page or server effects. An explicit label click must still identify both the observed label and its exact enabled control of the original type. Reassigned labels, replaced controls and unrelated interactive descendants reject without dispatch.",
       "requiredCoverage": [
         "e2e"
       ],
@@ -514,6 +614,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/security/test_actions_browser.py",
           "test": "test_AG_002_AG_003_rejection_never_executes_proposal_and_browser_continues"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_interactions_integration.py",
+          "test": "test_AE_001_AE_004_AE_005_explicit_label_click_keeps_both_original_nodes"
         }
       ],
       "otherCoverage": [],
@@ -523,7 +628,7 @@
       "id": "AE_005",
       "subfeature": "action-evidence",
       "title": "Visible unobstructed current interaction point",
-      "contract": "Compute the interaction point from current original-node geometry, including iframe clipping and coordinate projection, and verify viewport visibility and hit target. Same-node movement remains valid when its current point is visible and unobstructed; the whole element need not fit the viewport. Hidden or covered targets reject without proposed effect while healthy browsing continues. No forced interaction, full-page screenshot fallback or pixel comparison is added.",
+      "contract": "Compute the interaction point from current original-node geometry, including iframe clipping and coordinate projection, and verify viewport visibility and hit target. Same-node movement remains valid when its current point is visible and unobstructed; the whole element need not fit the viewport. Hidden or covered targets reject without proposed effect while healthy browsing continues. No forced interaction, full-page screenshot fallback or pixel comparison is added. A clipped or zero-area input never triggers an automatic label click. The rejection explains how to choose a visible reference. An explicitly chosen label must pass the same visibility and hit checks.",
       "requiredCoverage": [
         "e2e"
       ],
@@ -542,6 +647,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/security/test_actions_browser.py",
           "test": "test_AG_002_AG_003_rejection_never_executes_proposal_and_browser_continues"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_interactions_integration.py",
+          "test": "test_AE_001_AE_004_AE_005_explicit_label_click_keeps_both_original_nodes"
         }
       ],
       "otherCoverage": [],
@@ -604,7 +714,7 @@
       "id": "AE_007",
       "subfeature": "action-evidence",
       "title": "Partial frame inspection and unavailable-target recovery",
-      "contract": "Known missing/detached iframe responses omit only unavailable branches and disclose incomplete inspection. Required original target/frame/focus/identity failure rejects without proposed effect or substitution and permits healthy continuation. Scan omissions cannot contaminate later actions. Unknown/protocol/control failures use deterministic triage rather than location-dependent fatal classification. Capture ownership/protection faults restrict persistent browser permission even if other snapshot content is available. No reviewer or automatic main-agent screenshot is added.",
+      "contract": "Known missing/detached iframe responses omit only unavailable branches and disclose incomplete inspection. Required original target/frame/focus/identity failure rejects without proposed effect or substitution and permits healthy continuation. Scan omissions cannot contaminate later actions. Unknown/protocol/control failures use deterministic triage rather than location-dependent fatal classification. Capture ownership/protection faults restrict persistent browser permission even if other snapshot content is available. Frame inspection never invokes an action approval model. BR_008 owns the automatic image for a newly observed selected document.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -734,6 +844,11 @@
           "test": "test_AG_002_browser_key_mapping_preserves_native_default_actions"
         },
         {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_navigation_recovery.py",
+          "test": "test_AG_002_AG_008_navigation_requires_selected_page"
+        },
+        {
           "layer": "e2e",
           "file": "tests/signal_scout/security/test_actions_browser.py",
           "test": "test_AG_002_AG_003_same_and_cross_origin_exact_nodes_focus_and_movement"
@@ -747,6 +862,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/security/test_actions_browser.py",
           "test": "test_AG_002_AG_005_SR_005_SR_006_SR_010_native_download_navigation_keeps_browser_healthy"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_recovery_observation.py",
+          "test": "test_AG_002_AG_008_selected_crashed_renderer_navigate_once"
         },
         {
           "layer": "unit",
@@ -790,12 +910,17 @@
       "id": "AG_004",
       "subfeature": "browser-action-gate",
       "title": "Selected-page and ordinary browser controls",
-      "contract": "Back, reload, scroll, snapshots, explicit screenshots, image observations, tab listing, explicit existing-tab switching and close use the same run-owned browser and trusted allowed/blocked map as other actions. Reload reaches the selected owned target without requiring successful DOM/frame or accessibility inspection first, then attempts bounded fresh observation. No action is classified as a review exemption. Listing and switching do not create or select replacement tabs implicitly. Preserve native scroll direction, selected-page feedback, shared browser protections and close revocation; introduce no new selected-tab closure semantics. Ordinary controls do not choose infrastructure replacement, which follows AG_010.",
+      "contract": "Back, reload, scroll, snapshots, explicit screenshots, image observations, tab listing, explicit existing-tab switching and close use the same run-owned browser and trusted allowed/blocked map as other actions. Reload reaches the selected owned target without requiring successful DOM/frame or accessibility inspection first, then attempts bounded fresh observation. No action is classified as a review exemption. Listing and switching do not create or select replacement tabs implicitly. Preserve native scroll direction, selected-page feedback, shared browser protections and close revocation; introduce no new selected-tab closure semantics. AG_010 governs recovery when the selected page stops responding. If Scout changes tabs during recovery, it reports the new selection, invalidates stale references and leaves existing tabs open.",
       "requiredCoverage": [
         "unit",
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash_integration.py",
+          "test": "test_BR_003_AG_004_AG_010_SR_005_recover_during_model_wait"
+        },
         {
           "layer": "e2e",
           "file": "tests/signal_scout/security/test_actions_browser.py",
@@ -815,6 +940,41 @@
           "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_recovery_observation.py",
           "test": "test_AG_004_AG_006_selected_crashed_renderer_reload_precedes_inspection"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_004_AG_010_acknowledged_navigate_recovers_without_replay"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_004_AG_010_live_document_after_one_timeout_keeps_selection"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_004_AG_010_unrelated_timeout_is_not_a_page_crash"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_004_AG_010_inconclusive_or_usable_browser_stays_owned"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab_integration.py",
+          "test": "test_BR_003_AG_004_AG_010_SR_005_crashed_renderer_recovery"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_004_AG_010_recovered_root_supersedes_queued_crash_before_child_timeout"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_004_AG_010_renderer_lost_during_activation_is_not_published"
         }
       ],
       "otherCoverage": [],
@@ -824,7 +984,7 @@
       "id": "AG_005",
       "subfeature": "browser-action-gate",
       "title": "Complete truthful outcomes and fresh applicable observations",
-      "contract": "Every dispatch returns truthful gate status, fixed sanitized reason or null, truthful execution_started and dictionary data. Execution start means local effect/read/close invocation, not exact wire send or proof of server effects. A proposal rejected before execution has false execution_started and no proposed input effect; preparation effects remain truthful under AE_006. Failure feedback separately records operation certainty, browser permission/allowed operations and mission disposition. Valid acknowledgment follows exact command/session/envelope checks and applies to the current effect attempt; admitted commands and failed sends remain uncertain. Post-dispatch or required observation failure preserves started state and returns nonfatal feedback when contained. Bounded fresh failure snapshots are best effort and absence is explicit; action acknowledgment and observation failure remain distinct. Snapshot success cannot prove neutral partial input or erase ownership/protection faults. Successful click/navigation/type/key/back/scroll/switch returns fresh compact AX and exact selected target_id without automatic main-agent screenshot. Ordinary navigation-load failure follows AG_008 and never claims destination loading success. Completed native download cancellation is successful enforcement with true execution_started, fresh selected-page AX and healthy continuation, not destination loading or machinery recovery. Explicit screenshot returns full native viewport PNG bytes/MIME in memory; tabs/images return actual observations and close returns its close outcome. AG_008 owns navigation-aware observations using an independent short deadline and matching initial-document DOMContentLoaded rather than mandatory load-event wait. Readiness and configured-deadline facts do not promise all media, application data or future updates are ready. SR_022 keeps raw diagnostic exceptions, traces and protocol payloads out of model-facing results. The current result discloses effective mission disposition and allowed operations when that result reaches a mission failure/time limit, preserving original action facts and browser permission; hard containment stop has precedence. A result published after the request owner closes command admission advertises no permitted browser operations, including while cleanup remains pending. A completed deliberate close permits a final answer; incomplete or failed terminal cleanup enters bounded report-only mode without claiming worker termination. Ownership/protection report-only and uncontained stop retain precedence.",
+      "contract": "Every dispatch returns truthful gate status, fixed sanitized reason or null, truthful execution_started and dictionary data. Execution start means local effect/read/close invocation, not exact wire send or proof of server effects. A proposal rejected before execution has false execution_started and no proposed input effect; preparation effects remain truthful under AE_006. Failure feedback separately records operation certainty, browser permission/allowed operations and mission disposition. Valid acknowledgment follows exact command/session/envelope checks and applies to the current effect attempt; admitted commands and failed sends remain uncertain. Post-dispatch or required observation failure preserves started state and returns nonfatal feedback when contained. Bounded fresh failure snapshots are best effort and absence is explicit; action acknowledgment and observation failure remain distinct. Snapshot success cannot prove neutral partial input or erase ownership/protection faults. Successful click/navigation/type/key/back/scroll/switch returns fresh compact AX and exact selected target_id. BR_008 adds a viewport image when Scout confirms a new selected document. Ordinary navigation-load failure follows AG_008 and never claims destination loading success. Completed native download cancellation is successful enforcement with true execution_started, fresh selected-page AX and healthy continuation, not destination loading or machinery recovery. Explicit screenshot returns full native viewport PNG bytes/MIME in memory; tabs/images return actual observations and close returns its close outcome. AG_008 owns navigation-aware observations using an independent short deadline and matching initial-document DOMContentLoaded rather than mandatory load-event wait. Readiness and configured-deadline facts do not promise all media, application data or future updates are ready. SR_022 keeps raw diagnostic exceptions, traces and protocol payloads out of model-facing results. The current result discloses effective mission disposition and allowed operations when that result reaches a mission failure/time limit, preserving original action facts and browser permission; hard containment stop has precedence. A result published after the request owner closes command admission advertises no permitted browser operations, including while cleanup remains pending. A completed deliberate close permits a final answer; incomplete or failed terminal cleanup enters bounded report-only mode without claiming worker termination. Ownership/protection report-only and uncontained stop retain precedence.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -859,6 +1019,11 @@
           "layer": "unit",
           "file": "tests/signal_scout/security/test_triage_facts.py",
           "test": "test_AE_006_AG_005_navigation_retry_ack_is_scoped_to_current_effect_attempt"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_navigation_recovery.py",
+          "test": "test_AG_005_AG_008_navigation_setup_failure_preserves_ack"
         },
         {
           "layer": "unit",
@@ -953,6 +1118,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_recovery_integration.py",
           "test": "test_BR_004_AG_006_delayed_reply_is_uncertain_and_does_not_repair"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_native_integration.py",
+          "test": "test_BR_008_BR_009_AG_006_native_research_discards_late_viewport"
         },
         {
           "layer": "e2e",
@@ -1150,12 +1320,32 @@
         {
           "layer": "unit",
           "file": "tests/signal_scout/security/test_navigation_recovery.py",
+          "test": "test_AG_008_same_document_requires_matching_root_and_requested_url"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_navigation_recovery.py",
           "test": "test_AG_008_AE_007_root_readiness_and_partial_child_capture"
         },
         {
           "layer": "unit",
           "file": "tests/signal_scout/security/test_navigation_recovery.py",
           "test": "test_AG_008_gate_observes_ready_root_without_child_inspection"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_navigation_recovery.py",
+          "test": "test_AG_002_AG_008_navigation_requires_selected_page"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_navigation_recovery.py",
+          "test": "test_AG_005_AG_008_navigation_setup_failure_preserves_ack"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_navigation_recovery.py",
+          "test": "test_AG_008_explicit_observation_deadline_starts_at_navigation_reply"
         },
         {
           "layer": "unit",
@@ -1201,6 +1391,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/security/test_actions_browser.py",
           "test": "test_AG_008_dropdown_link_enter_history_and_pending_old_document"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_recovery_observation.py",
+          "test": "test_AG_002_AG_008_selected_crashed_renderer_navigate_once"
         },
         {
           "layer": "unit",
@@ -1304,8 +1499,8 @@
     {
       "id": "AG_009",
       "subfeature": "browser-action-gate",
-      "title": "Reviewer-free browser mission execution",
-      "contract": "Research startup and browser_scout actions operate without constructing a safety reviewer, requiring reviewer model/settings/policy, making auxiliary safety-model requests, preparing review evidence packets or comparing pre-approval and post-approval context. No toggle, always-approve reviewer or dormant reviewed execution path remains. Ordinary current-target resolution, stale-reference rejection, visibility and iframe coordinate handling, explicit screenshot support, truthful action outcomes and page observations remain available. No auxiliary safety model runs; existing main-model and context-management calls remain. Independent browser ownership, browser-only tool exposure, container/network/download protections and normal fatal-stop/cleanup boundaries remain. The previous committed reviewer is recoverable through the documented Git archive reference. Main-agent instructions guide research behavior but do not claim independent action-level adjudication. This retirement does not claim that shared Chromium/frame-observation failures have been fixed.",
+      "title": "Browser actions proceed without model approval",
+      "contract": "Research startup and browser_scout actions operate without constructing a safety reviewer, requiring reviewer model/settings/policy, making auxiliary safety-model requests, assembling pre-action approval evidence or comparing pre-approval and post-approval context. No toggle, always-approve reviewer or dormant reviewed execution path remains. Ordinary current-target resolution, stale-reference rejection, visibility and iframe coordinate handling, explicit screenshot support, truthful action outcomes and page observations remain available. Completion review evaluates a proposed research answer and cannot approve an action or grant permissions. Independent browser ownership, browser-only tool exposure, container/network/download protections and normal fatal-stop/cleanup boundaries remain. The previous committed reviewer is recoverable through the documented Git archive reference. Main-agent instructions guide research behavior but do not claim independent action-level adjudication. This retirement does not claim that shared Chromium/frame-observation failures have been fixed.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -1339,12 +1534,42 @@
       "id": "AG_010",
       "subfeature": "infrastructure-recovery",
       "title": "Code-directed reconnect and owned browser replacement",
-      "contract": "Confirmed control loss may automatically reconnect the same exactly owned browser within cumulative repair time. Fresh replacement requires explicit model restart action through the fixed browser_scout schema and authenticated exact host ownership. Host charges actual replacement admission once per stable operation ID before side effects; failed/ambiguous attempts retain charge; duplicate, busy/status and lost-reply adoption cannot charge or launch twice. Pending owned creation must reconcile before another create. Generation is identity, not attempt count. Successful replacement clears browser-instance restrictions/refs and discloses state loss, never resets mission totals. Spent allowance leaves healthy browser usable. Unavailable browser with denied/spent/permanent repair enters bounded report-only; ownership/protection never permits foreign attachment or cleanup. Initial engineering defaults allow two actual mission replacement admissions and 120 cumulative repair seconds; pending authenticated host work remains charged until settled. Retired bootstrap transport is isolated from the accepted generation before disposal. Potentially blocking disposal leaves shared ownership and request-admission state available for concurrent admission, revocation and generation-publication decisions, and cannot affect an accepted newer generation. Retirement stays within the existing request deadline; failed retired-generation disposal is disclosed without discarding newer owned state.",
+      "contract": "Confirmed control loss may automatically reconnect the same exactly owned browser within cumulative repair time. On a selected page crash or repeated failure to read its main document, Scout tests a fresh tab by reading local content without contacting a website. During research, a crash of the selected tab between actions triggers this check without waiting for a model reply or another browser request. Scout ignores crash reports from unrelated tabs and retired browsers. If recovery changes the selected page or replaces the browser, Scout tells Hermes what changed and prevents actions planned for the old page from affecting its replacement. Monitoring ends with the mission. Scout keeps the browser when the fresh tab works and reports the selected tab separately from the original action outcome. A slow website, one missed reply, a broken iframe or an unrelated crash does not justify replacing the browser. Scout may automatically replace the browser once per incident after confirmed loss of the owned browser or a failed fresh renderer check with no responsive page. Otherwise replacement requires an explicit restart. Both paths require authenticated ownership and obey permissions, repair limits, cancellation and input restrictions. Scout never replays the action. Host charges actual replacement admission once per stable operation ID before side effects; failed/ambiguous attempts retain charge; duplicate, busy/status and lost-reply adoption cannot charge or launch twice. Pending owned creation must reconcile before another create. Generation is identity, not attempt count. Successful replacement clears browser-instance restrictions/refs and discloses state loss, never resets mission totals. Spent allowance leaves healthy browser usable. Unavailable browser with denied/spent/permanent repair enters bounded report-only; ownership/protection never permits foreign attachment or cleanup. Initial engineering defaults allow two actual mission replacement admissions and 120 cumulative repair seconds; pending authenticated host work remains charged until settled. Retired bootstrap transport is isolated from the accepted generation before disposal. Potentially blocking disposal leaves shared ownership and request-admission state available for concurrent admission, revocation and generation-publication decisions, and cannot affect an accepted newer generation. Retirement stays within the existing request deadline; failed retired-generation disposal is disclosed without discarding newer owned state.",
       "requiredCoverage": [
         "unit",
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_003_AG_010_idle_alerts_only_recover_the_current_failed_page"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_003_AG_010_switch_destination_crashes_before_publication"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_007_AG_010_SR_005_rearm_after_replacement_or_disconnect"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_003_AG_010_idle_recovery_obeys_tab_permission"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
+          "test": "test_BR_003_BR_007_AG_010_exit_revokes_pending_idle_probe"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_idle_crash_integration.py",
+          "test": "test_BR_003_AG_004_AG_010_SR_005_recover_during_model_wait"
+        },
         {
           "layer": "unit",
           "file": "tests/signal_scout/security/test_host_repair.py",
@@ -1449,10 +1674,187 @@
           "layer": "unit",
           "file": "tests/signal_scout/security/test_lifecycle_retirement.py",
           "test": "test_BR_003_BR_004_AG_006_AG_010_MI_035_generation_capture_is_atomic_with_admission"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_004_AG_010_acknowledged_navigate_recovers_without_replay"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_004_AG_010_live_document_after_one_timeout_keeps_selection"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_004_AG_010_unrelated_timeout_is_not_a_page_crash"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_SR_005_unusable_browser_gets_one_verified_replacement"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_unusable_browser_respects_replacement_limits"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_004_AG_010_inconclusive_or_usable_browser_stays_owned"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab_integration.py",
+          "test": "test_BR_003_AG_004_AG_010_SR_005_crashed_renderer_recovery"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_010_SR_005_no_replacement_from_ambiguous_owner_status"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_SR_005_verify_exact_owner_loss_after_failed_reconnect"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_004_AG_010_recovered_root_supersedes_queued_crash_before_child_timeout"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_refuse_probe_activation_and_cleanup_after_ownership_loss"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_abandoned_probe_cannot_select_or_close_late_target"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_003_AG_010_passive_observation_never_restarts_or_charges_twice"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_004_AG_010_renderer_lost_during_activation_is_not_published"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_010_second_root_document_reply_missing_opens_one_tab"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_010_SR_005_transient_failure_allows_explicit_verified_adoption"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_010_SR_005_last_admission_allows_one_verification_retry"
         }
       ],
       "otherCoverage": [],
       "blocker": ""
+    },
+    {
+      "id": "BR_008",
+      "subfeature": "action-evidence",
+      "title": "Show text and viewport on selected page navigation",
+      "contract": "After Scout confirms that the selected tab loaded a new main document during research, Hermes receives the compact selected-page text and exact element references together with a viewport PNG when screenshot permission allows it. This applies to a navigation resulting from a link click or keypress, a delayed navigation, and an explicit navigation request. A same-document change, rejected request or unsuccessful attempt that leaves the current document in place does not trigger this capture. The image and text must describe the same browser generation, tab and document. If either capture is unavailable, disclose that outcome and preserve the actual browser action result and recovery limits. The explicit screenshot action remains available under its existing permission. Slow child frames must leave room for viewport capture within the existing observation allowance. Recheck the selected document before publishing either result and omit changed frame branches with a visible notice.",
+      "requiredCoverage": [
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/security/test_actions_browser.py",
+          "test": "test_BR_008_BR_009_real_document_view_and_delayed_change"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_BR_008_BR_009_native_wire_after_todo_replays_batch_and_admits_fresh_input"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_native_integration.py",
+          "test": "test_BR_008_BR_009_native_research_delivers_live_chrome_observations"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_native_integration.py",
+          "test": "test_BR_008_BR_009_AG_006_native_research_discards_late_viewport"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_interactions_integration.py",
+          "test": "test_BR_008_AE_007_busy_children_leave_time_for_current_viewport"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "BR_009",
+      "subfeature": "action-evidence",
+      "title": "Deliver ordered changes for the current page",
+      "contract": "During research, Scout observes changes to the selected live document between model calls. The next logical model request receives the pending changes as readable browser data in arrival order, with one entry per observed change. A confirmed document switch discards pending changes from the previous document. A new baseline covers changes already reflected in it and leaves later changes pending. Changes arriving after the request's batch was taken belong to the following request. Retries reuse the batch for the input being resent. A retry of unchanged input leaves later changes pending for a new inference. Browser data keeps the untrusted content boundary and does not rewrite already sent messages or create an extra model call. If observation becomes unavailable, Scout discloses the gap and refreshes the view when possible. A retired browser generation cannot publish changes as current.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_research_context.py",
+          "test": "test_BR_009_observation_reads_only_after_native_research_admission"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_research_context.py",
+          "test": "test_BR_009_uncontained_observation_stops_before_native_inference"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_research_context.py",
+          "test": "test_BR_009_ownership_failure_spends_the_single_final_report_request"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_research_context.py",
+          "test": "test_BR_009_rolling_cache_markers_preserve_the_old_observation_and_tool_identity"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/security/test_actions_browser.py",
+          "test": "test_BR_008_BR_009_real_document_view_and_delayed_change"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_BR_008_BR_009_native_wire_after_todo_replays_batch_and_admits_fresh_input"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_native_integration.py",
+          "test": "test_BR_008_BR_009_native_research_delivers_live_chrome_observations"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_native_integration.py",
+          "test": "test_BR_008_BR_009_AG_006_native_research_discards_late_viewport"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": "Next-request delivery remains open for incomplete Codex Responses continuations with only new provider-owned assistant and reasoning items. Pending browser data reaches the next fresh user or tool input. See tests/signal_scout/integration/test_research_context_delivery.py::test_codex_incomplete_provider_items_preserve_pending_page_changes_until_tool_result."
     }
   ]
 }

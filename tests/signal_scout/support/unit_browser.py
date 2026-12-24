@@ -64,11 +64,16 @@ def transport(messages=(), *, send_error=None, receive_error=None):
     return cdp, sent
 
 
+def page_transport(messages=(), *, receive_error=None):
+    return transport([
+        {'id': 1, 'result': {'targetInfos': [{'targetId': 'owned-page', 'type': 'page'}]}},
+        {'id': 2, 'result': {'sessionId': 'owned'}},
+        *messages,
+    ], receive_error=receive_error)
+
+
 def navigation(cdp, url='http://public.test/', session='owned', frame='root', *, loader='current'):
-    baseline = cdp_module._DocumentKey(session, frame, 'baseline', 1)
     current = cdp_module._DocumentKey(session, frame, loader, 2)
-    return cdp.observe(lambda: cdp.command('Page.navigate', {'url':url}, session), baseline,
-        lambda: current, lambda: cdp_module._Page(
-            baseline if cdp._observation.native is cdp_module._NavigationOutcome.SAME_DOCUMENT else current,
-            '- heading "Current"', url, 'interactive'),
+    return cdp.observe(lambda: cdp.command('Page.navigate', {'url':url}, session), session,
+        lambda: current, lambda: cdp_module._Page(current, '- heading "Current"', url, 'interactive'),
         explicit=True).outcome

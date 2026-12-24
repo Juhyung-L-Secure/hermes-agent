@@ -174,6 +174,151 @@ def test_MI_037_exact_owned_text_in_real_user_message_is_preserved(context):
         assert agent.wires[-1]['messages'][1]['content'] == owner._good.render() + quoted
 
 
+def test_MI_038_restores_only_the_latest_exact_request_after_compaction(context):
+    module, agent, control, _ = context
+    owner = module.ResearchContext()
+    with owner.bind(agent, max_attempts=6, control=control):
+        owner.turn('Visit three sites about rice.')
+        count = 0
+
+        def summarized(messages, text):
+            nonlocal count
+            count += 1
+            compress(agent, count=count)
+            return [messages[0], {'role': 'user', 'content':
+                '[CONTEXT SUMMARY]:\nThe user discussed research. Summary ' + str(count)}]
+
+        agent.prepare_history = summarized
+        agent.retry = True
+        for text in ['Cancel the rice search.\nReport partial findings.', 'New task. Compare sources about barley.']:
+            outcome = owner.turn(text)
+            assert outcome['completed'] is True
+            assert text not in str(outcome['messages'])
+            assert agent.wires[-1] == agent.wires[-2]
+            wire = agent.wires[-1]['messages']
+            assert [row['role'] for row in wire] == ['system', 'user']
+            assert wire[1]['content'].count(text) == 1
+            assert 'Visit three sites about rice.' not in wire[1]['content']
+            assert 'Active user request copied verbatim. Follow any later user instructions.' in wire[1]['content']
+            assert wire[1]['content'].endswith('The user discussed research. Summary ' + str(count))
+        assert 'Cancel the rice search.' not in agent.wires[-1]['messages'][1]['content']
+
+
+def test_BR_009_observation_reads_only_after_native_research_admission(context):
+    module, agent, control, _ = context
+    observation = importlib.import_module(module.__package__ + '.browser.observation')
+    owner = module.ResearchContext()
+    calls = []
+
+    def observe():
+        calls.append(dict(control.requests))
+        return observation.PageObservation(changes=('Added link "Rice".', 'Added link "Rice".'))
+
+    with owner.bind(agent, max_attempts=6, control=control, observe_page=observe):
+        agent.retry = True
+        assert owner.turn('Find rice sources.')['completed']
+        first, replay = agent.wires
+        assert first == replay
+        user = first['messages'][-1]['content']
+        assert user.count('Added link') == 2
+        assert '<untrusted_tool_result source="browser_scout">' in user
+        assert 'Find rice sources.' in user
+        control.require_report('Controlled end of research.')
+        assert owner.turn('Report available findings.')['completed']
+        assert agent.wires[-1]['messages'][:len(first['messages'])] == first['messages']
+        assert agent.wires[-1]['messages'][-1]['content'] == 'Report available findings.'
+    assert calls == [{'request-1': 'research'}]
+
+
+def test_BR_009_uncontained_observation_stops_before_native_inference(context):
+    module, agent, control, _ = context
+    observation = importlib.import_module(module.__package__ + '.browser.observation')
+    owner = module.ResearchContext()
+
+    def observe():
+        return observation.PageObservation(note='Unavailable.', failure={
+            'status': 'fatal', 'reason': 'Browser execution containment failed.',
+            'data': {'triage': {'mission': 'stop'}}, 'execution_started': False})
+
+    with owner.bind(agent, max_attempts=6, control=control, observe_page=observe):
+        assert owner.turn('Find rice sources.')['completed'] is False
+        assert control.hard_stopped is True
+        assert agent.wires == []
+        assert agent.interrupts == [{'hard_cancel': True}]
+
+
+def test_BR_009_rolling_cache_markers_preserve_the_old_observation_and_tool_identity(context, monkeypatch):
+    from agent.prompt_caching import apply_anthropic_cache_control
+    from hermes_cli.middleware import run_llm_execution_middleware
+
+    module, agent, control, _ = context
+    observation = importlib.import_module(module.__package__ + '.browser.observation')
+    owner = module.ResearchContext()
+    reads = []
+
+    def observe():
+        text = 'Added first rice source.' if not reads else 'Added second rice source.'
+        reads.append(text)
+        return observation.PageObservation(changes=(text,))
+
+    def conversation(text, *, system_message, conversation_history):
+        initial = [{'role': 'system', 'content': system_message}, {'role': 'user', 'content': text}]
+        with_tool = [*initial, {'role': 'assistant', 'content': None, 'tool_calls': [{
+            'type': 'function', 'id': 'rice-todo', 'function': {'name': 'todo', 'arguments': '{}'}}]},
+            {'role': 'tool', 'tool_call_id': 'rice-todo', 'name': 'todo', 'content': 'Read rice sources.'}]
+
+        def send(wire):
+            agent.wires.append(deepcopy(wire))
+            return 'Controlled answer.'
+
+        staged = [apply_anthropic_cache_control(initial), initial,
+                  apply_anthropic_cache_control(with_tool), with_tool]
+        for index, messages in enumerate(staged):
+            response = run_llm_execution_middleware({'messages': messages}, send, session_id=agent.session_id,
+                                                     api_request_id='cache-' + str(index))
+            assert response == 'Controlled answer.'
+        return {'completed': True, 'final_response': response, 'messages': with_tool}
+
+    def text_of(item):
+        content = item['content']
+        return content if isinstance(content, str) else '\n\n'.join(part['text'] for part in content)
+
+    monkeypatch.setattr(agent, 'run_conversation', conversation)
+    with owner.bind(agent, max_attempts=6, control=control, observe_page=observe):
+        owner.turn('Find rice sources.')
+    assert reads == ['Added first rice source.', 'Added second rice source.']
+    wires = [wire['messages'] for wire in agent.wires]
+    assert wires[0][1]['content'][0]['cache_control'] == {'type': 'ephemeral'}
+    assert wires[2][-1]['content'][0]['cache_control'] == {'type': 'ephemeral'}
+    assert all(text_of(messages[1]) == text_of(wires[0][1]) for messages in wires)
+    assert text_of(wires[0][1]).count('Added first rice source.') == 1
+    assert text_of(wires[2][-1]) == text_of(wires[3][-1])
+    assert text_of(wires[3][-1]).count('Added second rice source.') == 1
+    assert wires[3][-1]['tool_call_id'] == 'rice-todo' and wires[3][-1]['name'] == 'todo'
+
+
+def test_BR_009_ownership_failure_spends_the_single_final_report_request(context):
+    module, agent, control, _ = context
+    observation = importlib.import_module(module.__package__ + '.browser.observation')
+    owner = module.ResearchContext()
+    reads = []
+
+    def observe():
+        reads.append(control.requests.copy())
+        return observation.PageObservation(note='Selected page unavailable.', failure={
+            'status': 'incomplete', 'reason': 'Browser ownership verification failed.',
+            'data': {'triage': {'mission': 'report_only'}}, 'execution_started': False})
+
+    with owner.bind(agent, max_attempts=6, control=control, observe_page=observe):
+        assert owner.turn('Find rice sources.')['completed'] is True
+        assert 'Selected page unavailable.' in agent.wires[-1]['messages'][-1]['content']
+        assert control.requests == {'request-1': 'report_only'}
+        assert control.reason == 'Browser ownership verification failed.'
+        assert owner.turn('Continue researching.')['completed'] is False
+    assert reads == [{'request-1': 'research'}]
+    assert len(agent.wires) == 1
+
+
 def test_MI_037_unbound_and_other_native_sessions_keep_original_request(context):
     from hermes_cli.middleware import run_llm_execution_middleware
 
@@ -222,8 +367,8 @@ def test_MI_037_missing_role_prevents_provider_resolution(native_plugin, monkeyp
     import hermes_cli.runtime_provider
 
     plugin = get_plugin_manager()._plugins['signal-scout'].module
-    monkeypatch.setattr(plugin.research_context, '_SKILL', tmp_path)
     path = tmp_path / 'ROLE.md'
+    monkeypatch.setattr(plugin.research_context, '_ROLE', path)
     if fault != 'missing':
         path.write_text(' ' if fault == 'empty' else 'Required role.')
     original = Path.read_text

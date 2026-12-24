@@ -58,16 +58,21 @@ class MissionControl:
             self.mode = 'stopped'
         return self.mode
 
-    def before_model_request(self, request_id):
-        self.check()
-        if request_id in self.requests:
-            if self.mode == 'stopped':
-                return False
-            return True
-        count = sum(mode == self.mode for mode in self.requests.values())
-        if self.mode == 'research' and count >= self.policy['research_model_requests']:
+    def can_research(self):
+        if self.check() == 'research' and len(self.requests) >= self.policy['research_model_requests']:
             self.require_report('Research model request allowance reached.')
-            count = 0
+        return self.mode == 'research'
+
+    def remaining_research_seconds(self):
+        return max(0, self.policy['research_seconds'] - (self.clock() - self.started))
+
+    def before_model_request(self, request_id, *, reclassify=False, research_only=False):
+        self.check()
+        if request_id in self.requests and (not reclassify or self.requests[request_id] == self.mode):
+            return self.mode == 'research' or (not research_only and self.mode == 'report_only')
+        if not self.can_research() and research_only:
+            return False
+        count = sum(mode == 'report_only' for mode in self.requests.values())
         if self.mode == 'stopped' or (self.mode == 'report_only' and count >= self.policy['finalization_model_requests']):
             self.mode = 'stopped'
             return False
@@ -115,19 +120,30 @@ class MissionControl:
                 'execution_started': False, 'data': {'triage': {'mission': 'report_only',
                     'allowed_operations': [], 'stop_reason': self.reason}}}
 
-    def finish(self, result=None):
+    def finish(self, result=None, *, unverified=None):
         result = {} if result is None else result
         self.check()
-        incomplete = self.mode != 'research' or MissionOutcome.from_native(result) != MissionOutcome.SUCCESS
-        if not incomplete:
+        has_answer = MissionOutcome.from_native(result) == MissionOutcome.SUCCESS
+        if result.get('scout_incomplete') or (self.mode == 'research' and has_answer):
             return result
         answer = result.get('final_response')
-        if (result.get('completed') is not True or result.get('failed') or result.get('interrupted')
-                or not isinstance(answer, str) or not answer.strip()):
-            findings = [message['content'] for message in result.get('messages', [])
+        if unverified:
+            answer = 'Unverified draft. Some claims may be incomplete or unsupported.\n\n' + unverified
+        elif not has_answer:
+            messages = result.get('messages', [])
+            # Hermes can close a tool sequence with a diagnostic or an interruption placeholder.
+            match messages[-2:]:
+                case [{'role': 'tool'}, {'role': 'assistant', 'content': content}]:
+                    response = answer.strip() if isinstance(answer, str) else ''
+                    error = result.get('error')
+                    if ((result.get('interrupted') and (not response or content == response))
+                            or (isinstance(error, str) and content == error.strip())):
+                        messages = messages[:-1]
+            findings = [message['content'] for message in messages
                         if message.get('role') == 'assistant' and not message.get('tool_calls')
                         and isinstance(message.get('content'), str) and message['content'].strip()]
             answer = findings[-1] if findings else 'No completed findings available.'
         reason = self.reason or 'Native model conversation could not complete.'
-        return {**result, 'final_response': 'Partial research report\n\n' + answer + '\n\nResearch incomplete. ' + reason,
+        return {**result, 'completed': False,
+                'final_response': 'Partial research report\n\n' + answer + '\n\nResearch incomplete. ' + reason,
                 'scout_incomplete': True}

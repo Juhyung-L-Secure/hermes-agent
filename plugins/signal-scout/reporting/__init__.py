@@ -1,6 +1,7 @@
 """Mission-owned operational dashboards and terminal research reports."""
 
 from collections import defaultdict
+from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -16,10 +17,34 @@ import uuid
 
 
 logger = logging.getLogger(__name__)
+_TOKEN_SCOPE = ('Token totals include observed research and completion review responses. '
+                'They exclude unreported usage and account quota.')
+
+_GUARDRAIL_SUFFIX = re.compile(
+    r'(?:\n\n\[Tool loop (?:warning|hard stop): \w+; count=\d+; [^\]\r\n]+\])?'
+    r'(?:\n\n\[hermes note: [^\]\r\n]+\])?'
+)
 
 
 def _now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def tool_result(value) -> Mapping:
+    try:
+        if isinstance(value, str):
+            text = value.strip(' \t\r\n')
+            value, end = json.JSONDecoder().raw_decode(text)
+            if not _GUARDRAIL_SUFFIX.fullmatch(text, end):
+                raise ValueError('Unexpected tool result suffix')
+        if isinstance(value, Mapping) and value.get('_multimodal'):
+            value = json.loads(value.get('text_summary'))
+        if isinstance(value, Mapping):
+            return value
+    except (ValueError, TypeError):
+        pass
+    logger.warning('Scout report tool result unavailable')
+    return {}
 
 
 @dataclass(frozen=True)
@@ -33,7 +58,7 @@ class _ModelFact:
 class _ToolFact:
     key: str
     action: str
-    result: dict | None = None
+    result: Mapping | None = None
 
 
 @dataclass(frozen=True)
@@ -41,6 +66,19 @@ class _Blocker:
     origin: str
     key: str
     message: str | None
+
+
+@dataclass(frozen=True)
+class _TaskList:
+    revision: int
+    items: tuple[dict[str, str], ...]
+
+
+@dataclass(frozen=True)
+class _Review:
+    decision: str
+    rounds: int
+    limit: int
 
 
 @dataclass(frozen=True)
@@ -65,6 +103,8 @@ class _State:
     checkpoint_tokens: int = 0
     errors: set = field(default_factory=set)
     blockers: dict = field(default_factory=dict)
+    reviews: list = field(default_factory=list)
+    tasks: _TaskList = _TaskList(0, ())
     page: dict = field(default_factory=lambda: {'url': None, 'observed_at': None, 'state': 'unavailable'})
 
     def accept(self, fact):
@@ -83,9 +123,12 @@ class _State:
                 if entry.failed:
                     self.errors.add(('model', fact.key))
                 self.phase = 'Running'
+        elif isinstance(fact, _Review):
+            self.reviews.append(fact)
         elif isinstance(fact, _ToolFact):
             if fact.result is None:
-                self.phase = 'Working in browser' if fact.action != 'scout_report_blocker' else 'Updating blockers'
+                self.phase = {'scout_report_blocker': 'Updating blockers', 'todo': 'Updating task list'}.get(
+                    fact.action, 'Working in browser')
                 return
             self.phase = 'Running'
             data = fact.result.get('data', {})
@@ -105,6 +148,10 @@ class _State:
                 self.blockers.pop(key, None)
             else:
                 self.blockers[key] = fact.message
+        elif isinstance(fact, _TaskList):
+            if fact.revision >= self.tasks.revision:
+                self.tasks = fact
+            self.phase = 'Running'
 
     @staticmethod
     def measurement(entries, *, empty_known=False):
@@ -124,17 +171,23 @@ class _State:
         if interval['reported_tokens'] is not None:
             interval['reported_tokens'] = sum(value.usage['total_tokens'] for value in self.attempts.values()
                 if value.usage is not None) - self.checkpoint_tokens
-        return {
+        dashboard = {
             'current_page': dict(self.page),
             'operational_health': {'state': self.phase, 'model_calls': len(self.attempts),
                 'technical_errors': len(self.errors), 'retries': sum(max(0, count - 1) for count in requests.values())},
             'token_usage': {'interval': interval,
                 'mission': self.measurement(self.attempts.values()),
-                'scope': 'Observed main-model provider responses. Excludes unreported usage and account quota.',
+                'scope': _TOKEN_SCOPE,
                 'interval_started_at': started_at, 'observed_at': generated_at},
             'blockers': [{'origin': origin, 'id': key, 'message': message}
                 for (origin, key), message in sorted(self.blockers.items())],
+            'tasks': [item.copy() for item in self.tasks.items],
         }
+        if self.reviews:
+            last = self.reviews[-1]
+            dashboard['completion_review'] = {'decisions': [value.decision for value in self.reviews],
+                                              'extra_rounds': last.rounds, 'limit': last.limit}
+        return dashboard
 
 
 def _tokens(value):
@@ -152,11 +205,17 @@ def dashboard_text(value):
     health, usage = value['operational_health'], value['token_usage']
     blockers = '\n'.join('  ' + line for row in value['blockers']
                          for line in (row['origin'] + ': ' + row['message']).splitlines()) or '  None reported'
+    tasks = '\n'.join('  ' + line for item in value['tasks']
+                      for line in f"[{item['status']}] {item['content']}".splitlines()) or '  No tasks'
+    review = value.get('completion_review')
+    summary = (f"  Completion reviews: {', '.join(review['decisions'])}\n"
+               f"  Extra research rounds: {review['extra_rounds']} of {review['limit']}\n") if review else ''
     return (f"Current page: {location}\n\nOperational health:\n"
         f"  State: {health['state']}\n  Model calls: {health['model_calls']}\n"
-        f"  Technical errors: {health['technical_errors']}\n  Retries: {health['retries']}\n\n"
+        f"  Technical errors: {health['technical_errors']}\n  Retries: {health['retries']}\n"
+        f"{summary}\n"
         f"Token usage:\n  Since previous report: {_tokens(usage['interval'])}\n"
-        f"  Mission total: {_tokens(usage['mission'])}\n\nBlockers:\n{blockers}\n")
+        f"  Mission total: {_tokens(usage['mission'])}\n\nBlockers:\n{blockers}\n\nTask list\n{tasks}\n")
 
 
 class MissionReports:
@@ -198,21 +257,23 @@ class MissionReports:
             usage = {'total_tokens': total} if type(total) is int and total >= 0 else None
         self.observe(_ModelFact(key, state, usage))
 
+    def review(self, decision, rounds, limit):
+        self.observe(_Review(decision, rounds, limit))
+        self.console.progress('Scout completion review %s. Extra rounds %s of %s.', decision, rounds, limit)
+
     def callback(self, name):
         original = getattr(self.console, name)
 
-        def receive(identifier, tool_name, args, *result):
-            value = None
-            if result:
-                try:
-                    value = json.loads(result[0]) if isinstance(result[0], str) else result[0]
-                    if value.get('_multimodal'):
-                        value = json.loads(value['text_summary'])
-                except (ValueError, TypeError, AttributeError):
-                    logger.warning('Scout report tool result unavailable')
-                    value = {}
-            self.observe(_ToolFact(identifier, args.get('action', tool_name), value))
-            return original(identifier, tool_name, args, *result)
+        def receive(identifier, tool_name, args, result=None):
+            value = tool_result(result) if name == 'tool_complete' else None
+            if tool_name == 'todo' and value is not None and 'todos' in value:
+                self.observe(_TaskList(value['revision'], tuple(item.copy() for item in value['todos'])))
+            else:
+                self.observe(_ToolFact(identifier, args.get('action', tool_name), value))
+            if tool_name != 'todo':
+                if value is None:
+                    return original(identifier, tool_name, args)
+                return original(identifier, tool_name, args, value)
         return receive
 
     @contextmanager
@@ -304,7 +365,8 @@ class MissionReports:
             except queue.Empty:
                 fact = None
             if isinstance(fact, _Final):
-                state.phase = {'completed': 'Completed', 'cancelled': 'Cancelled'}.get(fact.outcome, 'Failed')
+                state.phase = {'completed': 'Completed', 'cancelled': 'Cancelled',
+                               'incomplete': 'Incomplete'}.get(fact.outcome, 'Failed')
                 generated = _now()
                 dashboard = state.dashboard(started_at=interval_started, generated_at=generated)
                 answer = fact.answer if isinstance(fact.answer, str) and fact.answer.strip() else 'No completed findings available.'
@@ -312,12 +374,12 @@ class MissionReports:
                     'failed': 'Mission failed.'}.get(fact.outcome, 'Research incomplete.')
                 value = {'mission_id': self.directory.name, 'goal': self.goal, 'outcome': fact.outcome,
                     'stop_reason': reason, 'started_at': self.started_at, 'finished_at': generated,
-                    'findings': answer, 'limitations': ['Token totals include observed main-model provider responses only.'],
+                    'findings': answer, 'limitations': [_TOKEN_SCOPE],
                     'dashboard': dashboard}
                 text = (f"# Research report\n\nGoal: {self.goal}\n\nOutcome: {fact.outcome}\n\n"
                     f"Stop reason: {reason}\n\n{answer}\n\n"
                     '## Execution summary\n\n' + dashboard_text(dashboard) + '\n'
-                    'Token totals include observed main-model provider responses only. Unreported usage is excluded.\n')
+                    f'{_TOKEN_SCOPE}\n')
                 self.saved = self._documents('report', value, text)
                 return
             if fact is not None:

@@ -125,10 +125,9 @@ def test_SR_022_browser_failure_uses_saved_native_logs_redaction_and_best_effort
     result = isolated(tmp_path, 'write_failure = ' + repr(write_failure) + '\n' + textwrap.dedent("""
         import importlib, json, logging, os, yaml
         from pathlib import Path
-        from types import SimpleNamespace
+        from tests.signal_scout.support.unit_browser import page_transport
         runtime = importlib.import_module('plugins.signal-scout.scout_runtime.runtime_logging')
         gate_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser.session')
-        cdp_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser._cdp')
         directory = Path(os.environ['HERMES_HOME'])
         config = yaml.safe_load((directory / 'config.yaml').read_text())
         runtime.configure_logging('scout', config)
@@ -141,21 +140,10 @@ def test_SR_022_browser_failure_uses_saved_native_logs_redaction_and_best_effort
                 handler.doRollover = fail
                 handler.shouldRollover = lambda _: True
         token = 'glpat-' + 'Zx9AbCdEfGhIjKlMnOpQ'
-        cdp = cdp_module._CDP.__new__(cdp_module._CDP)
-        cdp.timeout, cdp.sequence, cdp._observation = 30, 0, None
-        cdp.authority, cdp.capture_deadline = None, None
-        cdp.observation_timeout, cdp.interaction_observation_timeout = 5, .25
-        sent = []
-        def receive(**_):
-            message = sent[-1]
-            value = {'id':message['id'], 'sessionId':message['sessionId']}
-            if message['method'] == 'Page.navigate':
-                value['error'] = {'code':-32601, 'message':'native browser detail ' + token,
-                                  'data':'bulk-response-marker'}
-            else:
-                value['result'] = {}
-            return json.dumps(value)
-        cdp.connection = SimpleNamespace(send=lambda value: sent.append(json.loads(value)), recv=receive)
+        cdp, sent = page_transport([
+            {'id': 3, 'sessionId': 'owned', 'error': {'code': -32601,
+                'message': 'native browser detail ' + token, 'data': 'bulk-response-marker'}},
+        ])
         Browser = importlib.import_module('plugins.signal-scout.scout_runtime.browser.owner').Browser
         browser = Browser.__new__(Browser)
         browser.settings, browser.ready, browser.failed = config, True, False
@@ -167,18 +155,16 @@ def test_SR_022_browser_failure_uses_saved_native_logs_redaction_and_best_effort
             browser.ready, browser.failed = False, True
         browser.close = close
         adapter = gate_module.BrowserSession(browser)
-        adapter._tabs = lambda: [{'target_id':'owned'}]
-        adapter._frames = lambda _: SimpleNamespace(frames={'root':SimpleNamespace(parent=None,session='session')})
-        adapter._command = cdp.command
-        adapter._document_key = lambda _: cdp_module._DocumentKey('session','root','current',1)
+        adapter._tabs = lambda: [{'target_id':'owned-page'}]
         adapter._cdp = cdp
         browser._session = adapter
         browser.verify_control = lambda: None
-        adapter._bind('owned')
-        gate = browser.session(target_id='owned')
+        adapter._bind('owned-page')
+        gate = browser.session(target_id='owned-page')
         result = gate.dispatch({'action':'navigate','args':{'url':'https://bulk-params-marker.test/'},
                                 'activity':'bulk-activity-marker'})
         assert result['status']=='incomplete' and result['execution_started'] is True
+        assert [item['method'] for item in sent if item['method'].startswith('Page.')] == ['Page.navigate']
         assert result['data']['failure']['kind']=='unknown'
         assert closed == [] and not gate._terminal and browser.ready and not browser.failed
         assert 'native browser detail' not in repr(result) + repr(gate)

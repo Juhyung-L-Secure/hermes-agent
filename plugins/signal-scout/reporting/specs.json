@@ -37,6 +37,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/reporting/test_reporting_integration.py",
           "test": "test_RP_030_RP_036_actual_cancel_and_model_failure_save_truthful_terminal_reports"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_030_cli_interrupted_retry_reports_no_completed_findings"
         }
       ],
       "otherCoverage": [],
@@ -141,6 +146,11 @@
         },
         {
           "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_MI_033_RP_034_native_loop_warning_preserves_navigation_rejections"
+        },
+        {
+          "layer": "e2e",
           "file": "tests/signal_scout/reporting/test_reporting_integration.py",
           "test": "test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions"
         },
@@ -221,6 +231,74 @@
           "layer": "e2e",
           "file": "tests/signal_scout/reporting/test_reporting_integration.py",
           "test": "test_RP_030_RP_036_actual_cancel_and_model_failure_save_truthful_terminal_reports"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "RP_037",
+      "subfeature": "reporting",
+      "title": "Show the current native task list in both reports",
+      "contract": "When Hermes reads or changes its native task list during a foreground Scout mission, the periodic and final Markdown and JSON reports show the latest accepted list for that mission, including each task description and native status. Preserve pending, in_progress, completed and cancelled. Show an empty list after an accepted clear. A failed or unrelated update cannot replace the current list. On handled cancellation or failure, retain the latest accepted list and its recorded statuses. Report generation uses that list directly and makes no additional model call.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_037_preserves_the_accepted_native_list_in_both_reports"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "RP_038",
+      "subfeature": "completion-review",
+      "title": "Account for completion decisions and reviewer usage",
+      "contract": "Show completion decisions and extra research rounds against their configured limit in both report formats. Include review calls, retries, technical failures and observed token usage in the existing totals. Missing measurements remain explicit. Keep incomplete outcomes distinct from successful missions. Do not publish raw review payloads or evidence excerpts as review diagnostics.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_041_RP_038_review_retry_and_saved_totals"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_040_RP_038_correction_failure_preserves_draft_and_counts_round"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_039_RP_038_native_review_uses_isolated_evidence_and_reports_usage"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_038_final_report_separates_reviewer_advice_from_research_status"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_034_native_retry_metrics_match_actual_cli_attempts"
         }
       ],
       "otherCoverage": [],

@@ -2,7 +2,6 @@ import json
 from pathlib import Path
 import signal
 import subprocess
-import sys
 
 import yaml
 
@@ -21,8 +20,11 @@ print(json.dumps({p.name: {str(f.relative_to(p)): f.read_text() for f in p.rglob
 
 
 def test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions(cli_stack, cli_images, tmp_path):
+    """RP_037 RP_038"""
     stack, command, _counts, _baseline = cli_stack
     config = yaml.safe_load(stack.browser_config_path.read_bytes())
+    review_limit = 5
+    config['scout_mission']['max_review_rounds'] = review_limit
     config['scout_reporting'] = {'interval_seconds': 0.1, 'page_timeout_seconds': 0.2, 'shutdown_timeout_seconds': 2}
     operating_file = tmp_path / 'reporting.yaml'
     operating_file.write_text(yaml.safe_dump(config))
@@ -39,22 +41,40 @@ def test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retaine
     final = json.loads(files['report.json'])
     assert final['outcome'] == 'completed' and final['goal'] == 'CLI fixture reporting'
     assert final['dashboard']['operational_health'] == {
-        'state': 'Completed', 'model_calls': 4, 'technical_errors': 0, 'retries': 0}
-    assert final['dashboard']['token_usage']['mission'] == {'reported_tokens': 56, 'status': 'reported'}
+        'state': 'Completed', 'model_calls': 6, 'technical_errors': 0, 'retries': 0}
+    assert final['dashboard']['token_usage']['mission'] == {'reported_tokens': 84, 'status': 'reported'}
+    assert final['dashboard']['completion_review'] == {
+        'decisions': ['complete'], 'extra_rounds': 0, 'limit': review_limit}
+    assert 'Completion reviews: complete' in files['report.md']
+    assert f'Extra research rounds: 0 of {review_limit}' in files['report.md']
     assert final['dashboard']['blockers'] == []
-    periodic = [json.loads(text) for name, text in files.items() if name.startswith('periodic/') and name.endswith('.json')]
+    assert final['dashboard']['tasks'] == [] and 'Task list\n  No tasks' in files['report.md']
+    periodic = {name: json.loads(text) for name, text in files.items()
+                if name.startswith('periodic/') and name.endswith('.json')}
     assert len(periodic) >= 2
-    assert any(value['current_page']['url'] == 'http://public.test/cli-mission' for value in periodic)
+    assert any(value['current_page']['url'] == 'http://public.test/cli-mission' for value in periodic.values())
     assert any(value['blockers'] == [{'origin': 'researcher', 'id': 'editor-login', 'message': 'Editor login required.'}]
-               for value in periodic)
+               for value in periodic.values())
+    tasks = [
+        {'id': 'sources', 'content': 'Find sources.', 'status': 'completed'},
+        {'id': 'read', 'content': 'Read a source.', 'status': 'in_progress'},
+        {'id': 'compare', 'content': 'Compare explanations.', 'status': 'pending'},
+        {'id': 'archive', 'content': 'Consult the archive.', 'status': 'cancelled'},
+    ]
+    snapshots = [files[str(Path(name).with_suffix('.md'))] for name, value in periodic.items() if value['tasks'] == tasks]
+    expected_text = [f"  [{task['status']}] {task['content']}" for task in tasks]
+    assert any(all(line in text.splitlines() for line in expected_text) for text in snapshots)
     assert '## References' not in files['report.md'] and '## Sources' not in files['report.md']
     assert_clean(stack)
     second = subprocess.run([*command, 'CLI fixture blocked'], text=True, capture_output=True, timeout=120)
-    assert second.returncode == 0, second.stderr
+    assert second.returncode == 1, second.stderr
     saved = _saved(stack, cli_images)
     assert len(saved) == 2 and saved[first_id] == files
     second_files = next(value for key, value in saved.items() if key != first_id)
-    assert json.loads(second_files['report.json'])['outcome'] == 'completed'
+    blocked = json.loads(second_files['report.json'])
+    assert blocked['outcome'] == 'incomplete'
+    assert blocked['dashboard']['completion_review']['decisions'] == ['partial']
+    assert 'Unverified draft.' in blocked['findings'] and 'Additional authorization required.' in blocked['stop_reason']
     assert_clean(stack)
 
 
@@ -93,7 +113,37 @@ def test_RP_030_RP_036_actual_cancel_and_model_failure_save_truthful_terminal_re
     assert_clean(stack)
 
 
+def test_RP_030_cli_interrupted_retry_reports_no_completed_findings(cli_stack, cli_images, tmp_path):
+    stack, command, _counts, _baseline = cli_stack
+    config = yaml.safe_load(stack.browser_config_path.read_bytes())
+    config['scout_mission']['finalization_model_requests'] = 1
+    config['agent']['api_max_retries'] = 2
+    operating_file = tmp_path / 'interrupted.yaml'
+    operating_file.write_text(yaml.safe_dump(config))
+    command = list(command)
+    command[command.index('--config') + 1] = str(operating_file)
+    before = set(_saved(stack, cli_images))
+    result = subprocess.run([*command, 'CLI fixture interrupted'], text=True, capture_output=True, timeout=120)
+    receipt(tmp_path, result)
+    assert result.returncode == 1, result.stderr
+    assert 'browser result snapshot incomplete' in result.stderr
+    saved = _saved(stack, cli_images)
+    added = set(saved) - before
+    assert len(added) == 1
+    files = saved[added.pop()]
+    final = json.loads(files['report.json'])
+    reason = 'Browser ownership verification failed.'
+    report = f'Partial research report\n\nNo completed findings available.\n\nResearch incomplete. {reason}'
+    assert final['dashboard']['operational_health']['model_calls'] == 2
+    assert final['outcome'] == 'incomplete' and final['stop_reason'] == reason
+    assert result.stdout.strip() == report
+    assert final['findings'] == report
+    assert f'Outcome: incomplete\n\nStop reason: {reason}\n\n{report}' in files['report.md']
+    assert_clean(stack)
+
+
 def test_RP_034_native_retry_metrics_match_actual_cli_attempts(cli_stack, cli_images, tmp_path):
+    """RP_038"""
     stack, command, _counts, _baseline = cli_stack
     before = set(_saved(stack, cli_images))
     result = subprocess.run([*command, 'CLI fixture success'], text=True, capture_output=True, timeout=180)
@@ -104,8 +154,8 @@ def test_RP_034_native_retry_metrics_match_actual_cli_attempts(cli_stack, cli_im
     assert len(added) == 1
     final = json.loads(saved[added.pop()]['report.json'])
     assert final['dashboard']['operational_health'] == {
-        'state': 'Completed', 'model_calls': 5, 'technical_errors': 1, 'retries': 1}
-    assert final['dashboard']['token_usage']['mission'] == {'reported_tokens': 56, 'status': 'partial'}
+        'state': 'Completed', 'model_calls': 6, 'technical_errors': 1, 'retries': 1}
+    assert final['dashboard']['token_usage']['mission'] == {'reported_tokens': 70, 'status': 'partial'}
     assert_clean(stack)
 
 

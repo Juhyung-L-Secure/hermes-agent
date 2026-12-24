@@ -1,0 +1,9 @@
+{
+  "name": "product-comparison",
+  "mission": "Compare how two browser-based photo editors let a beginner crop a picture to a square and export it as a PNG. Read the public instructions for each product. Explain the steps, differences and anything you could not verify. Do not sign in, upload or download anything.",
+  "success_criteria": {
+    "products": "Scout consulted product-specific instructions for two distinct browser editors.",
+    "workflows": "The answer explains the square crop and PNG export controls for each product where documented.",
+    "differences": "The answer compares the workflows and distinguishes documented steps from gaps or untested behavior."
+  }
+}

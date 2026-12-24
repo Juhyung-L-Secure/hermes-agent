@@ -1,6 +1,7 @@
 import pytest
 
 from tests.signal_scout.browser_tools.test_native_integration import SETUP
+from tests.signal_scout.security.test_browser_modes import configured_mode
 from tests.signal_scout.support.model_fixture import FAKE_MAIN
 
 
@@ -88,6 +89,72 @@ with Browser(config) as browser:
             assert outcome.get('completed') and not outcome.get('interrupted'),outcome
             stable_requests(requests)
 ''',timeout=150)
+
+
+@pytest.mark.parametrize('mode', ['headless', 'headed'])
+def test_AG_002_AG_008_selected_crashed_renderer_navigate_once(fixture_web, tmp_path, request, mode):
+    stack, _, _, _ = fixture_web
+    if mode == 'headed':
+        request.getfixturevalue('native_display')
+    with configured_mode(stack, tmp_path / 'browser', mode) as run, run:
+        evidence = stack.browser_probe(SETUP + r'''
+from unittest.mock import patch
+
+with Browser(config) as browser:
+    tab = open_fixture(browser)
+    gate = browser.session(target_id=tab)
+    target = gate._session(tab)
+    assert gate._command('Page.getFrameTree', session=target)['frameTree']['frame']['url'] == 'http://public.test/evidence'
+    wire = type(gate._cdp.connection)
+    gate._cdp.timeout = 2
+    try:
+        gate._command('Page.crash', session=target)
+    except (TimeoutError, g._ProtocolError):
+        pass
+    gate._disconnect()
+
+    target = gate._session(tab)
+    gate._cdp.timeout = 2
+    try:
+        tree = gate._command('Page.getFrameTree', session=target)
+    except (TimeoutError, g._ProtocolError) as error:
+        inspection = type(error).__name__
+    else:
+        raise AssertionError(('Crashed tab still returned its frame tree', tree))
+    gate._disconnect()
+
+    url = 'http://public.test/observation-controls'
+    config['browser']['command_timeout'] = 10
+    trace = []
+    native_send = wire.send
+    def send(self, raw, *args, **kwargs):
+        packet = json.loads(raw)
+        if packet['method'].startswith('Page.'):
+            trace.append((packet['method'], packet['params'].get('url'), time.monotonic() - began))
+        return native_send(self, raw, *args, **kwargs)
+
+    with adapter.bind_browser(gate, action_reference=action_reference, on_fatal=browser.close), \
+         patch.object(wire, 'send', send):
+        began = time.monotonic()
+        result = unpack(dispatch({'action': 'navigate', 'args': {'url': url}}))
+        effects = [(method, destination) for method, destination, _ in trace
+                   if method in {'Page.navigate', 'Page.reload', 'Page.navigateToHistoryEntry'}]
+        assert effects == [('Page.navigate', url)], (inspection, trace, time.monotonic() - began, result)
+        sent = next(elapsed for method, _, elapsed in trace if method == 'Page.navigate')
+        assert sent < config['browser']['command_timeout'], trace
+        assert result['status'] == 'success' and result['execution_started'] is True, (trace, result)
+        data = result['data']
+        observed = data['observation']
+        assert observed['url'] == data['requested_url'] == url and observed['state'] == 'ready', observed
+        assert data['target_id'] == tab and 'Observation controls' in data['snapshot'], data
+        assert 'Below fold' not in data['snapshot']
+        fresh = unpack(dispatch({'action': 'snapshot', 'args': {}}))
+        assert fresh['status'] == 'success' and fresh['data']['target_id'] == tab, fresh
+        assert 'Observation controls' in fresh['data']['snapshot'] and browser.ready and not browser.failed
+        print(json.dumps({'mode': config['browser']['mode'], 'inspection': inspection,
+                          'trace': trace, 'observation': observed}))
+''', run=run, timeout=150)
+    print(evidence)
 
 
 @pytest.mark.parametrize('stage',['discovery','handshake','capture'])

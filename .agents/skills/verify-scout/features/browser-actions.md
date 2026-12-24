@@ -1,16 +1,18 @@
 # Browser actions
 
-Scout's native `browser_scout` tool validates trusted allowed/blocked permissions, resolves exact current targets, executes native effects and returns truthful observations or bounded nonfatal failure feedback. Confirmed control loss permits bounded same-browser reconnect; fresh replacement requires an eligible explicit `restart`. Exhausted repair and contained ownership/protection failure stop browser work and permit bounded partial reporting. Uncontained execution retains hard-stop precedence. Independent safety-model adjudication is retired. Existing fixtures drive real owned Chromium and native Hermes while replacing external main-model transport.
+Scout's native `browser_scout` tool validates trusted allowed/blocked permissions, resolves exact current targets, executes native effects and returns truthful observations or bounded nonfatal failure feedback. Scout can reconnect after control loss, check a fresh tab after a renderer failure and replace a lost or unusable browser within the mission limits. Exhausted repair and contained ownership/protection failure stop browser work and permit bounded partial reporting. Uncontained execution retains hard-stop precedence. Independent safety-model adjudication is retired. Existing fixtures drive real owned Chromium and native Hermes while replacing external main-model transport.
 
 ## Sub-features
 
 - `reviewer-retirement` starts actual research with reviewer settings and policy absent and rejects unexpected auxiliary inference.
 - `exact-effects` preserves once-only native click/type/key/navigation, original-node binding, frame geometry and keyboard focus.
-- `feedback` returns compact current AX, untrusted native text framing and explicit valid PNG multimodal feedback. Ordinary actions capture no implicit screenshot.
+- `feedback` returns compact current accessibility text with clickable references and native untrusted data framing. An explicit screenshot returns a viewport PNG.
+- `page-observation` checks the initial view, the automatic viewport image when permitted, and ordered changes carried into the next eligible model request.
 - `blocked-stale` rejects disallowed or unavailable original targets without proposed effect and permits healthy continuation.
 - `failure-feedback` distinguishes action acknowledgment, missing reply and failed observation; returns bounded fresh state or explicit unavailability without assuming a crash.
 - `abandoned-request` revokes actual command dispatch and requests native cancellation, while delayed results, fatal callbacks and cleanup remain private to the old request.
-- `infrastructure-repair` performs configured bounded same-browser reconnect after confirmed control loss. Eligible explicit `restart` replaces only the owned browser; fresh references and lost session state reach the same conversation without input replay.
+- `infrastructure-repair` performs configured bounded same-browser reconnect after confirmed control loss. A healthy fresh tab preserves the browser. A failed fresh renderer with no usable tab or an authenticated browser exit allows automatic replacement. Explicit `restart` remains available when permitted. Verify that the original action is never replayed.
+- `idle-crash` holds a model response while Chrome crashes the selected tab. Verify that Scout selects a readable blank tab before the model replies, preserves unsaved text in another tab and rejects both actions from the old reply. Check that Hermes receives the recovery notice and can navigate again.
 - `partial-report` disables browser effects after contained ownership/protection failure or unavailable control with no eligible repair, while preserving bounded model requests and time for an incomplete report.
 - `mission-stop` stops further work for uncontained execution, operator cancellation, unrecoverable runtime loss, or the absolute mission deadline before existing bounded exact owned cleanup.
 - `ordinary-reload` reaches the selected target before DOM/frame/AX inspection when Hermes chooses reload after renderer or page failure.
@@ -20,7 +22,7 @@ Scout's native `browser_scout` tool validates trusted allowed/blocked permission
 
 ## How to get to it (user POV)
 
-Trusted foreground mission uses `.venv/bin/python docker/signal-scout/mission_run.py [--verbose] "research request"`. It freezes a short system role, supplies the complete browser-research guide and action reference in conversation context, and binds only `browser_scout`. Adopted native compaction refreshes the complete guide and reference pair before the next inference. Research and finalization have separate configured allowances for logical model requests and elapsed time. This operator command uses live inference and needs separate authorization. Automated checks below need no provider credentials or paid model calls. Optional activity describes progress.
+Trusted foreground mission uses `.venv/bin/python docker/signal-scout/mission_run.py [--verbose] "research request"`. The mission supplies the shared role, browser-research guide, and action reference. Model tools include `browser_scout`, native `todo`, and blocker reporting. Adopted Hermes compaction refreshes the guide and reference and restores the exact request when needed. Research and finalization have separate model and time budgets. The operator command uses live inference. The automated checks use offline model transports.
 
 ## Driving it with canonical Scout tests
 
@@ -38,6 +40,9 @@ Recovery checks use the same stack and production ownership. Select the changed 
 ```bash
 scripts/run_tests.sh tests/signal_scout/security/test_recovery_unit.py tests/signal_scout/security/test_recovery_client.py tests/signal_scout/security/test_host_repair.py tests/signal_scout/integration/test_recovery_model_retries.py --include-integration -q -j 1 --file-retries 0
 HERMES_TEST_FILE_TIMEOUT=1200 scripts/run_tests.sh tests/signal_scout/browser_tools/test_recovery_integration.py --include-integration -q -j 1 --file-retries 0
+HERMES_TEST_FILE_TIMEOUT=600 scripts/run_tests.sh tests/signal_scout/browser_tools/test_fresh_tab_integration.py --include-integration -q -k 'crashed_renderer_recovery' -j 1 --file-retries 0
+scripts/run_tests.sh tests/signal_scout/browser_tools/test_idle_crash.py --include-integration -q -j 1 --file-retries 0
+HERMES_TEST_FILE_TIMEOUT=600 scripts/run_tests.sh tests/signal_scout/browser_tools/test_idle_crash_integration.py --include-integration -q -k 'recover_during_model_wait' -j 1 --file-retries 0
 HERMES_TEST_FILE_TIMEOUT=600 scripts/run_tests.sh tests/signal_scout/browser_tools/test_recovery_observation.py tests/signal_scout/browser_tools/test_recovery_replacement.py --include-integration -q -j 1 --file-retries 0
 HERMES_TEST_FILE_TIMEOUT=900 scripts/run_tests.sh tests/signal_scout/missions/test_cli_integration.py --include-integration -k 'mixed_invalid_response or actual_sigint' -q -j 1 --file-retries 0
 ```

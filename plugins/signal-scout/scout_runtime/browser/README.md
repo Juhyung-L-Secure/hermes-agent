@@ -1,17 +1,19 @@
 # Scout browser runtime
 
-`Browser` owns native Hermes startup and sandbox attestation. `BrowserSession` owns one run's selected page, private CDP connection, original references, complete actions, and observations. Native tool binding and behavioral AG/AE contracts belong to [browser tools](../../browser_tools/README.md). Confinement, network, download, and diagnostic-retention guarantees belong to [security](../../security/README.md). [Docker guide](../../../../docker/signal-scout/README.md) owns operator commands and resources.
+`Browser` owns startup and sandbox attestation. `BrowserSession` owns one run's selected page, private CDP connection, original references, complete actions, and observations. Native tool binding and behavioral AG/AE contracts belong to [browser tools](../../browser_tools/README.md). Confinement, network, download, and diagnostic-retention guarantees belong to [security](../../security/README.md). [Docker guide](../../../../docker/signal-scout/README.md) owns operator commands and resources.
 
 ## Module ownership
 
 | Module | Owns |
 | --- | --- |
-| `owner.py` | `Browser`, native helper startup/commands, sandbox attestation, cached `session()`, native cleanup |
+| `owner.py` | `Browser`, startup, native operator commands, cached `session()`, cleanup |
 | `session.py` | `BrowserSession.dispatch()` and `close()`, selected page, exact refs, frame scans, focus, native effects, observations, terminal state |
 | `request.py` | Closed request grammar and sanitized format rules |
 | `lifetime.py` | Native bounded requests and private repair attempts, irreversible dispatch authority, accepted state publication |
+| `crashes.py` | Listens for Chrome tab crashes during research and sends them to the browser request owner |
 | `recovery.py` | Authenticated owner RPC and validated generation/endpoint descriptors |
-| `generation.py` | Captured native helper retirement and explicit-endpoint replacement supervisor lifecycle |
+| `generation.py` | Dialog supervisor lifecycle for each owned generation and native helper retirement |
+| `sandbox.py` | Direct inspection of actual Chromium protection state at startup and replacement |
 | `_errors.py` | Ordinary rejection and required inspection-failure classes |
 | `_geometry.py` | Pure polygon clipping and coordinate projection |
 | `_cdp.py` | Private CDP transport, command acknowledgment, document observation |
@@ -24,9 +26,9 @@
 
 ## Native owner and action session
 
-Trusted host `BrowserRun` creates and verifies exact run-owned browser container. `Browser.start()` validates discovery, uses native `_run_browser_command` to inspect `chrome://sandbox`, restores blank page, and marks owner ready. Native helper remains separate from action connection. Bootstrap smoke uses existing `Browser.navigate()` and native snapshot without constructing a model action session.
+The trusted host's `BrowserRun` creates and verifies the run's browser container. `Browser.start()` opens a private connection to the owned endpoint and reads the PID namespace, network namespace, and seccomp status from `chrome://sandbox`. It restores the blank page and releases that connection before marking the browser ready. The dialog supervisor starts on the owned browser endpoint. The operator smoke command then uses native browser commands to navigate and take a snapshot.
 
-`Browser.session(target_id=None)` creates one cached `BrowserSession` after startup. Trusted explicit page ID must exist. Without an ID, initial page enumeration selects first current page. Repeated calls retain same session, refs, selection, and connection. Conflicting explicit ID rejects. Only successful `switch_tab` changes selection within a browser generation. Owned replacement initializes the new generation’s fresh page and reports state loss. Popups never auto-select.
+`Browser.session(target_id=None)` creates one cached `BrowserSession` after startup. Trusted explicit page ID must exist. Without an ID, initial page enumeration selects first current page. Repeated calls retain same session, refs, selection, and connection. Conflicting explicit ID rejects. The selection changes when `switch_tab` succeeds or Scout recovers from an unresponsive page. Owned replacement initializes the new generation’s fresh page and reports state loss. Popups never auto-select.
 
 Each supervised request resolves complete operations within private frame/ref/CDP state. A root admission gate records each command before I/O and orders child admission against irrevocable request cancellation; revocation also shuts down its raw sockets. Late results, fatal callbacks and cleanup cannot publish into a continuing request. Cleanup may finish for captured old resources without restoring authority.
 
@@ -36,7 +38,19 @@ Every dispatch retains existing interruption, readiness, owner discovery, and sa
 
 Session close first latches terminal, then closes `Browser`. Owner marks unavailable, disconnects session transport, and cleans native helper in `finally`. Private disconnect never calls owner close. Repeated outer owner cleanup retains native cleanup behavior. Old captured session stays terminal after native adapter unbind and cannot use another run. Host `BrowserRun` separately removes exact container/profile and restores helper state.
 
-Native `_run_browser_command` keeps supported `BROWSER_CDP_URL`, pinned driver and supervisor, per-run temporary transport, and scrubbed subprocess environment. It uses no `--session` with `--cdp`, package auto-install, global patch, or fallback browser. Temporary command output files are removed after use. Confirmed action-driver loss may reconnect the same owned browser first. Fresh replacement requires explicit model `restart`; the host charges a mission-long receipt before effects, retains failed/ambiguous charges and reconciles pending creation before another launch. Each request and repair attempt owns its connection and state. Only a live accepted result publishes references or a new generation. Replacement verifies the actual sandbox through fenced CDP, invalidates references and reports lost tabs/session state without replay. A private owner status request lets a later explicit restart adopt an already completed owned generation without another charge. Generation is identity ordering, not attempt count. Auxiliary supervisor reconnect policy remains unchanged. Replacement starts a separate native supervisor with the captured new endpoint and task; old cleanup never resolves an endpoint from process-global environment.
+Native `_run_browser_command` keeps supported `BROWSER_CDP_URL`, pinned driver and supervisor, per-run temporary transport, and scrubbed subprocess environment. It uses no `--session` with `--cdp`, package auto-install, global patch, or fallback browser. Temporary command output files are removed after use. Confirmed action-driver loss may reconnect the same owned browser first. The host counts each replacement against the mission allowance before it starts, retains failed and ambiguous charges and resolves pending creation before another launch. Each request and repair attempt owns its connection and state. Only a live accepted result publishes references or a new generation. Replacement verifies the actual sandbox through fenced CDP, invalidates references and reports lost tabs/session state without replay. A private owner status request lets a later explicit restart adopt an already completed owned generation without another charge. Generation is identity ordering, not attempt count. Auxiliary supervisor reconnect policy remains unchanged. Replacement starts a separate native supervisor with the captured new endpoint and task; old cleanup never resolves an endpoint from process-global environment.
+
+## Recovering an unresponsive page
+
+During research, Scout listens for Chrome crash alerts on a separate connection. If the selected tab crashes while Hermes waits for a model reply, Scout can start recovery immediately. The listener leaves browser commands and their replies on the action connection. It ignores crashes in other tabs and alerts from a browser that Scout has replaced.
+
+The browser request owner runs one operation at a time. A crash alert that arrives during an action must still apply when the action finishes. A working page that has already replaced the crashed document needs no recovery. An ordinary loading delay or a missing frame is insufficient to trigger the check.
+
+1. After a missing page reply, Scout tries a short read of the selected page on a separate connection. It leaves a responsive tab selected. Reloading a page could resubmit a form, so Scout leaves that decision to Hermes.
+2. If the page is unusable, Scout opens a blank tab and checks that Chrome can read local HTML there. This check needs no network access. A working tab becomes the new selection. Scout keeps other tabs open and discards references from the old page.
+3. If the fresh page also fails, Scout checks for a surviving working page before risking the loss of all tabs. When no page is usable, or the host confirms the owned browser exited, Scout may request one automatic replacement. Ownership, permissions and mission limits still apply.
+
+If recovery changes the selected page while Hermes is thinking, Scout rejects actions planned for the old page. The next fresh observation tells Hermes what happened, even when the new tab is blank. Hermes then decides where to go. Scout never repeats a click, keystroke or navigation as part of recovery. Interrupted mouse and key sequences still require explicit replacement.
 
 ## Observations and deadlines
 
@@ -48,7 +62,7 @@ Healthy observation expiry returns first current incomplete capture without repl
 
 Hermes may choose ordinary `reload` after page or renderer failure. Reload attaches the selected owned target and issues `Page.reload` before frame, isolated-world or AX inspection, then obtains bounded fresh observation. No universal automatic page reload is added.
 
-Ordinary actions capture compact AX and applicable selected-page facts. Explicit screenshot captures raw actual full viewport PNG in memory and validates dimensions. Popup screenshot retains popup dimensions. Adapter owns native multimodal packaging. No automatic screenshot, temporary image file, archive, extra inspection pass, or replacement target appears.
+Ordinary action replies include compact accessibility text and selected-page facts. An explicit screenshot captures the selected viewport as a PNG and checks its dimensions. During research, Scout reads page observations before a fresh model request. A newly selected document supplies text and clickable controls with a viewport PNG when screenshot permission allows it. A script in Chrome queues changes for that document. Each request takes its own batch, and retries replay the batch for their input.
 
 ## Diagnostics
 

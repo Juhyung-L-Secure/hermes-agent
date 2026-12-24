@@ -66,7 +66,7 @@ def test_AG_006_acknowledged_typing_survives_release_timeout(boundary, monkeypat
 
     gate = boundary.session
     frame = SimpleNamespace(session='owned-session', parent=None)
-    binding = SimpleNamespace(tab='owned-page')
+    binding = SimpleNamespace(tab='owned-page', label_for=None)
     gate._refs['@s1'] = binding
     monkeypatch.setattr(gate, '_execute', MethodType(type(gate)._execute, gate))
     monkeypatch.setattr(gate, '_frames', lambda _: SimpleNamespace(frames={'root': frame}))

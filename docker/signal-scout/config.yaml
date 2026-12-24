@@ -1,9 +1,9 @@
 model:
   provider: openai-codex
-  default: gpt-5.6-luna
+  default: gpt-6-luna
 agent:
   max_turns: 3
-  reasoning_effort: low
+  reasoning_effort: medium
   run_budget_seconds: 0
   api_max_retries: 6
   intent_ack_continuation: false
@@ -92,6 +92,7 @@ scout_network:
   relay_port: 9223
 
 scout_mission:
+  max_review_rounds: 2
   max_consecutive_failures: 5
   research_model_requests: 100
   research_seconds: 3600

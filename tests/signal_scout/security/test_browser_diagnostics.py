@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.signal_scout.support.unit_browser import transport, navigation
+from tests.signal_scout.support.unit_browser import transport, navigation, page_transport
 
 
 cdp_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser._cdp')
@@ -31,21 +31,28 @@ def test_SR_022_cdp_failure_preserves_original_error_and_wait_state(caplog, monk
     assert sent == [{'id':1,'method':'Page.navigate','params':{'url':'https://bulk-params-marker.test/'},'sessionId':'owned'}]
 
 
-@pytest.mark.parametrize('code,message,expected_level', [
-    (-32601, 'native unsupported method detail', logging.ERROR),
-    (-32000, 'No node with given id found', logging.INFO),
-    (-32000, 'No node found at given location', logging.INFO),
+@pytest.mark.parametrize('method,code,message,flag,expected_level', [
+    ('DOM.resolveNode', -32601, 'native unsupported method detail', None, logging.ERROR),
+    ('DOM.resolveNode', -32000, 'No node with given id found', 'stale', logging.INFO),
+    ('DOM.getNodeForLocation', -32000, 'No node found at given location', 'no_hit', logging.INFO),
+    ('Page.createIsolatedWorld', -32602, 'No frame for given id found', 'frame_unavailable', logging.INFO),
+    ('Target.createTarget', -32000, 'Failed to open a new tab', 'tab_creation_failed', logging.ERROR),
 ])
-def test_SR_022_protocol_detail_is_logged_before_generic_exception(caplog, code, message, expected_level):
+def test_SR_022_protocol_detail_is_logged_before_generic_exception(caplog, method, code, message, flag, expected_level):
     cdp, _ = transport([{'id':1,'error':{'code':code,'message':message,'data':'bulk-error-marker'}}])
     with caplog.at_level(logging.INFO), pytest.raises(cdp_module._ProtocolError) as caught:
-        cdp.command('DOM.resolveNode', {'text':'bulk-params-marker'})
+        cdp.command(method, {'text':'bulk-params-marker'})
     assert str(caught.value) == 'Browser inspection protocol failed.'
-    assert vars(caught.value) == {'frame_unavailable': False, 'stale': message == 'No node with given id found',
-                                 'no_hit': message == 'No node found at given location'}
-    assert message not in repr(caught.value)
+    assert all(isinstance(value, bool) for value in vars(caught.value).values())
+    assert caught.value.frame_unavailable is (flag == 'frame_unavailable')
+    assert caught.value.stale is (flag == 'stale')
+    assert caught.value.no_hit is (flag == 'no_hit')
+    assert caught.value.tab_creation_failed is (flag == 'tab_creation_failed')
+    public = repr((caught.value, caught.value.args, vars(caught.value)))
+    assert message not in public and str(code) not in public and 'bulk-' not in public
     record, = [r for r in caplog.records if r.name == cdp_module.__name__ and r.exc_info]
     assert record.levelno == expected_level and record.exc_info[1] is caught.value
+    assert f'method={method}' in record.getMessage()
     assert f'protocol_code={code}' in record.getMessage() and message in record.getMessage()
     assert 'response_received=True' in record.getMessage() and 'bulk-' not in caplog.text
 
@@ -98,19 +105,15 @@ def test_SR_022_actual_gate_phases_preserve_result_and_browser_availability(boun
         monkeypatch.setattr(boundary.session, '_execute', fail)
     else:
         monkeypatch.setattr(boundary.session, '_execute', session_module.BrowserSession._execute.__get__(boundary.session))
-        boundary.session._frames = lambda _: session_module._FrameScan({'root':SimpleNamespace(parent=None,session='owned',loader='old',document=1)})
-        boundary.session._document_key = session_module.BrowserSession._document_key
-        boundary.session._command = lambda *_, **__: {}
-        def observe(effect, baseline, inspect, capture, **kwargs):
-            if phase == 'execution':
-                fail()
-            return capture()
-        boundary.session._cdp = SimpleNamespace(observe=observe)
-        boundary.browser.verify_control = lambda: None
+        boundary.session._frames = lambda _, **kwargs: session_module._FrameScan({
+            'root': SimpleNamespace(parent=None, session='owned', loader='old', document=1)})
+        messages = []
+        if phase == 'observation':
+            messages.append({'id': 3, 'sessionId': 'owned', 'result': {'frameId': 'root'}})
+        boundary.session._cdp, _ = page_transport(messages, receive_error=error)
         boundary.session._page = fail
         boundary.session._inspect_snapshot = fail
         boundary.session._snapshot = fail
-        boundary.session._run = lambda operation: operation()
     monkeypatch.setattr(session_module, 'time', SimpleNamespace(monotonic=lambda: 100.0))
     request = {'action':'snapshot','args':{}} if phase == 'explicit_snapshot' else {
         'action':'navigate','args':{'url':'https://bulk-proposal-marker.test/'},'activity':'bulk-activity-marker'}
