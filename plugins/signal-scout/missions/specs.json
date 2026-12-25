@@ -545,6 +545,11 @@
         {
           "layer": "unit",
           "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_MI_041_filtered_response_without_output_stops_review"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
           "test": "test_MI_039_relative_dates_use_utc_review_time_despite_a_conflicting_page_date"
         },
         {
@@ -581,6 +586,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_review_failures.py",
           "test": "test_MI_039_MI_041_invalid_review_cannot_dispatch_or_claim_success"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_039_MI_040_MI_041_malformed_review_retries_only_the_decision"
         },
         {
           "layer": "e2e",
@@ -649,6 +659,11 @@
         {
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_039_MI_040_MI_041_malformed_review_retries_only_the_decision"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
           "test": "test_MI_040_RP_038_correction_failure_preserves_draft_and_counts_round"
         },
         {
@@ -674,7 +689,7 @@
       "id": "MI_041",
       "subfeature": "completion-review",
       "title": "Charge review and follow-up work to the same research allowance",
-      "contract": "Each proposed finish may spend one logical research request on review. Provider attempts use the native transport, retry classification and configured attempt limit. Never spend the finalization reserve on a review. Reject late decisions and preserve the existing cancellation, terminal browser containment and report-only rules. Never review a failed or interrupted conversation.",
+      "contract": "Each proposed finish may spend one logical research request on review. Retry malformed reviewer decisions within the same configured attempt limit as provider failures. Keep the reviewer tool-free. A retry must not repeat browser actions or consume a research correction round. Count each attempt and its reported usage. Identify review failures by a safe category without exposing the response or exception text. If no valid decision arrives, keep the draft unverified. Use the native transport and provider retry classification. Never spend the finalization reserve on a review. Reject late decisions and preserve the existing cancellation, terminal browser containment and report-only rules. Never review a failed or interrupted conversation.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -686,6 +701,11 @@
           "test": "test_MI_041_expiry_revokes_review_retry_without_spending_report_allowance"
         },
         {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_MI_041_filtered_response_without_output_stops_review"
+        },
+        {
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_recovery_model_retries.py",
           "test": "test_MI_036_research_uses_guard_from_actual_registered_plugin"
@@ -694,6 +714,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_review_failures.py",
           "test": "test_MI_039_MI_041_invalid_review_cannot_dispatch_or_claim_success"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_039_MI_040_MI_041_malformed_review_retries_only_the_decision"
         },
         {
           "layer": "e2e",

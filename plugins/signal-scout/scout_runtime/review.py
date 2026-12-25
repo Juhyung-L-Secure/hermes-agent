@@ -3,6 +3,9 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+from uuid import uuid4
+
+from .model_requests import ReviewFailure, review_response
 
 
 _LEADS = {
@@ -99,12 +102,15 @@ def messages(case: ReviewCase):
 def _unique(pairs):
     values = dict(pairs)
     if len(values) != len(pairs):
-        raise ValueError('Duplicate completion decision fields.')
+        raise ReviewFailure('duplicate decision fields', retryable=True)
     return values
 
 
 def parse(raw_text: str, case: ReviewCase) -> Complete | Continue | Partial:
-    value = json.loads(raw_text, object_pairs_hook=_unique)
+    try:
+        value = json.loads(raw_text, object_pairs_hook=_unique)
+    except json.JSONDecodeError:
+        raise ReviewFailure('invalid JSON', retryable=True) from None
     match value:
         case {'verdict': 'complete', 'support': list(support)} if len(value) == 2 and support:
             observed = {item['id']: item['observed'] for item in case.evidence if item['status'] == 'success'}
@@ -113,22 +119,24 @@ def parse(raw_text: str, case: ReviewCase) -> Complete | Continue | Partial:
                     case {'id': key, 'quote': str(quote)} if (len(source) == 2 and type(key) is int
                             and quote.strip() and quote in observed.get(key, '')):
                         continue
-                raise ValueError('Unsupported completion decision.')
+                raise ReviewFailure('unsupported evidence', retryable=True)
             return Complete()
-        case {'gap': str(gap)} if len(value) == 3 and gap.strip() and gap in case.goal:
+        case {'gap': str(gap)} if len(value) == 3:
+            if not gap.strip() or gap not in case.goal:
+                raise ReviewFailure('unrecognized goal excerpt', retryable=True)
             match value:
                 case {'verdict': 'continue', 'lead': str(lead)} if lead in _LEADS:
                     return Continue(gap, lead)
                 case {'verdict': 'partial', 'blocker': str(blocker)} if blocker in _BLOCKERS:
                     return Partial(gap, _BLOCKERS[blocker])
-    raise ValueError('Invalid completion decision.')
+    raise ReviewFailure('invalid decision fields', retryable=True)
 
 
 def _request(agent, case, request_id):
     if agent.api_mode == 'chat_completions':
         return agent._build_api_kwargs(messages(case), tools_for_api=[])
     if agent.api_mode != 'codex_responses':
-        raise ValueError('Unsupported completion review transport.')
+        raise ReviewFailure('unsupported transport')
     from agent.codex_responses_adapter import classify_responses_route
 
     route = classify_responses_route(agent)
@@ -146,37 +154,46 @@ def _request(agent, case, request_id):
 def _answer(agent, response):
     transport = agent._get_transport()
     if agent.api_mode == 'codex_responses':
+        details = getattr(response, 'incomplete_details', None)
+        reason = details.get('reason') if isinstance(details, dict) else getattr(details, 'reason', None)
+        if reason == 'content_filter':
+            raise ReviewFailure('provider refusal')
+        if response.status != 'completed':
+            raise ReviewFailure('incomplete response')
         outputs = [item for item in response.output if item.type != 'reasoning']
-        if (not response.id or response.status != 'completed' or len(outputs) != 1
+        if any(part.type == 'refusal' for item in outputs if item.type == 'message' for part in item.content):
+            raise ReviewFailure('provider refusal')
+        if (not response.id or len(outputs) != 1
                 or outputs[0].type != 'message' or outputs[0].role != 'assistant'
                 or outputs[0].status != 'completed'
                 or any(part.type != 'output_text' for part in outputs[0].content)):
-            raise ValueError('Expected one completed review message.')
+            raise ReviewFailure('unexpected output')
     else:
+        if len(response.choices) != 1:
+            raise ReviewFailure('unexpected output')
         choice, = response.choices
+        if choice.finish_reason == 'content_filter' or choice.message.refusal:
+            raise ReviewFailure('provider refusal')
         if (choice.finish_reason != 'stop' or choice.message.function_call or choice.message.tool_calls
-                or choice.message.role != 'assistant' or choice.message.refusal):
-            raise ValueError('Expected a tool-free completion decision.')
+                or choice.message.role != 'assistant'):
+            raise ReviewFailure('unexpected output')
     answer = transport.normalize_response(response)
     if answer.finish_reason != 'stop' or answer.tool_calls or not isinstance(answer.content, str):
-        raise ValueError('Expected a text completion decision.')
+        raise ReviewFailure('unexpected output')
     return answer.content
 
 
 def review(agent, control, reports, case: ReviewCase, *, max_attempts) -> Complete | Continue | Partial:
-    from uuid import uuid4
-    from .model_requests import review_response
-
     request_id = 'review-' + uuid4().hex
     try:
         if not agent.is_interrupted and control.before_model_request(request_id, research_only=True):
             request = _request(agent, case, request_id)
-            response = review_response(agent, control, reports, request, request_id, max_attempts)
-            if response is not None:
-                decision = parse(_answer(agent, response), case)
-                if not agent.is_interrupted and control.check() == 'research':
-                    return decision
+            decision = review_response(agent, control, reports, request, request_id, max_attempts,
+                                       decode=lambda response: parse(_answer(agent, response), case))
+            if decision is not None and not agent.is_interrupted and control.check() == 'research':
+                return decision
+    except ReviewFailure as failure:
+        return Partial('', f'Completion review failed ({failure.category}).')
     except Exception:
-        # A malformed provider response may contain the whole untrusted review input.
-        return Partial('', 'Completion review returned an invalid decision.')
+        return Partial('', 'Completion review failed internally.')
     return Partial('', 'Completion review unavailable.')

@@ -106,15 +106,19 @@ def test_MI_039_RP_038_native_review_uses_isolated_evidence_and_reports_usage(tm
     assert dashboard['token_usage']['mission'] == {'status': 'reported', 'reported_tokens': total}
 
 
-def test_MI_039_rejects_mixed_tool_and_review(tmp_path, monkeypatch):
+@pytest.mark.parametrize('refusal', [False, True])
+def test_MI_039_rejects_mixed_tool_and_review(tmp_path, monkeypatch, refusal):
     def plan(index, body):
         if index == 1:
             return navigate('schedule')
         if index == 2:
             return ANSWER
-        message = {'role': 'assistant', 'content': approve(1, 1), 'tool_calls': [
-            {'type': 'function', 'id': 'unauthorized', 'function': {
-                'name': 'browser_scout', 'arguments': json.dumps(navigate('purchase'))}}]}
+        message = {'role': 'assistant', 'content': approve(1, 1)}
+        if refusal:
+            message['refusal'] = 'private-refusal'
+        else:
+            message['tool_calls'] = [{'type': 'function', 'id': 'unauthorized', 'function': {
+                'name': 'browser_scout', 'arguments': json.dumps(navigate('purchase'))}}]
         return httpx.Response(200, json={
             'id': 'mixed', 'object': 'chat.completion', 'created': 1, 'model': body['model'],
             'choices': [{'index': 0, 'message': message, 'finish_reason': 'stop'}]})
@@ -125,7 +129,8 @@ def test_MI_039_rejects_mixed_tool_and_review(tmp_path, monkeypatch):
         assert len(wires) == 3 and review_case(wires[-1], 'chat_completions')['draft'] == ANSWER
         assert control.browser.requests == [navigate('schedule')]
         assert result['scout_incomplete'] and 'Unverified draft.' in result['final_response']
-        assert ANSWER in result['final_response'] and 'invalid decision' in control.reason
+        assert ANSWER in result['final_response'] and 'private-refusal' not in result['final_response']
+        assert ('provider refusal' if refusal else 'unexpected output') in control.reason
 
 
 @pytest.mark.parametrize('mode', MODES)

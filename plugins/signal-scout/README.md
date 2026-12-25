@@ -98,6 +98,8 @@ Changing the goal from Discord keeps the same researcher, browser, history and r
 
 The reviewer runs only at an attempted finish. Review and follow-up work share the mission's research limits. `scout_mission.max_review_rounds` allows two additional research rounds by default. Set it to zero to review the first answer without reopening research. A failed review cannot certify an answer. Cancellation and browser containment failures take precedence.
 
+If a review contains invalid JSON, invalid fields or unsupported evidence, Scout asks again with the same draft and observations. These attempts share the `agent.api_max_retries` limit with provider failures. Retrying the review spends no extra research round and repeats no browser action. Scout logs the failure category without the review text. If the attempts run out, Scout labels the draft unverified and reports why the review failed.
+
 Review is a judgment about the available evidence. The separate [Improve Scout workflow](../../.agents/skills/improve-scout/SKILL.md) evaluates benchmark criteria independently.
 
 ## Current proof and open work

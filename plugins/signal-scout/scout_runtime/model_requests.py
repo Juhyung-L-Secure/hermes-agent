@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, replace
 import logging
 import sys
 import threading
+import time
 
 
 logger = logging.getLogger(__name__)
@@ -163,12 +164,39 @@ def register(ctx):
     ctx.register_hook('post_api_request', _on_response)
 
 
-def review_response(agent, control, reports, request, request_id, max_attempts):
-    """Run a single logical review outside the research conversation middleware."""
-    import time
+class ReviewFailure(ValueError):
+    """Only fixed categories may reach logs and reports. The provider can echo page data."""
+
+    def __init__(self, category, *, retryable=False, delay=None):
+        super().__init__(category)
+        self.category = category
+        self.retryable = retryable
+        self.delay = delay
+
+
+def _review_call(agent, control, request, remaining):
     from agent.deadline import run_bounded_sync
     from agent.error_classifier import classify_api_error
-    from agent.retry_utils import jittered_backoff, parse_retry_after_seconds
+    from agent.retry_utils import parse_retry_after_seconds
+
+    try:
+        result = run_bounded_sync(lambda: agent._interruptible_api_call(request), remaining,
+                                  label='scout-completion-review')
+    except Exception as error:
+        failure = classify_api_error(error, provider=agent.provider, model=agent.model)
+        retryable = failure.retryable and not failure.is_auth and not isinstance(error, InterruptedError)
+        delay = parse_retry_after_seconds(getattr(getattr(error, 'response', None), 'headers', None))
+        raise ReviewFailure('provider ' + failure.reason.value, retryable=retryable, delay=delay) from None
+    if result.timed_out:
+        control.require_report('Research time allowance reached during completion review.')
+        agent.interrupt(hard_cancel=True)
+        raise ReviewFailure('research timeout')
+    return result.value
+
+
+def review_response(agent, control, reports, request, request_id, max_attempts, *, decode):
+    """Run one tool-free review. Provider and decision failures spend the same attempts."""
+    from agent.retry_utils import jittered_backoff
 
     for number in range(1, max_attempts + 1):
         remaining = control.remaining_research_seconds()
@@ -177,31 +205,25 @@ def review_response(agent, control, reports, request, request_id, max_attempts):
         key = agent.session_id, request_id, number
         if reports is not None:
             reports.model(key, 'started')
-        delay = None
+        decision = usage = None
         try:
-            result = run_bounded_sync(lambda: agent._interruptible_api_call(request), remaining,
-                                      label='scout-completion-review')
-        except Exception as error:
+            response = _review_call(agent, control, request, remaining)
             if reports is not None:
-                reports.model(key, 'failed')
-            failure = classify_api_error(error, provider=agent.provider, model=agent.model)
-            if not failure.retryable or failure.is_auth or isinstance(error, InterruptedError):
-                return None
-            delay = parse_retry_after_seconds(getattr(getattr(error, 'response', None), 'headers', None))
-        else:
-            if result.timed_out:
-                control.require_report('Research time allowance reached during completion review.')
-                agent.interrupt(hard_cancel=True)
-                if reports is not None:
-                    reports.model(key, 'failed')
-                return None
-            valid = agent._get_transport().validate_response(result.value)
+                usage = agent._usage_summary_for_api_request_hook(response)
+            if not agent._get_transport().validate_response(response):
+                raise ReviewFailure('invalid provider response', retryable=True)
+            decision = decode(response)
+            return decision
+        except ReviewFailure as failure:
+            logger.warning('Scout completion review attempt %s of %s failed (%s).',
+                           number, max_attempts, failure.category)
+            if not failure.retryable or number == max_attempts:
+                raise
+            delay = failure.delay
+        finally:
             if reports is not None:
-                usage = agent._usage_summary_for_api_request_hook(result.value)
-                reports.model(key, 'completed' if valid else 'failed', usage)
-            if valid:
-                return result.value
-        if number == max_attempts or agent.is_interrupted or control.check() != 'research':
+                reports.model(key, 'completed' if decision is not None else 'failed', usage)
+        if agent.is_interrupted or control.check() != 'research':
             return None
         if delay is None:
             delay = jittered_backoff(number, base_delay=2, max_delay=60)

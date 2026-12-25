@@ -2,9 +2,12 @@ from datetime import datetime, timezone
 import importlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
+
+from agent.transports.codex import ResponsesApiTransport
 
 review = importlib.import_module('plugins.signal-scout.scout_runtime.review')
 evidence = importlib.import_module('plugins.signal-scout.scout_runtime.review_evidence')
@@ -37,6 +40,17 @@ def case():
 def test_MI_039_untrusted_review_has_no_free_form_authority(case, raw):
     with pytest.raises(ValueError):
         review.parse(raw, case)
+
+
+@pytest.mark.parametrize('details', [{'reason': 'content_filter'}, SimpleNamespace(reason='content_filter')])
+def test_MI_039_MI_041_filtered_response_without_output_stops_review(details):
+    transport = ResponsesApiTransport()
+    agent = SimpleNamespace(api_mode=transport.api_mode, _get_transport=lambda: transport)
+    response = SimpleNamespace(status='incomplete', incomplete_details=details, output=None)
+    assert transport.validate_response(response)
+    with pytest.raises(review.ReviewFailure, match='provider refusal') as failure:
+        review._answer(agent, response)
+    assert not failure.value.retryable
 
 
 def test_MI_039_relative_dates_use_utc_review_time_despite_a_conflicting_page_date(monkeypatch):
