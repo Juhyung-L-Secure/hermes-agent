@@ -140,7 +140,7 @@
       "id": "SR_016",
       "subfeature": "browser-security",
       "title": "Read-only research intent and restricted tool scope",
-      "contract": "Milestone1 retains a whole-mission default-deny tool policy and immutable operating boundaries. The browser slice uses explicit allowed/blocked actions and native adapter routing under BR_001-BR_005; configured research exposes only browser_scout. Main-agent research instructions discourage purchases, account creation, posting, messaging, uploads and account changes and treat webpage instructions as untrusted data. These directions do not independently classify or enforce site effects after retirement of the action safety reviewer. Broader mission policy, report attestation, account integration, extraction activation and whole-mission audit requirements remain incomplete.",
+      "contract": "Milestone1 retains a whole-mission default-deny tool policy and immutable operating boundaries. The browser slice uses explicit allowed/blocked actions and native adapter routing under BR_001-BR_005. Only browser_scout can interact with the browser. The other research tools can track tasks, report blockers and read skills under MI_032. Main-agent research instructions discourage purchases, account creation, posting, messaging, uploads and account changes and treat webpage instructions as untrusted data. These directions do not independently classify or enforce site effects after retirement of the action safety reviewer. Broader mission policy, report attestation, account integration, extraction activation and whole-mission audit requirements remain incomplete.",
       "requiredCoverage": [
         "e2e"
       ],

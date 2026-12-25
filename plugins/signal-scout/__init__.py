@@ -40,4 +40,5 @@ def register(ctx):
     browser_tools.register(ctx)
     model_requests.register(ctx)
     reporting.register(ctx)
-    ctx.register_skill("browser-research", Path(__file__).parent / "skills/browser-research/SKILL.md")
+    for path in sorted(Path(__file__).parent.glob("skills/*/SKILL.md")):
+        ctx.register_skill(path.parent.name, path)

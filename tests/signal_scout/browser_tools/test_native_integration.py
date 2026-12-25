@@ -111,7 +111,9 @@ def plan(index,kwargs):
     assert initial[0].endswith('Research controlled startup rice.')
     assert action_reference not in kwargs['messages'][0]['content']
     assert guide not in kwargs['messages'][0]['content']
-    assert {item['function']['name'] for item in kwargs['tools']}=={'browser_scout','scout_report_blocker','todo_list'}
+    assert {item['function']['name'] for item in kwargs['tools']} == {
+        'browser_scout', 'scout_report_blocker', 'todo_list', 'skills_list', 'skill_view',
+    }
     assert get_plugin_manager()._plugins['signal-scout'].module.browser_tools is adapter
     assert adapter._binding.action_reference() is loaded[0]
     return response(content=draft)

@@ -60,6 +60,16 @@ Embedded checker, SC_001 through SC_006, and one-off migration helper retired. [
 
 Foreground research loads Scout's shared [role](ROLE.md), the complete browser-research skill, and the browser action reference before resolving the model provider. The role defines Scout's identity and its browser, task list, and reporting responsibilities. It stays fixed in the system instructions. The research guide and action reference stay in conversation context.
 
+Hermes includes the names and descriptions of available skills in the system instructions, including after compaction. Scout can call `skills_list` to see the catalog and `skill_view` with a full name such as `signal-scout:cookie-consent` to read the procedure. It can reopen a guide if the conversation summary omits the details. Scout cannot edit skills.
+
+| When Scout encounters | Guidance |
+| --- | --- |
+| [A cookie banner](skills/cookie-consent/SKILL.md) | Reject optional cookies. |
+| [A required sign-in](skills/login-required/SKILL.md) | Leave sign-in to the user on the site and report any work that needs access. |
+| [A CAPTCHA](skills/captcha/SKILL.md) | Try another permitted source or report the block. Never ask a person to complete the challenge. |
+
+To add a behavior, create `skills/<name>/SKILL.md` with a matching `name` and a short `description` of when to use it. Put the procedure in the body. Rebuild the Scout image and start a new mission. The plugin registers each packaged skill at startup.
+
 The mission enables Hermes's native `todo_list` tool so Scout can maintain its task list. The periodic dashboard and final report show the latest accepted task descriptions and statuses. The optional [Discord controller](../../docker/signal-scout/README.md#control-a-mission-from-discord) also renders changes as a live task board.
 
 `scout_runtime.research_context.ResearchContext` owns this live conversation. Its `turn(text)` passes the actual user text unchanged to the native loop and retains the returned native history for later turns. User amendments, cancellation and replacement remain actual user messages. Scout does not reconstruct old requests as fresh commands. Native history stays free of the projected guide, and no durable mission resume engine is added.

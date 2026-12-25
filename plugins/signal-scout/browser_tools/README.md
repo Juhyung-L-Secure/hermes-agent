@@ -26,7 +26,7 @@ Scope exit marks binding inactive, closes exact session, then releases binding. 
 
 Binding must use module loaded by native plugin discovery. Importing another namespace creates another Python module and cannot bind registered handler. No binding-dependent `check_fn` changes tool discovery. Handler checks binding per call. Hermes can normalize the spelling of `browser_scout`. It rejects unavailable tools such as `browser_exec` before dispatch.
 
-Foreground research selects `browser_scout`, `scout_report_blocker`, and Hermes's native `todo_list`. The latter two tools update mission reporting and planning. Browser effects go through `browser_scout`. The tool schema and system role stay fixed. Ordinary calls and retries preserve the guide and reference until adopted compaction replaces them.
+Only `browser_scout` can interact with the page. The researcher can also track work with `todo_list`, report obstacles with `scout_report_blocker`, and read [behavior guides](../README.md#research-guidance-lifecycle) with `skills_list` and `skill_view`. The tool schema and system role stay fixed. Ordinary calls and retries preserve the guide and reference until adopted compaction replaces them.
 
 ## Requests and outcomes
 

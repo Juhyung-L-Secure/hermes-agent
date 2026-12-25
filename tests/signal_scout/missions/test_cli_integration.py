@@ -63,7 +63,7 @@ print('bounded-bootstrap-alarm-verified')
 
 
 def test_MI_032_MI_033_MI_034_MI_035_actual_cli_native_success_retry_and_verbose(cli_stack, tmp_path):
-    """SR_023 SR_024 MI_039"""
+    """SR_023 SR_024 MI_039 MI_045"""
     stack, command, counts, baseline = cli_stack
     before = helper_state(stack)
     effects = counts().get("cli-effects", 0)

@@ -270,6 +270,10 @@ class MissionReports:
         original = getattr(self.console, name)
 
         def receive(identifier, tool_name, args, result=None):
+            if tool_name in {'skills_list', 'skill_view'}:
+                if name == 'tool_start':
+                    self.console.progress('Scout skill lookup %s.', tool_name)
+                return
             if tool_name == 'todo':
                 tool_name = 'todo_list'
             value = tool_result(result) if name == 'tool_complete' else None

@@ -165,9 +165,12 @@ def _send(self, request, **kwargs):
         return _reply(request, body, [_message(json.dumps(decision))])
     _main_calls += 1
     names = {item["name"] for item in body["tools"]}
-    assert names == {"browser_scout", "scout_report_blocker", "todo_list"}, names
+    assert names == {"browser_scout", "scout_report_blocker", "todo_list", "skills_list", "skill_view"}, names
     if _main_calls == 1:
         assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0), "Research inherited a process alarm"
+        index = body["instructions"].partition("<available_skills>")[2].partition("</available_skills>")[0]
+        for skill in ("browser-research", "cookie-consent", "login-required", "captcha"):
+            assert f"signal-scout:{skill}: " in index, skill
         initial = json.dumps(body["input"], ensure_ascii=False)
         for scenario in ("success", "exhaust", "fatal", "interrupted", "blocked", "cancel", "headed",
                          "startupfail", "budgetsuccess", "budgetexhaust", "reporting", "control"):

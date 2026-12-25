@@ -7,7 +7,7 @@
       "id": "BR_001",
       "subfeature": "native-browser-routing",
       "title": "Separate native discovery and restricted conversation surface",
-      "contract": "Native plugin discovery registers exactly browser_scout in the separate signal_scout_browser toolset, without a scout_browser alias. Existing signal_scout status exposure, bootstrap selection and readiness remain unchanged. A browser research conversation selects browser_scout, scoped blocker reporting and native todo. Status is available only when explicitly selected. The planning and reporting tools have no browser effects; native browser, terminal, arbitrary code/JavaScript/file, uploads, MCP, messaging, delegation and scheduling supply no alternative execution route. Unavailable names cannot invoke their native handlers; existing native name repair can reach only the same bound browser_scout gate, which rejects invalid raw-executor arguments. Tool schema and system prompt stay stable during each conversation; registration does not override a built-in or modify Hermes core.",
+      "contract": "Native plugin discovery registers exactly browser_scout in the separate signal_scout_browser toolset, without a scout_browser alias. Existing signal_scout status exposure, bootstrap selection and readiness remain unchanged. A browser research conversation selects browser_scout, scoped blocker reporting, native todo and read-only skill discovery and viewing. Status is available only when explicitly selected. Planning, reporting and reading skills have no browser effects. Native browser, terminal, arbitrary code/JavaScript/file, skill editing, uploads, MCP, messaging, delegation and scheduling supply no alternative execution route. Unavailable names cannot invoke their native handlers; existing native name repair can reach only the same bound browser_scout gate, which rejects invalid raw-executor arguments. Tool schema and system prompt stay stable during each conversation; registration does not override a built-in or modify Hermes core.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -22,6 +22,11 @@
           "layer": "unit",
           "file": "tests/signal_scout/browser_tools/test_adapter.py",
           "test": "test_BR_001_native_model_loop_refuses_alternate_execution_routes"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_MI_045_BR_001_native_read_only_skills_survive_compaction"
         },
         {
           "layer": "e2e",

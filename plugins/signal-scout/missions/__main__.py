@@ -17,10 +17,29 @@ from ..scout_runtime.settings import load_settings
 from ..scout_runtime.runtime_logging import configure_logging
 
 
+def research_agent(**kwargs):
+    from run_agent import AIAgent
+
+    allowed = frozenset({"browser_scout", "scout_report_blocker", "todo_list", "skills_list", "skill_view"})
+
+    class ResearchAgent(AIAgent):
+        """Hermes republishes both fields on compaction and snapshots them in vars(agent) for rollback."""
+
+        def __setattr__(self, name, value):
+            if name == "tools":
+                value = [tool for tool in value if tool["function"]["name"] in allowed]
+            elif name == "valid_tool_names":
+                # Hermes also reports newly available tools from this same set.
+                value.intersection_update(allowed)
+            super().__setattr__(name, value)
+
+    return ResearchAgent(
+        enabled_toolsets=["signal_scout_browser", "signal_scout_reporting", "todo", "skills"], **kwargs)
+
+
 def research(request, config, console, *, delivery=None):
     from hermes_cli.plugins import discover_plugins, get_plugin_manager
     from hermes_cli.runtime_provider import resolve_runtime_provider
-    from run_agent import AIAgent
     from ..scout_runtime.browser.owner import Browser
 
     discover_plugins()
@@ -37,10 +56,9 @@ def research(request, config, console, *, delivery=None):
         cancelled = False
         try:
             runtime = resolve_runtime_provider(requested=provider, target_model=model)
-            agent = AIAgent(model=model, provider=provider, requested_provider=provider,
+            agent = research_agent(model=model, provider=provider, requested_provider=provider,
                 api_mode=runtime["api_mode"], base_url=runtime["base_url"], api_key=runtime["api_key"],
                 credential_pool=runtime.get("credential_pool"),
-                enabled_toolsets=["signal_scout_browser", "signal_scout_reporting", "todo"],
                 reasoning_config={"effort": config["agent"]["reasoning_effort"]},
                 max_iterations=config["scout_mission"]["research_model_requests"] + config["scout_mission"]["finalization_model_requests"],
                 run_budget_seconds=0, fallback_model=[], quiet_mode=True, save_trajectories=False,

@@ -216,7 +216,8 @@ def send(self, request, **kwargs):
         decision = {'verdict': 'complete', 'support': [{'id': final['id'], 'quote': 'Observed final source'}]}
         return _reply(request, body, [_message(json.dumps(decision))])
     with _lock:
-        assert {tool['name'] for tool in body['tools']} == {'browser_scout', 'scout_report_blocker', 'todo_list'}
+        assert {tool['name'] for tool in body['tools']} == {
+            'browser_scout', 'scout_report_blocker', 'todo_list', 'skills_list', 'skill_view'}
         step = MAIN[_main_calls]
         _main_calls += 1
     observe('response-start', step=step.name, delay=step.delay, expected=step.expected, **state())

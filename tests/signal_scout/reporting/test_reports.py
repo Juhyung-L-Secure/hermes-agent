@@ -239,6 +239,23 @@ def test_MI_033_unavailable_feedback_and_multimodal_browser_result(reporting, na
     assert 'data:image/' not in stream.getvalue() + (reports.directory / 'report.json').read_text()
 
 
+@pytest.mark.parametrize('tool_name, args, result', [
+    ('skills_list', {}, {'success': True, 'skills': [{'name': 'private-guide'}]}),
+    ('skill_view', {'name': 'private-guide'}, {'success': True, 'content': 'private-guide instructions'}),
+])
+def test_MI_033_MI_045_skill_lookups_are_not_browser_results(reporting, tool_name, args, result):
+    stream = StringIO()
+    console = importlib.import_module('plugins.signal-scout.missions.console').MissionConsole({}, stream=stream)
+    with reporting.MissionReports('Rice.', settings(interval_seconds=30), console) as reports:
+        reports.callback('tool_start')('lookup', tool_name, args)
+        started = stream.getvalue()
+        assert tool_name in started
+        reports.callback('tool_complete')('lookup', tool_name, args, json.dumps(result))
+        assert stream.getvalue() == started
+        assert reports.finish('completed')
+    assert 'private-guide' not in stream.getvalue() + (reports.directory / 'report.json').read_text()
+
+
 def test_RP_034_RP_035_normal_page_conditions_not_technical_failures(reporting):
     console = Console()
     with reporting.MissionReports('Rice.', settings(interval_seconds=30), console) as reports:

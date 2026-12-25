@@ -97,6 +97,7 @@ def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(na
     from contextlib import nullcontext
     from types import SimpleNamespace
     from hermes_cli.plugins import get_plugin_manager
+    from tools.schemas import get_tool_definitions
     from tools.todo_tool import TodoStore
     import hermes_cli.runtime_provider
     import run_agent
@@ -120,10 +121,12 @@ def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(na
         session=lambda: gate, observe_selected_page=lambda _timeout: {'url': None})))
     class Agent:
         session_id = 'fixture-agent'
-        valid_tool_names = {"browser_scout"}
         run_budget_seconds = None
-        def __init__(self, **kwargs):
-            captured["options"] = kwargs
+        def __init__(self, *, enabled_toolsets, **kwargs):
+            definitions = get_tool_definitions(enabled_toolsets=enabled_toolsets, quiet_mode=True)
+            self.tools = definitions
+            self.valid_tool_names = {tool["function"]["name"] for tool in definitions}
+            captured["agent"] = self
             self._todo_store = TodoStore()
             reference_path.unlink()
         def interrupt(self, **kwargs):
@@ -156,7 +159,9 @@ def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(na
         "data": {**result["data"], "action_reference": guide},
     }
     assert captured["closed"] and gate.closed
-    assert set(captured["options"]["enabled_toolsets"]) == {"signal_scout_browser", "signal_scout_reporting", "todo"}
+    agent = captured["agent"]
+    assert {tool["function"]["name"] for tool in agent.tools} == agent.valid_tool_names == {
+        "browser_scout", "scout_report_blocker", "todo_list", "skills_list", "skill_view"}
 
 
 def test_MI_034_native_console_preserves_saved_handlers_levels_redaction_and_traceback(tmp_path):

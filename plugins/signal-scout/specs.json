@@ -7,7 +7,7 @@
       "id": "IN_001",
       "subfeature": "integration",
       "title": "Hermes extension boundary",
-      "contract": "Signal Scout runtime code is confined to the self-contained plugins/signal-scout directory. It registers one model tool, one operator CLI command, and one explicit plugin skill through supported PluginContext APIs, with lifecycle integration through supported hooks and middleware. Installing, disabling, or removing Signal Scout requires no Signal Scout-specific change to a Hermes core file.",
+      "contract": "Signal Scout runtime code is confined to the self-contained plugins/signal-scout directory. It registers its model tools, operator CLI command and discoverable read-only skills through supported PluginContext APIs, with lifecycle integration through supported hooks and middleware. Installing, disabling, or removing Signal Scout requires no Signal Scout-specific change to a Hermes core file.",
       "requiredCoverage": [
         "e2e"
       ],

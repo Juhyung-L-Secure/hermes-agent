@@ -34,7 +34,6 @@ def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_p
     monkeypatch.setenv('HERMES_HOME', str(home))
     monkeypatch.setattr(Path, 'home', lambda: tmp_path)
     from openai import OpenAI
-    from run_agent import AIAgent
     from persistence_assembly import open_persistence, profile_scope
     from hermes_cli.plugins import discover_plugins, get_plugin_manager
 
@@ -114,6 +113,7 @@ def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_p
          open_persistence(profile_scope(home=home)) as db:
         discover_plugins()
         plugin = get_plugin_manager()._plugins['signal-scout'].module
+        runner = importlib.import_module('plugins.signal-scout.missions.__main__')
         research = plugin.research_context.ResearchContext()
         if database_fault:
             def fail_write(*_args, **_kwargs):
@@ -123,10 +123,9 @@ def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_p
             else:
                 monkeypatch.setattr(db.lineage, 'publish_compression_child', fail_write)
         provider = 'openai-codex' if mode == 'codex_responses' else 'openrouter'
-        agent = AIAgent(api_key='e30.eyJleHAiOjQxMDI0NDQ4MDB9.offline',
+        agent = runner.research_agent(api_key='e30.eyJleHAiOjQxMDI0NDQ4MDB9.offline',
             base_url='https://chatgpt.com/backend-api/codex' if mode == 'codex_responses' else 'https://openrouter.ai/api/v1',
             provider=provider, requested_provider=provider, api_mode=mode, model='gpt-5.6-luna',
-            enabled_toolsets=['signal_scout_browser', *(['todo'] if observe_page is not None else [])],
             max_iterations=35, fallback_model=[], quiet_mode=True,
             save_trajectories=False, skip_context_files=True, skip_memory=True, skip_background_review=True,
             tool_start_callback=reports.callback('tool_start') if reports else None,
@@ -239,6 +238,81 @@ def assert_tool_pairs(request, mode):
                 assert item['tool_call_id'] in pending
                 pending.remove(item['tool_call_id'])
     assert pending == set()
+
+
+@pytest.mark.parametrize('mode', ['codex_responses', 'chat_completions'])
+@pytest.mark.parametrize('in_place', [True, False])
+def test_MI_045_BR_001_native_read_only_skills_survive_compaction(tmp_path, monkeypatch, mode, in_place):
+    root = Path(__file__).resolve().parents[3] / 'plugins/signal-scout/skills'
+    optional = ['signal-scout:cookie-consent', 'signal-scout:login-required', 'signal-scout:captcha']
+    descriptions, bodies = {}, {}
+    for name in ['signal-scout:browser-research', *optional]:
+        source = (root / name.split(':')[1] / 'SKILL.md').read_text()
+        _, header, body = source.split('---', 2)
+        descriptions[name] = yaml.safe_load(header)['description']
+        bodies[name] = body.strip()
+        assert descriptions[name] and bodies[name]
+    boundaries = []
+    edit = 'skill_manage', {'action': 'create', 'name': 'unrequested', 'content': 'Unexpected guide.'}
+
+    def plan(index, _body):
+        if index == 1:
+            return 'skills_list', {}
+        if index <= len(optional) + 1:
+            return 'skill_view', {'name': optional[index - 2]}
+        if index == len(optional) + 2:
+            return edit
+        if not boundaries:
+            assert index <= 18, 'No native compaction after reading the guides and browsing'
+            return {'action': 'navigate', 'args': {'url': 'https://example.test/' + str(index)}}
+        if index == boundaries[0] + 1:
+            return 'skill_view', {'name': optional[0]}
+        if index == boundaries[0] + 2:
+            return edit
+        return 'Read-only research complete.'
+
+    with native_research(tmp_path, monkeypatch, plan, mode=mode, in_place=in_place, threshold_tokens=52000,
+                         on_compress=lambda _, position: boundaries.append(position)) as (
+            research, _agent, wires, _events, summaries, _control), patch('tools.skill_manager_tool.skill_manage') as manage:
+        result = research.turn('Research public sources.')
+        assert result['completed'] and result['final_response'] == 'Read-only research complete.'
+        manage.assert_not_called()
+    assert summaries and len(boundaries) == 1
+    boundary, = boundaries
+    previous = content(wires[boundary - 1], mode)
+    assert content(wires[boundary], mode)[:len(previous)] != previous
+    assert {tool.get('function', tool)['name'] for tool in wires[0]['tools']} == {
+        'browser_scout', 'scout_report_blocker', 'todo_list', 'skills_list', 'skill_view'}
+    for wire in wires:
+        assert_tool_pairs(wire, mode)
+        assert wire['tools'] == wires[0]['tools']
+    for wire in (wires[0], wires[boundary]):
+        system = wire.get('instructions') or wire['messages'][0]['content']
+        index = system.partition('<available_skills>')[2].partition('</available_skills>')[0]
+        for name, description in descriptions.items():
+            assert f'{name}: {description}' in index
+        users = [text for role, _, text in research_texts(wire, mode) if role == 'user']
+        assert sum(text.count(research._good.guide) for text in users) == 1
+        assert sum(text.count(research.action_reference) for text in users) == 1
+        for name in optional:
+            assert bodies[name].splitlines()[0] not in json.dumps(wire)
+
+    def reply(number):
+        item = content(wires[number], mode)[-1]
+        assert item.get('call_id', item.get('tool_call_id')) == f'call_{number}'
+        return item.get('output', item.get('content'))
+
+    listing = json.loads(reply(1))
+    assert listing['success']
+    catalog = {row['name']: row['description'] for row in listing['skills']}
+    assert descriptions.items() <= catalog.items()
+    for number, name in [*enumerate(optional, start=2), (boundary + 1, optional[0])]:
+        # Hermes can append a repeat-result warning when a skill is reopened.
+        view, _ = json.JSONDecoder().raw_decode(reply(number))
+        assert view['success'] and view['name'] == name and bodies[name] in view['content']
+        assert all(bodies[other] not in view['content'] for other in optional if other != name)
+    for number in (len(optional) + 2, boundary + 2):
+        assert "Tool 'skill_manage' does not exist" in reply(number)
 
 
 @pytest.mark.parametrize('mode', ['codex_responses', 'chat_completions'])
