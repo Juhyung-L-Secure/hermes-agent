@@ -41,6 +41,7 @@ class RequestAuthority:
     phase: str = 'preparation'
     started: bool = False
     action_acknowledged: bool = False
+    inherited_press: bool = False
     commands: list[CommandTicket] = field(default_factory=list)
     sealed: RequestFacts | None = None
     contained: bool = True
@@ -86,7 +87,7 @@ class RequestAuthority:
     def facts(self):
         with self.gate:
             return self.sealed.effects if self.sealed is not None else EffectFacts(tuple(self.commands), self.phase, self.started,
-                                             self.action_acknowledged)
+                                             self.action_acknowledged, self.inherited_press)
 
     def operation_facts(self):
         with self.gate:
@@ -313,6 +314,8 @@ class BrowserRequests:
             if self.active is not authority or self.closed:
                 raise RequestRevoked('Browser connection admission revoked.')
             if self.idle is None:
+                if authority.inherited_press:
+                    raise ControlUnavailable('Held mouse connection is unavailable.')
                 return
             generation, connection = self.idle
             if generation != private._browser.generation:
@@ -371,16 +374,45 @@ class BrowserRequests:
                 and private._browser.settings['scout_recovery']['strategy'] != 'reconnect'
                 and self.replacements_remaining > 0 and self._remaining_repair() > 0)
 
+    def _can_reuse(self, private, authority):
+        return (not authority.revoked.is_set() and authority.lifecycle_settled()
+                and not self.closed and self.use is BrowserUse.READY
+                and not self.replacement_required
+                and private._browser.generation == self.session._browser.generation
+                and private._cdp is not None and private._cdp.reusable)
+
+    def _accept_view(self, private, authority, result, effects):
+        root = self.session
+        if authority.generation < root._browser.generation:
+            root._view = None
+            return replace(effects, inherited_press=False)
+        if (result['status'] == 'rejected' and not effects.commands and self.idle is not None
+                and not authority.revoked.is_set() and not self.closed):
+            return replace(effects, continued_press=effects.inherited_press)
+        root._view = None
+        correctable = result['data'].get('error', {}).get('kind') == 'point_unavailable'
+        if ((result['status'] != 'success' and not correctable) or private._view is None
+                or not self._can_reuse(private, authority)
+                or authority.secondary_facts() or private._selected in authority.renderer_issues):
+            return effects
+        if private._view.held is not None:
+            if all(command.acknowledged for command in effects.mutations):
+                root._view = private._view
+                return replace(effects, continued_press=True)
+        elif not effects.mutations:
+            root._view = private._view
+        return effects
+
     def _decision(self, private, authority, result):
         failure = result['data'].get('failure', {})
         recovery = result['data'].get('recovery', {})
-        effects = authority.operation_facts()
         facts = authority.snapshot(authority.primary_kind or failure.get('kind'))
+        effects = self._accept_view(private, authority, result, facts.effects)
         self.replacement_required |= effects.unresolved_input
         restart = self._restart_available(private) and not recovery.get('restart_denied')
         restored = (not self.replacement_required and (
             recovery.get('kind') in {'reconnected', 'restarted', 'fresh_tab'} or 'responsive_target_id' in recovery))
-        facts = replace(facts, restored=restored, restart_available=restart,
+        facts = replace(facts, effects=effects, restored=restored, restart_available=restart,
                         closed=self.closed or bool(result['data'].get('closed')))
         decision = decide(facts, self.use)
         self.use = decision.browser_use
@@ -391,6 +423,16 @@ class BrowserRequests:
                            'secondary_failures': list(facts.secondary)}}
         if decision.mission == 'stop':
             return {**result, 'status': 'fatal', 'reason': 'Browser execution containment failed.', 'data': data}
+        if effects.unresolved_input and result['status'] == 'rejected' and not facts.closed:
+            return {**result, 'reason': 'The held viewport changed. An owned restart is required.', 'data': data}
+        if effects.unresolved_input and result['status'] == 'success' and not facts.closed:
+            return private._result('incomplete', 'Mouse hold could not be confirmed. An owned restart is required.',
+                                   started=effects.started, data={'operation': data['operation'], 'triage': data['triage']})
+        page = data.get('page_observation')
+        if (self.session._view is None and result['status'] == 'success'
+                and ('viewport' in data or page is not None and page.viewport is not None)):
+            return private._result('incomplete', 'The viewport is unavailable. Take a fresh screenshot.',
+                                   started=effects.started, data={'operation': data['operation'], 'triage': data['triage']})
         return {**result, 'data': data}
 
     def _finish(self, private, authority, result, *, on_terminal=None):
@@ -462,7 +504,8 @@ class BrowserRequests:
                 if self.active.generation == root._browser.generation:
                     self._finish(root, self.active, self.active.feedback())
                 self.abandoned.append(self.active)
-            authority = RequestAuthority(call_id or uuid.uuid4().hex, generation=root._browser.generation)
+            authority = RequestAuthority(call_id or uuid.uuid4().hex, generation=root._browser.generation,
+                inherited_press=root._view is not None and root._view.held is not None)
             self.active = authority
         private = self._fork(root, authority)
 
@@ -622,11 +665,7 @@ class BrowserRequests:
                     if authority not in self.abandoned:
                         self.abandoned.append(authority)
                     self._settle_lifecycle()
-                    if (not authority.revoked.is_set() and authority.lifecycle_settled()
-                            and not self.closed and self.use is BrowserUse.READY
-                            and not self.replacement_required
-                            and private._browser.generation == root._browser.generation
-                            and private._cdp is not None and private._cdp.reusable):
+                    if self._can_reuse(private, authority):
                         connection = private._cdp.release()
                         authority.complete()
                         private._cdp = None
@@ -682,6 +721,9 @@ class BrowserRequests:
         return result
 
     def _handle_crash(self, private, authority):
+        if authority.inherited_press:
+            return private._result('incomplete', 'The tab crashed during a mouse hold. An owned restart is required.',
+                                   data={'failure': {'kind': 'renderer_crash'}})
         if private._browser.recovery is not None:
             result = self._owner_status(private, authority)
             if result is not None:
@@ -702,6 +744,8 @@ class BrowserRequests:
             if result is not None:
                 return result
         if self.unavailable_page == (private._browser.generation, private._selected):
+            if authority.inherited_press:
+                return private._result('incomplete', 'Selected page is unavailable during a mouse hold.')
             return private._result('success', data={'page_observation': PageObservation(note=UNAVAILABLE)})
         self._borrow(private, authority)
         refs = dict(private._refs)
@@ -925,7 +969,7 @@ class BrowserRequests:
                 unavailable = failed or private._result('incomplete', 'Owned browser unavailable.',
                     data={'failure': {'kind': 'control_lost'}, 'recovery': {'kind': 'unavailable'}})
                 if (response['generation'] == browser.generation and response['reason'] is None
-                        and not self.remote_pending and not self.replacement_required):
+                        and not self.remote_pending and not self.replacement_required and not authority.inherited_press):
                     if purpose == 'request':
                         return self._replace_failed(private, authority, unavailable, status=response)
                     if purpose == 'observation' and self._restart_available(private):
@@ -938,7 +982,7 @@ class BrowserRequests:
             if failed is not None:
                 return failed
             if response['status'] == 'ready':
-                if purpose == 'observation':
+                if purpose == 'observation' or authority.inherited_press:
                     return private._result('incomplete', 'Owned browser generation changed.')
                 return self._restart(private, authority, owned=response['owned'])
             if response['status'] == 'busy':

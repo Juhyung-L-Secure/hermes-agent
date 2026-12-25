@@ -14,6 +14,14 @@ _OBSERVER = r'''
     const id = `${Date.now()}:${Math.random()}`;
     let occurrence = 0;
     let sequence = 0;
+    let viewportVersion = 0;
+    const invalidate = () => ++viewportVersion;
+    addEventListener('scroll', invalidate, true);
+    addEventListener('resize', invalidate);
+    visualViewport?.addEventListener('scroll', invalidate);
+    visualViewport?.addEventListener('resize', invalidate);
+    document.addEventListener('visibilitychange', invalidate);
+    globalThis.__scoutView = () => [id, occurrence, viewportVersion];
     const compact = text => (text || '').trim().replace(/\s+/g, ' ').slice(0, 160);
     const describe = node => {
         if (node.nodeType === Node.TEXT_NODE) {
@@ -76,6 +84,7 @@ class PageObservation:
     changes: tuple[str, ...] = ()
     note: str | None = None
     failure: dict | None = None
+    viewport: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -113,9 +122,7 @@ def _root(session, target):
     return key, frames[key.frame]
 
 
-def collect_page(session):
-    target = session._selected
-    key, root = _root(session, target)
+def enroll(session, root):
     scripts = session._cdp._connection.observers
     if root.session not in scripts:
         session._command('Page.enable', session=root.session)
@@ -124,6 +131,11 @@ def collect_page(session):
         }, root.session, intent=Intent.READ)
         scripts.add(root.session)
 
+
+def collect_page(session):
+    target = session._selected
+    key, root = _root(session, target)
+    enroll(session, root)
     identity, sequence, records, blank = _read(session, root)
     document = _Document(session._browser.generation, target, key, identity)
     cursor = session._page_cursor
@@ -142,7 +154,7 @@ def collect_page(session):
             raise BrowserFailure('Selected page is changing.')
         if not unchanged and session._permissions.get('screenshot') == 'allowed':
             try:
-                png = session._capture(root)
+                png = session._capture(root, key)
             except (OwnershipFailure, RequestRevoked):
                 raise
             except Exception:
@@ -162,7 +174,9 @@ def collect_page(session):
     final_key, final_root = _root(session, target)
     if final_key != key or _read(session, final_root)[0] != identity:
         raise BrowserFailure('Selected page changed during observation.')
+    if session._view is not None and session._view.held is not None:
+        session._view.verify(session, current=(final_key, final_root))
     session._page_cursor = _Cursor(document, sequence)
     if snapshot is not None or changes or note:
-        return PageObservation(snapshot, png, changes, note)
+        return PageObservation(snapshot, png, changes, note, viewport=session._view.public() if png else None)
     return None

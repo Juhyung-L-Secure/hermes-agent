@@ -1,3 +1,20 @@
+# Use viewport screenshots for mouse input
+
+Scout needs to operate visible controls such as a drawing surface that have no useful element reference. The user wants these six actions grouped as vision actions and requires a screenshot first. Keep the existing browser tool, reference clicks, keyboard, scroll, screenshot and compact snapshot intact. No new browser service, model call, site-specific behavior or Hermes core change is needed.
+
+## How a gesture works
+
+- An automatic navigation screenshot or an explicit screenshot supplies the viewport image, its pixel width and height and a view ID. A text snapshot cannot authorize a gesture. Omit the ID when the model receives only text, including after a provider rejects image input. Prefer an element reference when it identifies the control.
+- Use the ID with one gesture. The pixel origin is the top left of the PNG. Supply `view,x,y` for `mouse_move_xy`, `mouse_click_xy` and `mouse_down`. For `mouse_drag_xy` add `to_x,to_y`. For `mouse_wheel` add signed `delta_x,delta_y` in CSS pixels. Use `mouse_up` with `view` to release at the last confirmed position. Fields follow the tool's existing string convention. Use the primary button.
+- As engineering defaults, enable each action in the shipped policy and keep missing permissions blocked. Require screenshot permission and respect click and scroll restrictions. Require permission to release before starting a hold. Reuse the image only for moves and release during that hold. A new gesture needs a fresh screenshot. A rejected proposal that sends no input can be corrected.
+- Verify the selected document and visible viewport before acting. Scale PNG pixels to browser coordinates. A moving page can still change what is under a point. Prefer observed element clicks for identity-sensitive actions. Never replay an interrupted gesture or silently release on a different page.
+
+## Implementation and checks
+
+Follow [browser action specs](plugins/signal-scout/browser_tools/specs.json) AG_011 and AG_012 alongside AG_001, AG_002, AG_006, AG_008, AG_010, BR_003 and BR_008. First check that the tool accepts a well-formed proposal and rejects missing evidence or invalid pixels before input. Wire both screenshot delivery paths to the same view identity. Carry acknowledged holds across accepted requests and include the incoming press in interruption handling. Verify the lifecycle with fault injection and exercise trusted events and visible effects on a controlled page in Chromium, including scaled screenshots. Run existing browser and observation regressions and check all linked tests separately.
+
+The browser fixture checks scaling against the PNG and the actual mouse events Chrome delivers. A separate retry test checks the outgoing requests when a provider drops image support.
+
 # Control a Scout mission from Discord
 
 Run one opt-in controller alongside the existing foreground launcher. In AI Lab, anyone who can use the configured channel can start, stop or redirect research and see the current tasks. The operator chose channel access without a separate role or user list. The existing command line, saved reports and periodic and final Discord delivery remain available independently.

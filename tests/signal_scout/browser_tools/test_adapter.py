@@ -33,20 +33,28 @@ def test_BR_006_required_reference_load_fails_closed(native_plugin, monkeypatch,
 
 
 def test_BR_006_reference_examples_match_registered_schema_and_real_validator(native_plugin):
+    """AG_011"""
+    from tools.schemas import get_tool_definitions
+
     grammar = importlib.import_module("plugins.signal-scout.scout_runtime.browser.request")
-    actions = importlib.import_module("plugins.signal-scout.scout_runtime.actions").ACTION_FIELDS
+    vocabulary = importlib.import_module("plugins.signal-scout.scout_runtime.actions")
+    actions = vocabulary.ACTION_FIELDS
     permissions = {action: "allowed" for action in actions}
     reference = native_plugin.load_action_reference()
     examples = [json.loads(block) for block in re.findall(r"```json\n(.*?)\n```", reference, re.S)]
     example_actions = [example["action"] for example in examples]
     assert len(example_actions) == len(set(example_actions))
-    assert set(example_actions) == set(actions) == set(
-        native_plugin._SCHEMA["parameters"]["properties"]["action"]["enum"])
+    definition, = get_tool_definitions(enabled_toolsets=["signal_scout_browser"], quiet_mode=True)
+    properties = definition["function"]["parameters"]["properties"]
+    assert set(example_actions) == set(actions) == set(properties["action"]["enum"])
+    assert {item["action"] for item in examples if "view" in item["args"]} == vocabulary.VISION_ACTIONS
+    assert properties["args"]["additionalProperties"] is False
     for example in examples:
         parsed = grammar.copy_request(example, permissions)
         assert parsed == example and parsed is not example
         assert set(example["args"]) == actions[example["action"]]
         for key in example["args"]:
+            assert properties["args"]["properties"][key]["type"] == "string"
             missing = deepcopy(example)
             del missing["args"][key]
             with pytest.raises(grammar.ActionRejected):
@@ -244,17 +252,20 @@ def test_BR_003_late_call_keeps_original_gate_and_stop_callback(native_plugin):
         thread.join(5)
 
 
-def test_BR_002_BR_005_native_screenshot_envelope_keeps_bytes_out_of_text(native_plugin):
+@pytest.mark.parametrize("metadata", [{}, {"viewport": {"view": "@v2", "width": 1280, "height": 720}}])
+def test_BR_002_BR_005_native_screenshot_envelope_keeps_bytes_out_of_text(native_plugin, metadata):
+    """AG_011"""
     png = b"\x89PNG\r\n\x1a\nfixture-PNG-bytes"
     result = {"status": "success", "reason": None, "execution_started": False,
-              "data": {"target_id": "tab-a", "screenshot": {"bytes": png, "mime_type": "image/png"}}}
+              "data": {"target_id": "tab-a", "screenshot": {"bytes": png, "mime_type": "image/png"}, **metadata}}
     gate = FakeSession(result)
     with native_plugin.bind_browser(gate, action_reference=native_plugin.load_action_reference(), on_fatal=lambda: pytest.fail("Unexpected fatal stop")):
         actual = dispatch({"action": "screenshot", "args": {}})
     assert actual["_multimodal"] is True
-    assert actual["content"][0] == {"type": "text", "text": actual["text_summary"]}
     summary = json.loads(actual["text_summary"])
     assert summary == {**result, "data": {"target_id": "tab-a", "screenshot": {"mime_type": "image/png"}}}
+    assert actual["content"][0]["type"] == "text"
+    assert json.loads(actual["content"][0]["text"]) == {**summary, "data": {**summary["data"], **metadata}}
     assert base64.b64decode(actual["content"][1]["image_url"]["url"].split(",", 1)[1]) == png
     assert "base64" not in actual["text_summary"] and "fixture-PNG-bytes" not in actual["text_summary"]
     assert result["data"]["screenshot"]["bytes"] == png

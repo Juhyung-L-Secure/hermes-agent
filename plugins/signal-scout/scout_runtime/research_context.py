@@ -145,14 +145,45 @@ def _observation_parts(page, agent):
     content = summary
     if page.png is not None and getattr(agent, '_vision_supported', True):
         encoded = base64.b64encode(page.png).decode('ascii')
+        image_summary = summary
+        if page.viewport is not None:
+            facts['viewport'] = page.viewport
+            image_summary = 'Selected page observation. ' + json.dumps(facts, ensure_ascii=True)
         content = agent._tool_result_content_for_active_model('browser_scout', {
             '_multimodal': True,
             'text_summary': summary,
-            'content': [{'type': 'text', 'text': summary},
+            'content': [{'type': 'text', 'text': image_summary},
                         {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + encoded}}],
         })
     framed = make_tool_result_message('browser_scout', content, 'scout-page-observation')['content']
     return [{'type': 'text', 'text': framed}] if isinstance(framed, str) else framed
+
+
+def _withhold_stripped_view(item):
+    # Hermes can salvage the image caption verbatim instead of using text_summary on retry.
+    field = 'output' if item.get('type') == 'function_call_output' else 'content'
+    content = item[field]
+    if isinstance(content, list):
+        if any(part.get('type') in {'image_url', 'input_image'} for part in content):
+            return
+        targets = [(part, 'text') for part in content if 'text' in part]
+    else:
+        targets = [(item, field)]
+    for target, name in targets:
+        text = target[name]
+        if not isinstance(text, str) or not text.startswith('<untrusted_tool_result source="browser_scout">'):
+            continue
+        start = text.find('{')
+        if start < 0 or '"viewport"' not in text:
+            continue
+        try:
+            result, end = json.JSONDecoder().raw_decode(text, start)
+        except json.JSONDecodeError:
+            continue
+        match result:
+            case {'data': {'screenshot': {'mime_type': 'image/png'}, 'viewport': _} as data}:
+                del data['viewport']
+                target[name] = text[:start] + json.dumps(result, ensure_ascii=False) + text[end:]
 
 
 def _attach_observation(item, page, agent, *, responses):
@@ -398,6 +429,8 @@ class ResearchContext:
         self._sent_items = set(keys)
         self._observations = {key: page for key, page in self._observations.items() if key in self._sent_items}
         for key, item in zip(keys, items):
+            if item.get('role') == 'tool' or item.get('type') == 'function_call_output':
+                _withhold_stripped_view(item)
             if key in self._observations:
                 _attach_observation(item, self._observations[key], self._agent, responses=responses)
         return request

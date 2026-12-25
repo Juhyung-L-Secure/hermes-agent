@@ -12,6 +12,7 @@ from tools.context import set_interrupt
 from tests.signal_scout.support.unit_browser import page_transport, transport
 
 session_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser.session')
+grammar = importlib.import_module('plugins.signal-scout.scout_runtime.browser.request')
 settings = importlib.import_module('plugins.signal-scout.scout_runtime.settings')
 CONFIG = Path(__file__).resolve().parents[3] / 'docker/signal-scout/config.yaml'
 
@@ -68,6 +69,58 @@ def test_AG_001_missing_permission_never_grants_access(boundary, mode):
         'activity':'Inspect'}) == {'status':'rejected','reason':'Browser action is blocked.',
                                  'execution_started':False,'data':{}}
     assert not boundary.calls and not boundary.effects and not boundary.closed
+
+
+@pytest.mark.parametrize('action,fields,requires', [
+    ('mouse_move_xy', {'x': '0', 'y': '12'}, ()),
+    ('mouse_click_xy', {'x': '01', 'y': '22'}, ('click',)),
+    ('mouse_down', {'x': '10', 'y': '0'}, ('click', 'mouse_up')),
+    ('mouse_up', {}, ('click',)),
+    ('mouse_drag_xy', {'x': '2', 'y': '3', 'to_x': '2', 'to_y': '5'}, ('click',)),
+    ('mouse_wheel', {'x': '1', 'y': '0', 'delta_x': '-15', 'delta_y': '+20'}, ('scroll',)),
+])
+def test_AG_011_AG_012_vision_permissions_gate_each_proposal(boundary, action, fields, requires):
+    request = {'action': action, 'args': {'view': '@v-example', **fields}}
+    required = (action, 'screenshot', *requires)
+    permissions = {name: 'allowed' for name in required}
+    boundary.session._permissions = permissions
+    accepted = grammar.copy_request(request, permissions)
+    assert accepted == request and accepted['args'] is not request['args']
+    for name in required:
+        for mode in ('blocked', None):
+            if mode is None:
+                del permissions[name]
+            else:
+                permissions[name] = mode
+            result = boundary.session.dispatch(request)
+            assert result['status'] == 'rejected' and result['reason'] == 'Browser action is blocked.'
+            assert result['execution_started'] is False
+        permissions[name] = 'allowed'
+    assert boundary.calls == boundary.effects == []
+
+
+@pytest.mark.parametrize('action,fields,code', [
+    ('mouse_up', {'view': ''}, 'view_nonempty'),
+    ('mouse_move_xy', {'x': '4', 'y': '3'}, 'args_fields'),
+    ('mouse_click_xy', {'view': '@v1', 'x': '-1', 'y': '0'}, 'pixel_syntax'),
+    ('mouse_move_xy', {'view': '@v1', 'x': '0', 'y': '2.5'}, 'pixel_syntax'),
+    ('mouse_down', {'view': '@v1', 'x': '０', 'y': '2'}, 'pixel_syntax'),
+    ('mouse_down', {'view': '@v1', 'x': '7', 'y': '2147483648'}, 'pixel_syntax'),
+    ('mouse_down', {'view': '@v1', 'x': '8' * 5000, 'y': '3'}, 'pixel_syntax'),
+    ('mouse_drag_xy', {'view': '@v1', 'x': '2', 'y': '3', 'to_x': '02', 'to_y': '3'}, 'drag_distance'),
+    ('mouse_drag_xy', {'view': '@v1', 'x': '2', 'y': '3', 'to_x': '8', 'to_y': ' 3'}, 'pixel_syntax'),
+    ('mouse_wheel', {'view': '@v1', 'x': '2', 'y': '3', 'delta_x': '+0', 'delta_y': '-0'}, 'wheel_distance'),
+    ('mouse_wheel', {'view': '@v1', 'x': '2', 'y': '3', 'delta_x': '1', 'delta_y': '1e3'}, 'delta_syntax'),
+    ('mouse_wheel', {'view': '@v1', 'x': '2', 'y': '3', 'delta_x': '-2147483649', 'delta_y': '0'}, 'delta_syntax'),
+])
+def test_AG_011_vision_format_rejected_before_input(boundary, action, fields, code):
+    boundary.session._permissions = dict.fromkeys((action, 'screenshot', 'click', 'scroll', 'mouse_up'), 'allowed')
+    result = boundary.session.dispatch({'action': action, 'args': fields})
+    assert result['status'] == 'rejected' and result['execution_started'] is False
+    assert result['data']['error']['kind'] == 'request_format'
+    assert result['data']['error']['code'] == code
+    assert '@v1' not in result['reason']
+    assert boundary.calls == boundary.effects == []
 
 
 @pytest.mark.parametrize('failure', ['inspection','dispatch','observation'])

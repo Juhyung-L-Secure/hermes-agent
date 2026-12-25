@@ -407,6 +407,46 @@ def test_BR_008_BR_009_native_wire_after_todo_replays_batch_and_admits_fresh_inp
     assert 'New source ready' in json.dumps(last)
 
 
+@pytest.mark.parametrize('mode', ['codex_responses', 'chat_completions'])
+@pytest.mark.parametrize(('status', 'error'), [
+    (400, 'Tool message content must be a string'),
+    (400, 'Image content is not supported'),
+    (413, 'Request payload too large'),
+])
+def test_AG_011_stripped_screenshot_retry_withholds_view(tmp_path, monkeypatch, mode, status, error):
+    image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jKkkAAAAASUVORK5CYII='
+    viewport = {'view': '@v0123456789abcdef', 'width': 1, 'height': 1}
+
+    def screenshot(_proposal):
+        return {'status': 'success', 'reason': None, 'execution_started': False,
+                'data': {'target_id': 'drawing-tab', 'viewport': viewport,
+                         'screenshot': {'bytes': b64decode(image), 'mime_type': 'image/png'}}}
+
+    def plan(index, _body):
+        if index == 1:
+            return {'action': 'screenshot', 'args': {}}
+        if index == 2:
+            return httpx.Response(status, json={'error': {'message': error, 'type': 'invalid_request_error'}})
+        return 'Recovered without an image.'
+
+    with native_research(tmp_path, monkeypatch, plan, mode=mode, vision=True,
+                         browser_result=screenshot, observe_page=lambda: None) as (
+            research, _agent, wires, _events, _summaries, _control):
+        result = research.turn('Inspect the drawing.')
+    assert result['completed'] and result['final_response'] == 'Recovered without an image.'
+    initial, attempt, retry = (content(wire, mode) for wire in wires)
+    assert retry[:len(initial)] == attempt[:len(initial)] == initial
+    field = 'output' if mode == 'codex_responses' else 'content'
+    parts = attempt[-1][field]
+    assert image in json.dumps(parts) and json.dumps(viewport) in parts[0]['text']
+    assert image not in json.dumps(retry)
+    assert viewport['view'] not in json.dumps(retry)
+    text = retry[-1][field]
+    if isinstance(text, list):
+        text = text[0]['text']
+    assert text == parts[0]['text'].replace(', "viewport": ' + json.dumps(viewport), '')
+
+
 def test_codex_incomplete_provider_items_preserve_pending_page_changes_until_tool_result(tmp_path, monkeypatch):
     PageObservation = importlib.import_module(
         'plugins.signal-scout.scout_runtime.browser.observation').PageObservation

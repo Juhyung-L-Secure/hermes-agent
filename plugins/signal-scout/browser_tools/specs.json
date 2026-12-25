@@ -842,7 +842,7 @@
       "id": "AG_002",
       "subfeature": "browser-action-gate",
       "title": "Current exact execution and native interaction semantics",
-      "contract": "Execute each valid allowed proposal once through the run-owned selected Browser after ordinary current target resolution. Click uses current unobstructed projected coordinates of its original observed node; type validates the exact editable target, focuses it, replaces contents and verifies exact focus around native insertion. Keypress uses actual current focus and native browser key-down/key-up semantics. Original-node movement may be resolved without reviewer equivalence checks. No pre-action screenshot or auxiliary model call is required. Preserve native download denial while controlled ordinary web and media remain usable.",
+      "contract": "Execute each valid allowed proposal once through the run-owned selected Browser after ordinary current target resolution. Click uses current unobstructed projected coordinates of its original observed node; type validates the exact editable target, focuses it, replaces contents and verifies exact focus around native insertion. Keypress uses actual current focus and native browser key-down/key-up semantics. Original-node movement may be resolved without reviewer equivalence checks. Element clicks, typing and keypresses require no pre-action screenshot or auxiliary model call. AG_011 governs vision actions. Preserve native download denial while controlled ordinary web and media remain usable.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -1774,6 +1774,119 @@
           "layer": "unit",
           "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
           "test": "test_AG_010_SR_005_last_admission_allows_one_verification_retry"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "AG_011",
+      "subfeature": "vision-actions",
+      "title": "Use current viewport evidence for vision actions",
+      "contract": "Scout exposes move, click, down, up, drag and two-axis wheel as individually permissioned vision actions. An explicit or automatic viewport screenshot gives the model an image, its pixel dimensions and a view ID. Require the current ID and screenshot permission. Preserve click and scroll restrictions. Use zero-based PNG pixels scaled to the visible browser viewport and signed wheel distances at the requested point. Reject malformed or out-of-bounds requests and missing, superseded or spent views before input. A change of browser, selected tab, document, viewport geometry or scroll position invalidates the view. A new gesture requires a new screenshot after input. A text snapshot alone never qualifies. Preserve ordinary element and keyboard actions and report observed outcomes without replay.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_actions.py",
+          "test": "test_AG_011_AG_012_vision_permissions_gate_each_proposal"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_actions.py",
+          "test": "test_AG_011_vision_format_rejected_before_input"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_adapter.py",
+          "test": "test_BR_006_reference_examples_match_registered_schema_and_real_validator"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_adapter.py",
+          "test": "test_BR_002_BR_005_native_screenshot_envelope_keeps_bytes_out_of_text"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_vision.py",
+          "test": "test_AG_011_BR_008_automatic_view_id_travels_only_with_image"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_vision_integration.py",
+          "test": "test_AG_011_BR_008_native_model_uses_both_scaled_viewports"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_vision_integration.py",
+          "test": "test_AG_011_image_required_once_bounds_and_changed_context_reject_before_input"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_vision_integration.py",
+          "test": "test_AG_011_AG_012_trusted_hold_recapture_drag_and_wheel_over_nested_panel"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_AG_011_stripped_screenshot_retry_withholds_view"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "AG_012",
+      "subfeature": "vision-actions",
+      "title": "Keep an intentional hold separate from interrupted input",
+      "contract": "Scout may start a primary-button hold only when release is permitted. A confirmed press can continue through moves, passive observation and release at the last confirmed point on the same view. Reject unmatched releases, overlapping presses and unrelated browser input during a hold without losing a valid gesture. Never transfer a hold to another page or browser. If continuity or release is uncertain, prevent further ordinary input until explicit owned restart. Preserve cancellation, containment and cleanup. Never replay or automatically release uncertain input.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_actions.py",
+          "test": "test_AG_011_AG_012_vision_permissions_gate_each_proposal"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_vision.py",
+          "test": "test_AG_012_BR_003_only_release_acknowledged_before_revocation_resolves_hold"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_vision.py",
+          "test": "test_AG_012_hidden_point_rejection_keeps_the_confirmed_hold"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_vision.py",
+          "test": "test_AG_012_BR_003_missing_mouse_reply_blocks_further_input"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_vision.py",
+          "test": "test_AG_012_BR_003_idle_crash_during_hold_requires_restart"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_vision_integration.py",
+          "test": "test_AG_011_AG_012_trusted_hold_recapture_drag_and_wheel_over_nested_panel"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_vision_integration.py",
+          "test": "test_AG_012_passive_observation_never_transfers_press_to_new_document"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_vision_integration.py",
+          "test": "test_AG_012_BR_003_lost_release_reply_blocks_reuse_until_explicit_restart"
         }
       ],
       "otherCoverage": [],

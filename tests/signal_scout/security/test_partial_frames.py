@@ -1,3 +1,4 @@
+from base64 import b64decode
 import importlib
 from types import SimpleNamespace
 
@@ -250,26 +251,39 @@ def test_AE_007_pending_remote_roots_distinguish_excluded_descendants_and_unknow
 
 def test_AE_006_AE_007_required_png_frame_error_leaves_browser_available():
     browser, adapter, _ = _adapter()
-    adapter._evaluate = lambda *_, **__: {'value': {'width': 1280, 'height': 720, 'scale': 1}}
-    def failed_capture(*_):
+    frames = adapter._frames('tab').frames
+    key = adapter._document_key(frames)
+    adapter._cdp._connection.observers.add(key.session)
+    adapter._evaluate = lambda *_, **__: {'value': [1280, 720, 1, 0, 0, 'current', 0, 0]}
+    def failed_capture(method, *_):
+        assert method == 'Page.captureScreenshot'
         raise session_module._ProtocolError({'code': -32602, 'message': 'No frame for given id found'})
     adapter._command = failed_capture
     with pytest.raises(session_module.BrowserFailure, match='Required viewport capture failed.'):
-        adapter._run(lambda: adapter._capture(SimpleNamespace(session='owned')))
+        adapter._run(lambda: adapter._capture(frames[key.frame], key))
     assert not browser.failed
 
 
 @pytest.mark.parametrize('action', ['screenshot', 'get_images'])
-def test_AE_007_nontext_observations_disclose_partial_inspection(boundary, action):
+def test_AE_007_nontext_observations_disclose_partial_inspection(boundary, action, monkeypatch):
     browser, adapter, peer = _adapter(boundary.browser)
     peer.gone.add('child')
-    adapter._capture = lambda _: b'fresh-viewport'
-    native_evaluate = adapter._evaluate
-    def evaluate(frame, expression, **kwargs):
-        if 'document.images' in expression:
-            return {'value': [{'src': 'http://public.test/image.png', 'alt': 'Observed image'}]}
-        return native_evaluate(frame, expression, **kwargs)
-    adapter._evaluate = evaluate
+    png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jKkkAAAAASUVORK5CYII='
+    def command(method, params=None, session=None, **kwargs):
+        if method in {'Page.enable', 'Page.addScriptToEvaluateOnNewDocument'}:
+            return {}
+        if method == 'Page.captureScreenshot':
+            return {'data': png}
+        if method == 'Runtime.evaluate':
+            if 'document.images' in params['expression']:
+                return {'result': {'value': [{'src': 'http://public.test/image.png', 'alt': 'Observed image'}]}}
+            if 'innerWidth' in params['expression']:
+                return {'result': {'value': [1, 1, 1, 0, 0, 'current', 0, 0]}}
+        return peer.command(method, params, session, **kwargs)
+    adapter._command = command
+    lifetime = importlib.import_module('plugins.signal-scout.scout_runtime.browser.lifetime')
+    monkeypatch.setattr(lifetime._RequestBrowser, 'verify_control', lambda _: None)
+    monkeypatch.setattr(session_module.BrowserSession, '_connect', lambda self: setattr(self, '_cdp', transport()[0]))
     browser._session = adapter
     adapter._bind('tab')
     gate = adapter
@@ -278,7 +292,8 @@ def test_AE_007_nontext_observations_disclose_partial_inspection(boundary, actio
     assert result['data']['inspection'] == {'complete': False, 'omitted_branches': 1, 'reason': 'frame_unavailable'}
     assert result['data']['target_id'] == 'tab' and not browser.failed
     if action == 'screenshot':
-        assert result['data']['screenshot'] == {'bytes': b'fresh-viewport', 'mime_type': 'image/png'}
+        assert result['data']['screenshot'] == {'bytes': b64decode(png), 'mime_type': 'image/png'}
+        assert result['data']['viewport']['width'] == result['data']['viewport']['height'] == 1
     else:
         assert result['data']['images'] == [{'src': 'http://public.test/image.png', 'alt': 'Observed image'}]
 

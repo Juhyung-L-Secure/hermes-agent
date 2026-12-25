@@ -3,18 +3,21 @@ from dataclasses import dataclass, replace
 import itertools
 import json
 import logging
-import struct
 import time
 
 from websockets.exceptions import ConnectionClosed
 
 from hermes_sdk.providers import interrupted
 
+from ..actions import VISION_ACTIONS
+from . import mouse
 from ._cdp import EVIDENCE_WORLD, _CDP, _DocumentKey, _NavigationOutcome, _ObservedEffect, _Page, _ProtocolError
 from ._errors import ActionRejected, BrowserFailure, _RequiredFrameUnavailable, RequestRevoked, OwnershipFailure, ControlUnavailable
 from ._geometry import _clip, _project
+from .observation import enroll
 from .request import _FormatRejected, copy_request
 from .facts import Intent, RendererCheck, RendererState
+from .triage import BrowserUse
 
 
 logger = logging.getLogger(__name__)
@@ -177,6 +180,7 @@ class BrowserSession:
         self._terminal = False
         self._fatal_reason = "Browser gate is closed."
         self._page_cursor = None
+        self._view: mouse.View | None = None
 
 
     def _request_owner(self):
@@ -293,7 +297,7 @@ class BrowserSession:
         return frame, obj
 
 
-    def _observe_effect(self, action, origin, effect, invoke):
+    def _observe_effect(self, action, origin, effect, invoke, *, prepare=None):
         explicit = action == "navigate"
         session = origin if explicit else origin.session
         def enable_lifecycle():
@@ -301,13 +305,16 @@ class BrowserSession:
             self._command("Page.setLifecycleEventsEnabled", {"enabled": True}, session)
         if not explicit:
             enable_lifecycle()
+        if prepare is not None:
+            prepare()
         connection = self._cdp
         return invoke(lambda: connection.observe(effect, origin,
             lambda: invoke(lambda: self._document_key(self._frames(self._selected, root_only=True).frames),
                            phase_name="observation"),
             lambda: invoke(lambda: self._navigation_page(connection), phase_name="observation"),
             after_ack=(lambda: invoke(enable_lifecycle, phase_name="observation")) if explicit else None,
-            explicit=explicit, interaction=action in {"click", "keypress"}, authority=self._authority))
+            explicit=explicit, interaction=action in {"click", "keypress"} or action in VISION_ACTIONS,
+            authority=self._authority))
 
 
     def _navigation_page(self, connection):
@@ -422,8 +429,9 @@ class BrowserSession:
         elif action == "snapshot":
             return {"snapshot": invoke(lambda: self._run(lambda: self._snapshot(tab, scan))), "target_id": tab}
         elif action == "screenshot":
-            screenshot = invoke(lambda: self._capture(root))
+            screenshot = invoke(lambda: self._capture(root, self._document_key(frames)))
             return {"screenshot": {"bytes": screenshot, "mime_type": "image/png"}, "target_id": tab,
+                    "viewport": self._view.public(),
                     **({"inspection": scan.summary()} if scan.omitted else {})}
         elif action == "get_images":
             images = invoke(lambda: self._evaluate(root, """[...document.images].map(img => ({
@@ -441,7 +449,9 @@ class BrowserSession:
     def _prepare(self, request):
         try:
             self._live()
-            return copy_request(request, self._permissions), None
+            prepared = copy_request(request, self._permissions)
+            prepared['args'] = mouse.prepare(self._view, prepared['action'], prepared['args'])
+            return prepared, None
         except _FormatRejected as error:
             return None, self._result('rejected', str(error), data={'error': {
                 'kind': 'request_format', 'code': error.rule.code, 'field': error.rule.field}})
@@ -450,11 +460,35 @@ class BrowserSession:
         except _Stopped as error:
             return None, self._fatal(str(error), False)
 
+    def _perform(self, action, args, invoke):
+        data = (args.perform(self, action, invoke) if isinstance(args, mouse.Gesture)
+                else self._execute(action, args, invoke))
+        if self._view is not None and self._view.held is not None and action != 'screenshot':
+            invoke(lambda: self._view.verify(self), phase_name='observation')
+        return data
+
+    def _rejection(self, action, error):
+        if isinstance(error, mouse.PointUnavailable):
+            return self._result('rejected', str(error), data={'error': {'kind': 'point_unavailable'}})
+        if action in VISION_ACTIONS:
+            return self._result('rejected', mouse.STALE_VIEW)
+        if isinstance(error, _HiddenPoint):
+            return self._result("rejected", "Target is hidden, covered or outside the visible area. "
+                "Inspect the page and choose a visible reference, such as its label.")
+        return self._result("rejected", "Browser context changed.")
+
 
     def dispatch(self, request):
         from .lifetime import RequestAuthority
 
         previous = self._authority
+        action = request.get('action') if type(request) is dict else None
+        if previous is None and (
+                isinstance(action, str) and action in VISION_ACTIONS | {'screenshot'}
+                or self._view is not None and self._view.held is not None
+                or self._requests is not None and (
+                    self._requests.active is not None or self._requests.use is not BrowserUse.READY)):
+            return self.request(request)
         was_terminal = self._terminal
         if previous is None:
             self._authority = RequestAuthority('direct-session')
@@ -477,6 +511,8 @@ class BrowserSession:
                     result = failure
             return result
         finally:
+            if previous is None and self._view is not None and self._authority.facts().mutations:
+                self._view = None
             self._authority = previous
 
 
@@ -531,7 +567,7 @@ class BrowserSession:
                     if connection is None or self._cdp is not connection:
                         raise OwnershipFailure("Browser control connection changed unexpectedly.")
                     self._live()
-                    data = self._execute(action, args, invoke)
+                    data = self._perform(action, args, invoke)
                 except (ActionRejected, _ProtocolError) as error:
                     if (loading_error is not None and phase == "preparation"
                             and (isinstance(error, ActionRejected) or error.stale)):
@@ -575,10 +611,7 @@ class BrowserSession:
             return self._failure('frame_unavailable', phase, True)
         except ActionRejected as error:
             if not started:
-                if isinstance(error, _HiddenPoint):
-                    return self._result("rejected", "Target is hidden, covered or outside the visible area. "
-                        "Inspect the page and choose a visible reference, such as its label.")
-                return self._result("rejected", "Browser context changed.")
+                return self._rejection(action, error)
             diagnostic()
             return self._failure('context_changed', phase, True)
         except _ProtocolError as error:
@@ -1190,18 +1223,17 @@ class BrowserSession:
             for t in self._command("Target.getTargets")["targetInfos"] if t["type"] == "page"])
 
 
-    def _capture(self, root):
+    def _capture(self, root, key):
         try:
-            viewport = self._evaluate(root, "({width:innerWidth,height:innerHeight,scale:devicePixelRatio})", intent=Intent.READ)["value"]
+            enroll(self, root)
+            geometry = mouse.Geometry.read(self, root)
             raw = self._command("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": False}, root.session)
         except _ProtocolError as error:
             if error.frame_unavailable:
                 raise BrowserFailure("Required viewport capture failed.") from None
             raise
         screenshot = base64.b64decode(raw["data"], validate=True)
-        if (screenshot[:8] != b"\x89PNG\r\n\x1a\n" or struct.unpack(">II", screenshot[16:24]) != (
-                round(viewport["width"] * viewport["scale"]), round(viewport["height"] * viewport["scale"]))):
-            raise BrowserFailure("Required viewport capture failed.")
+        self._view = mouse.View.captured(self, key, geometry, screenshot)
         return screenshot
 
 

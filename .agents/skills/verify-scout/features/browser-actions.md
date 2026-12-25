@@ -7,6 +7,7 @@ Scout's native `browser_scout` tool validates trusted allowed/blocked permission
 - `reviewer-retirement` starts actual research with reviewer settings and policy absent and rejects unexpected auxiliary inference.
 - `exact-effects` preserves once-only native click/type/key/navigation, original-node binding, frame geometry and keyboard focus.
 - `feedback` returns compact current accessibility text with clickable references and native untrusted data framing. An explicit screenshot returns a viewport PNG.
+- `vision-actions` checks that a current viewport image authorizes one gesture. Inspect the actual image dimensions and view ID on both screenshot paths. Verify the canvas drawing and nested scroll position, rejection of stale images, and explicit recovery after a lost release reply.
 - `page-observation` checks the initial view, the automatic viewport image when permitted, and ordered changes carried into the next eligible model request.
 - `blocked-stale` rejects disallowed or unavailable original targets without proposed effect and permits healthy continuation.
 - `failure-feedback` distinguishes action acknowledgment, missing reply and failed observation; returns bounded fresh state or explicit unavailability without assuming a crash.
@@ -29,6 +30,9 @@ Trusted foreground mission uses `.venv/bin/python docker/signal-scout/mission_ru
 Require current built scout/browser/proxy images, free serialized stack, Docker, host `openssl` and `ip`. Fixtures seed controlled HTTP/DNS pages and use production `BrowserRun`; missing fixture data is failed setup, not permission to change assertions. Keep actual commands, exit codes, selected counts, skips and cleanup receipts outside pytest scratch. Use one worker and zero file retries.
 
 ```bash
+scripts/run_tests.sh tests/signal_scout/security/test_actions.py tests/signal_scout/browser_tools/test_adapter.py tests/signal_scout/browser_tools/test_vision.py -k 'AG_011 or AG_012 or BR_006 or native_screenshot_envelope' -q -j 1 --file-retries 0
+scripts/run_tests.sh tests/signal_scout/integration/test_research_context_delivery.py --include-integration -q -k AG_011 -j 1 --file-retries 0
+HERMES_TEST_FILE_TIMEOUT=900 scripts/run_tests.sh tests/signal_scout/browser_tools/test_vision_integration.py --include-integration -q -k 'AG_011 or AG_012' -j 1 --file-retries 0
 scripts/run_tests.sh tests/signal_scout/security/test_actions.py tests/signal_scout/security/test_partial_frames.py tests/signal_scout/security/test_navigation_recovery.py tests/signal_scout/security/test_browser_diagnostics.py tests/signal_scout/browser_tools/test_adapter.py tests/signal_scout/missions/test_cli.py -q -j 1 --file-retries 0
 HERMES_TEST_FILE_TIMEOUT=600 scripts/run_tests.sh tests/signal_scout/integration/test_research_context_delivery.py --include-integration -q -k MI_045 -j 1 --file-retries 0
 HERMES_TEST_FILE_TIMEOUT=600 scripts/run_tests.sh tests/signal_scout/browser_tools/test_native_integration.py --include-integration -q -j 1 --file-retries 0

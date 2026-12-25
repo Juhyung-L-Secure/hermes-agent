@@ -215,6 +215,8 @@ Mission launch exposes an authenticated private Unix socket to Scout only. Fixed
 
 Viewport requires positive CDP signed-integer width/height and finite positive numeric scale, never booleans. Missing or invalid values fail parsing. Failed native sizing commands fail startup without fallback. Explicit screenshot captures actual full viewport in memory, including native popup size, without archive.
 
+The shipped `browser.action_permissions` enables the six [vision actions](../../plugins/signal-scout/browser_tools/action-reference.md#vision-actions). An older operating file keeps each missing action blocked. To enable one, set its entry and `screenshot` to `allowed`. Primary-button actions also require `click`. A hold needs both `mouse_down` and `mouse_up`. The wheel needs `scroll` and uses the requested CSS pixel distances.
+
 Lifecycle bounds cover owned startup/control/shutdown/smoke, not research duration or auxiliary-supervisor retries. Docker stop's host deadline adds existing bounded 60-second Docker-command allowance to configured shutdown grace, including supported grace above 60 seconds.
 
 ```bash

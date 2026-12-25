@@ -9,6 +9,8 @@
 | `owner.py` | `Browser`, startup, native operator commands, cached `session()`, cleanup |
 | `session.py` | `BrowserSession.dispatch()` and `close()`, selected page, exact refs, frame scans, focus, native effects, observations, terminal state |
 | `request.py` | Closed request grammar and sanitized format rules |
+| `mouse.py` | Binds vision actions to a viewport screenshot, converts PNG pixels to browser coordinates and tracks the held mouse button |
+| `observation.py` | Captures the selected document and delivers the navigation image and later page changes |
 | `lifetime.py` | Native bounded requests and private repair attempts, irreversible dispatch authority, accepted state publication |
 | `crashes.py` | Listens for Chrome tab crashes during research and sends them to the browser request owner |
 | `recovery.py` | Authenticated owner RPC and validated generation/endpoint descriptors |

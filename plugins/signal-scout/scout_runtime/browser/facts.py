@@ -42,6 +42,8 @@ def command_intent(method, params):
         return Intent.MUTATE
     if method in {'Input.dispatchMouseEvent', 'Input.dispatchKeyEvent'}:
         kind = params.get('type')
+        if method == 'Input.dispatchMouseEvent' and kind in {'mouseMoved', 'mouseWheel'}:
+            return Intent.MUTATE
         if kind in {'mousePressed', 'keyDown', 'rawKeyDown'}:
             return Intent.PRESS
         if kind in {'mouseReleased', 'keyUp'}:
@@ -70,6 +72,8 @@ class EffectFacts:
     phase: str
     started: bool
     action_acknowledged: bool
+    inherited_press: bool = False
+    continued_press: bool = False
 
     @property
     def mutations(self):
@@ -77,12 +81,14 @@ class EffectFacts:
 
     @property
     def unresolved_input(self):
-        pressed = {}
+        pressed = {'Input.dispatchMouseEvent': int(self.inherited_press)}
         for ticket in self.mutations:
             if ticket.intent is Intent.PRESS:
                 pressed[ticket.method] = pressed.get(ticket.method, 0) + 1
             elif ticket.intent is Intent.RELEASE and ticket.acknowledged:
                 pressed[ticket.method] = max(0, pressed.get(ticket.method, 0) - 1)
+        if self.continued_press:
+            pressed['Input.dispatchMouseEvent'] -= 1
         return any(pressed.values())
 
     def public(self):

@@ -32,7 +32,11 @@ Only `browser_scout` can interact with the page. The researcher can also track w
 
 Model supplies `action`, exact action-specific `args`, and optional progress `activity`. [Packaged action reference](action-reference.md) owns complete syntax and examples. Browser identity, permissions, stop callback, and executor come only from trusted caller. Request parser validates closed grammar and sanitized format rules. Session owns selected page and current observations.
 
-`browser.action_permissions` accepts `allowed` or `blocked`. Canonical configured actions start allowed. Missing entries deny. Unknown actions, extra fields, malformed refs, keys, or URLs reject without proposed effect. `switch_tab` accepts exact existing tab ID. Popups never auto-select. Scroll distance comes from `browser.scroll_pixels`.
+`browser.action_permissions` accepts `allowed` or `blocked`. Canonical configured actions start allowed. Missing entries deny. Unknown actions, extra fields, malformed refs, keys, or URLs reject without proposed effect. `switch_tab` accepts exact existing tab ID. Popups never auto-select. The `scroll` action uses `browser.scroll_pixels`.
+
+The [vision actions](action-reference.md#vision-actions) operate on points in a viewport PNG. Each requires its own permission and `screenshot`. Primary-button actions also require `click`, starting a hold requires `mouse_up`, and `mouse_wheel` requires `scroll`. Wheel distances use signed CSS pixels. Coordinates and distances accept up to ten ASCII digits within the signed 32-bit range. Only distances accept a sign.
+
+One image authorizes one gesture. A rejected proposal that sends no input can be corrected while the view remains current. A confirmed `mouse_down` permits further moves and a release at the last confirmed position. A fresh image replaces the view ID. Changes to the selected document, tab, browser, viewport geometry or scroll position invalidate the view. Page content can still change under a point. An element reference retains the original node identity.
 
 `@s` references bind exact original tab/frame/document/loader/node. Click/type check current original node, visibility, iframe owners, projected hit point, and applicable editability/focus. Keypress retains actual focus through cross-origin frames and closed author shadow roots. Page-level key invents no element. No semantic reacquisition, replacement target, action ticket, approval baseline, or staged prepare/commit API exists.
 
@@ -55,6 +59,8 @@ Navigation-aware click, keypress, navigate, and back return compact AX, selected
 Adapter returns raw JSON text. Native `make_tool_result_message` recognizes actual `browser_scout` name, marks external text untrusted, and neutralizes embedded boundary tokens. Same native path frames multimodal text while retaining image parts. No alias, alternate source label, custom warning wrapper, or core change exists.
 
 An explicit screenshot returns a viewport PNG as a native image part. During research a new selected document supplies a text-and-controls snapshot with a viewport PNG when screenshot permission allows capture. The next model request carries the observation as untrusted browser data. Image bytes stay in memory and use the active model's native image format. Offline tests verify the outgoing request format.
+
+The PNG comes with a `viewport` object under `data` for explicit screenshots and alongside the automatic page observation's `snapshot`. It contains the `view` ID and the PNG's pixel `width` and `height`. The text-only fallback omits this object.
 
 Automatic observation captures the ready document's viewport before inspecting child frames. Scout checks the document again before delivery. A changed main document invalidates the observation. A changed child frame produces an omission notice. The observation deadline still applies to the complete request.
 

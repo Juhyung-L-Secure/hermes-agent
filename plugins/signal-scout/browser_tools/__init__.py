@@ -21,6 +21,10 @@ _SCHEMA = {
         "scroll {direction:up|down} to move the viewport, "
         "and switch_tab {target_id} to select an existing tab. "
         "Use {} for back, reload, snapshot, screenshot, get_images, list_tabs, close and restart. "
+        "Prefer element refs. For vision actions use the latest viewport PNG and its view ID. "
+        "Use mouse_move_xy, mouse_click_xy or mouse_down {view,x,y} in zero-based PNG pixels. "
+        "Add {to_x,to_y} for mouse_drag_xy or signed CSS pixels {delta_x,delta_y} for mouse_wheel. "
+        "Use strings for all args. One gesture per PNG. During a hold use mouse_move_xy and mouse_up {view}. "
         "Optional activity describes browsing progress. "
         "Use exact references from returned snapshots and IDs from list_tabs. "
         "Rejected actions did not execute. Fatal outcomes stop the run. "
@@ -42,6 +46,13 @@ _SCHEMA = {
                     "key": {"type": "string"},
                     "direction": {"type": "string", "enum": ["up", "down"]},
                     "target_id": {"type": "string"},
+                    "view": {"type": "string", "minLength": 1},
+                    "x": {"type": "string"},
+                    "y": {"type": "string"},
+                    "to_x": {"type": "string"},
+                    "to_y": {"type": "string"},
+                    "delta_x": {"type": "string"},
+                    "delta_y": {"type": "string"},
                 },
                 "additionalProperties": False,
             },
@@ -171,14 +182,17 @@ def _format_result(result, action):
         return json.dumps(result, ensure_ascii=False, allow_nan=False)
     screenshot = result["data"]["screenshot"]
     mime = screenshot["mime_type"]
-    summary = json.dumps({**result, "data": {**result["data"], "screenshot": {"mime_type": mime}}},
-                         ensure_ascii=False, allow_nan=False)
+    data = {**result["data"], "screenshot": {"mime_type": mime}}
+    image_text = json.dumps({**result, "data": data}, ensure_ascii=False, allow_nan=False)
+    # Hermes substitutes text_summary when the model cannot receive the PNG.
+    data.pop("viewport", None)
+    summary = json.dumps({**result, "data": data}, ensure_ascii=False, allow_nan=False)
     encoded = base64.b64encode(screenshot["bytes"]).decode("ascii")
     return {
         "_multimodal": True,
         "text_summary": summary,
         "content": [
-            {"type": "text", "text": summary},
+            {"type": "text", "text": image_text},
             {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}},
         ],
     }

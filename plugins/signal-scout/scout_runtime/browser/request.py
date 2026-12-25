@@ -2,7 +2,7 @@ from copy import deepcopy
 from enum import Enum
 import re
 
-from ..actions import ACTION_FIELDS
+from ..actions import ACTION_FIELDS, VISION_ACTIONS, VISION_REQUIREMENTS
 from ..network.urls import validate_url
 from ._errors import ActionRejected
 
@@ -21,6 +21,11 @@ class _FormatRule(Enum):
     KEY_NONEMPTY = ("key_nonempty", "args.key", "args.key must be a nonempty key or chord string.")
     SCROLL_DIRECTION = ("scroll_direction", "args.direction", "args.direction must be up or down.")
     TARGET_ID_NONEMPTY = ("target_id_nonempty", "args.target_id", "args.target_id must be a nonempty ID from list_tabs.")
+    VIEW_NONEMPTY = ("view_nonempty", "args.view", "args.view must be a nonempty ID from the current viewport PNG.")
+    PIXEL = ("pixel_syntax", "args", "PNG coordinates must be nonnegative decimal integer strings in 0..2147483647.")
+    DELTA = ("delta_syntax", "args", "Wheel deltas must be decimal integer strings in -2147483648..2147483647.")
+    DRAG_DISTANCE = ("drag_distance", "args", "The drag must end at a different pixel.")
+    WHEEL_DISTANCE = ("wheel_distance", "args", "At least one wheel delta must be nonzero.")
 
     def __init__(self, code, field, explanation):
         self.code, self.field, self.explanation = code, field, explanation
@@ -37,6 +42,22 @@ class _FormatRejected(ActionRejected):
         super().__init__(explanation)
 
 
+def _validate_vision_args(args: dict[str, str]) -> None:
+    if not args["view"]:
+        raise _FormatRejected(_FormatRule.VIEW_NONEMPTY)
+    for key in ("x", "y", "to_x", "to_y"):
+        if key in args and (not re.fullmatch(r"[0-9]{1,10}", args[key]) or int(args[key]) >= 2**31):
+            raise _FormatRejected(_FormatRule.PIXEL)
+    if "to_x" in args and int(args["to_x"]) == int(args["x"]) and int(args["to_y"]) == int(args["y"]):
+        raise _FormatRejected(_FormatRule.DRAG_DISTANCE)
+    if "delta_x" in args:
+        for key in ("delta_x", "delta_y"):
+            if not re.fullmatch(r"[+-]?[0-9]{1,10}", args[key]) or not -(2**31) <= int(args[key]) < 2**31:
+                raise _FormatRejected(_FormatRule.DELTA)
+        if int(args["delta_x"]) == int(args["delta_y"]) == 0:
+            raise _FormatRejected(_FormatRule.WHEEL_DISTANCE)
+
+
 def copy_request(request, permissions):
     if type(request) is not dict:
         raise _FormatRejected(_FormatRule.REQUEST_OBJECT)
@@ -51,12 +72,19 @@ def copy_request(request, permissions):
     action, args = request["action"], request["args"]
     if action not in ACTION_FIELDS:
         raise _FormatRejected(_FormatRule.ACTION_SUPPORTED)
-    if permissions.get(action, "blocked") == "blocked":
+    if any(permissions.get(name) != "allowed" for name in (action, *VISION_REQUIREMENTS.get(action, ()))):
         raise ActionRejected("Browser action is blocked.")
     if set(args) != ACTION_FIELDS[action]:
         raise _FormatRejected(_FormatRule.ARGS_FIELDS, action=action)
     if not all(isinstance(value, str) for value in args.values()):
         raise _FormatRejected(_FormatRule.ARGS_STRINGS)
+    _validate_args(action, args)
+    return deepcopy(request)
+
+
+def _validate_args(action: str, args: dict[str, str]) -> None:
+    if action in VISION_ACTIONS:
+        _validate_vision_args(args)
     if action in {"click", "type"} and not re.fullmatch(r"@s[1-9][0-9]*", args["ref"]):
         raise _FormatRejected(_FormatRule.REF_SYNTAX)
     if action == "keypress" and not args["key"]:
@@ -70,4 +98,3 @@ def copy_request(request, permissions):
             validate_url(args["url"])
         except ValueError:
             raise _FormatRejected(_FormatRule.URL_SYNTAX) from None
-    return deepcopy(request)

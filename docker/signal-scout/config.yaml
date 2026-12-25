@@ -62,6 +62,12 @@ browser:
     switch_tab: allowed
     close: allowed
     restart: allowed
+    mouse_move_xy: allowed
+    mouse_click_xy: allowed
+    mouse_down: allowed
+    mouse_up: allowed
+    mouse_drag_xy: allowed
+    mouse_wheel: allowed
   viewport:
     width: 1280
     height: 720
