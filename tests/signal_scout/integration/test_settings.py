@@ -34,6 +34,31 @@ def test_BT_004_supplied_file_settings_round_trip(tmp_path):
     assert settings.load_settings(path) == config
 
 
+@pytest.mark.parametrize('overrides,expected', [
+    ({}, 3), ({'max_captcha_practice_attempts': 0}, 0), ({'max_captcha_practice_attempts': 7}, 7),
+])
+def test_MI_045_captcha_practice_limit_defaults_and_overrides(tmp_path, overrides, expected):
+    config = yaml.safe_load(CONFIG.read_bytes())
+    config['scout_mission'].pop('max_captcha_practice_attempts', None)
+    config['scout_mission'].update(overrides)
+    path = tmp_path / 'settings.yaml'
+    path.write_text(yaml.safe_dump(config))
+    loaded = settings.load_settings(path)
+    assert loaded['scout_mission']['max_captcha_practice_attempts'] == expected
+    for key in ('navigation_retries', 'action_permissions'):
+        assert loaded['browser'][key] == config['browser'][key]
+
+
+@pytest.mark.parametrize('value', [-1, True, False, 1.0, '2', None])
+def test_MI_045_invalid_captcha_practice_limit_prevents_startup(tmp_path, value):
+    config = yaml.safe_load(CONFIG.read_bytes())
+    config['scout_mission']['max_captcha_practice_attempts'] = value
+    path = tmp_path / 'settings.yaml'
+    path.write_text(yaml.safe_dump(config))
+    with pytest.raises(ValueError, match='Invalid Scout operating settings'):
+        settings.load_settings(path)
+
+
 @pytest.mark.parametrize('section,key,value', [
     ('logging','max_size_mb',0), ('logging','max_size_mb',True), ('logging','max_size_mb',1.5),
     ('logging','backup_count',0), ('logging','backup_count',21), ('logging','level','secret-invalid'),

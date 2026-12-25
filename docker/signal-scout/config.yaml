@@ -93,6 +93,7 @@ scout_network:
 
 scout_mission:
   max_review_rounds: 2
+  max_captcha_practice_attempts: 3
   max_consecutive_failures: 5
   research_model_requests: 100
   research_seconds: 3600

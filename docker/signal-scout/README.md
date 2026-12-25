@@ -55,6 +55,8 @@ One command owns one foreground mission. Normal stderr shows browser startup, mo
 
 The researcher uses `browser_scout`, `todo_list`, and `scout_report_blocker` to browse, track tasks, and report obstacles. It can also list and read [behavior guides](../../plugins/signal-scout/README.md#research-guidance-lifecycle) with `skills_list` and `skill_view`. Scout loads the required `signal-scout:browser-research` skill before inference. A missing or disabled research guide stops startup.
 
+For standalone public CAPTCHA practice forms you explicitly request, set `scout_mission.max_captcha_practice_attempts` in `docker/signal-scout/config.yaml` to a nonnegative integer. The default allows three submissions per form, including the first. Zero skips practice. The [CAPTCHA guide](../../plugins/signal-scout/skills/captcha/SKILL.md) tells Scout to skip real or uncertain access checks. The limit guides the model. It changes neither browser permissions nor navigation retries.
+
 Before accepting a final answer, Scout makes a separate [completion review](../../plugins/signal-scout/README.md#how-scout-decides-when-to-finish) request with the configured model and no tools. The reviewer can ask Hermes to continue in the same browser. Set `scout_mission.max_review_rounds` to control how many times research can resume. The default is two. Zero keeps the review and prevents follow-up rounds.
 
 Review and research share the logical request and time limits in `scout_mission`. Provider retries count separately. Report-only mode rejects browser work, keeps the conversation and tool schema, and prints partial findings with a nonzero exit code. If the model cannot answer, Scout prints an incomplete summary. Operator cancellation skips finalization. Bootstrap `chat` retains its 90-second budget, three iterations and 120-second alarm.
@@ -185,6 +187,7 @@ Raw Compose `status`, `login`, `chat`, and helper commands receive the default f
 | `scout_recovery.strategy` | `reconnect_then_restart`; alternatives `reconnect` and `restart` |
 | `scout_recovery.reconnect_attempts/restart_attempts/attempt_timeout` | 2 reconnect attempts / 1 restart attempt / 30 seconds per repair attempt |
 | `scout_recovery.max_replacements/max_repair_seconds` | 2 actual replacement admissions / 120 cumulative repair seconds |
+| `scout_mission.max_captcha_practice_attempts` | 3 total submissions per requested practice form |
 | `scout_mission.max_consecutive_failures` | 5 operational failures; ordinary format/stale/page rejections excluded |
 | `scout_mission.research_model_requests/research_seconds` | 100 logical model requests / 3600 seconds |
 | `scout_mission.finalization_model_requests/finalization_seconds` | 2 logical model requests / 60 seconds |

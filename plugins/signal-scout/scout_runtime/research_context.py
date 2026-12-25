@@ -34,9 +34,13 @@ class _Guidance:
     guide: str
     reference: str
 
-    def render(self):
+    def render(self, *, practice_attempts: int) -> str:
         return ('<scout-research-guidance>\n'
                 'Active browsing guidance. The actual user messages define the task and may override browsing preferences.\n\n'
+                'Always skip real or uncertain human verification and access checks. '
+                'For standalone public CAPTCHA practice forms explicitly requested by the user, read signal-scout:captcha first. '
+                f'Apply max_captcha_practice_attempts={practice_attempts} per form, including the first submission. '
+                'Zero means skip.\n\n'
                 + self.guide + '\n\nBrowser action reference:\n' + self.reference
                 + '\n</scout-research-guidance>\n\n')
 
@@ -428,7 +432,7 @@ class ResearchContext:
                 matching = [value for value in candidates
                             if value[2].startswith(self._incoming + '\n\n')
                             or value[2].endswith('\n\n' + self._incoming)]
-            rendered = guidance.render()
+            rendered = guidance.render(practice_attempts=self._control.policy['max_captcha_practice_attempts'])
             if boundary and self._advice:
                 if not any(self._advice in text for _, _, text in candidates):
                     rendered += self._advice

@@ -5,6 +5,7 @@ import importlib
 from io import StringIO
 import json
 from pathlib import Path
+import re
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -18,7 +19,7 @@ from tests.signal_scout.support.model import FakeSession
 @contextmanager
 def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_place=True,
                     on_compress=None, browser_result=None, native_compaction=False, database_fault=None,
-                    observe_page=None, vision=False, reports=None, threshold_tokens=60000):
+                    observe_page=None, vision=False, reports=None, threshold_tokens=60000, practice_attempts=None):
     config = yaml.safe_load((Path(__file__).resolve().parents[3] / 'docker/signal-scout/config.yaml').read_text())
     config['model']['context_length'] = 64000
     config['model']['provider'] = 'openai-codex' if mode == 'codex_responses' else 'openrouter'
@@ -28,6 +29,8 @@ def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_p
     config['compression'].update(threshold_tokens=threshold_tokens, threshold=0.95, protect_first_n=1,
                                  protect_last_n=2, in_place=in_place, codex_responses_native=native_compaction)
     config['scout_mission'].update(research_model_requests=60, max_review_rounds=2)
+    if practice_attempts is not None:
+        config['scout_mission']['max_captcha_practice_attempts'] = practice_attempts
     home = tmp_path / 'native-home'
     home.mkdir()
     (home / 'config.yaml').write_text(yaml.safe_dump(config))
@@ -133,7 +136,7 @@ def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_p
             event_callback=event, persistence=db)
         mission = plugin.research_context.__package__ + '.mission'
         control = importlib.import_module(mission).MissionControl(
-            config['scout_mission'])
+            runner.load_settings(home / 'config.yaml')['scout_mission'])
 
         class Browser(FakeSession):
             def request(self, proposal, **_):
@@ -242,7 +245,9 @@ def assert_tool_pairs(request, mode):
 
 @pytest.mark.parametrize('mode', ['codex_responses', 'chat_completions'])
 @pytest.mark.parametrize('in_place', [True, False])
-def test_MI_045_BR_001_native_read_only_skills_survive_compaction(tmp_path, monkeypatch, mode, in_place):
+@pytest.mark.parametrize('practice_attempts', [0, 7])
+def test_MI_045_BR_001_native_read_only_skills_survive_compaction(
+        tmp_path, monkeypatch, mode, in_place, practice_attempts):
     root = Path(__file__).resolve().parents[3] / 'plugins/signal-scout/skills'
     optional = ['signal-scout:cookie-consent', 'signal-scout:login-required', 'signal-scout:captcha']
     descriptions, bodies = {}, {}
@@ -265,13 +270,14 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(tmp_path, monk
         if not boundaries:
             assert index <= 18, 'No native compaction after reading the guides and browsing'
             return {'action': 'navigate', 'args': {'url': 'https://example.test/' + str(index)}}
-        if index == boundaries[0] + 1:
-            return 'skill_view', {'name': optional[0]}
-        if index == boundaries[0] + 2:
+        if index <= boundaries[0] + len(optional):
+            return 'skill_view', {'name': optional[index - boundaries[0] - 1]}
+        if index == boundaries[0] + len(optional) + 1:
             return edit
         return 'Read-only research complete.'
 
     with native_research(tmp_path, monkeypatch, plan, mode=mode, in_place=in_place, threshold_tokens=52000,
+                         practice_attempts=practice_attempts,
                          on_compress=lambda _, position: boundaries.append(position)) as (
             research, _agent, wires, _events, summaries, _control), patch('tools.skill_manager_tool.skill_manage') as manage:
         result = research.turn('Research public sources.')
@@ -286,6 +292,7 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(tmp_path, monk
     for wire in wires:
         assert_tool_pairs(wire, mode)
         assert wire['tools'] == wires[0]['tools']
+        assert re.findall(r'max_captcha_practice_attempts=(\d+)', json.dumps(wire)) == [str(practice_attempts)]
     for wire in (wires[0], wires[boundary]):
         system = wire.get('instructions') or wire['messages'][0]['content']
         index = system.partition('<available_skills>')[2].partition('</available_skills>')[0]
@@ -294,6 +301,8 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(tmp_path, monk
         users = [text for role, _, text in research_texts(wire, mode) if role == 'user']
         assert sum(text.count(research._good.guide) for text in users) == 1
         assert sum(text.count(research.action_reference) for text in users) == 1
+        assert any('signal-scout:captcha' in text and f'max_captcha_practice_attempts={practice_attempts}' in text
+                   for text in users)
         for name in optional:
             assert bodies[name].splitlines()[0] not in json.dumps(wire)
 
@@ -306,12 +315,12 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(tmp_path, monk
     assert listing['success']
     catalog = {row['name']: row['description'] for row in listing['skills']}
     assert descriptions.items() <= catalog.items()
-    for number, name in [*enumerate(optional, start=2), (boundary + 1, optional[0])]:
+    for number, name in [*enumerate(optional, start=2), *enumerate(optional, start=boundary + 1)]:
         # Hermes can append a repeat-result warning when a skill is reopened.
         view, _ = json.JSONDecoder().raw_decode(reply(number))
         assert view['success'] and view['name'] == name and bodies[name] in view['content']
         assert all(bodies[other] not in view['content'] for other in optional if other != name)
-    for number in (len(optional) + 2, boundary + 2):
+    for number in (len(optional) + 2, boundary + len(optional) + 1):
         assert "Tool 'skill_manage' does not exist" in reply(number)
 
 

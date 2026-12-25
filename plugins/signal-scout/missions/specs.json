@@ -920,11 +920,22 @@
       "id": "MI_045",
       "subfeature": "research-context",
       "title": "Find and read guidance for a website obstacle",
-      "contract": "At the first research request and after compaction, Hermes shows the researcher the names and descriptions of Scout's available skills. The browser-research guide remains preloaded. Scout can list skills and read a matching guide on demand without loading all the other procedures into every request. It cannot create, edit or delete skills. Cookie guidance directs Scout to reject optional cookies. Required sign-in stays with the user on the site. CAPTCHA guidance directs Scout to try another permitted source or report the block without bypassing the check or asking for human verification. These are instructions for the researcher. They grant no new site permissions.",
+      "contract": "At the first research request and after compaction, Hermes shows the researcher the names and descriptions of Scout's available skills. The browser-research guide remains preloaded. Scout can list skills and read a matching guide on demand without loading all the other procedures into every request. It cannot create, edit or delete skills. Cookie guidance directs Scout to reject optional cookies. Required sign-in stays with the user on the site. For real or uncertain CAPTCHA access checks, the guide directs Scout to leave, try another permitted source or report the block without attempting verification or asking a person to do so. Only when the user explicitly requests a standalone public practice form does the guidance allow attempts. Scout receives scout_mission.max_captcha_practice_attempts at startup and after compaction. This nonnegative integer defaults to three total submissions per form including the first. Zero means skip. Invalid values prevent startup. The guide directs Scout to count submissions across refreshes and compaction, retry only after explicit rejection, stop on success, uncertainty or exhaustion, and report the result accurately. These instructions grant no new site permissions.",
       "requiredCoverage": [
+        "unit",
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_settings.py",
+          "test": "test_MI_045_captcha_practice_limit_defaults_and_overrides"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_settings.py",
+          "test": "test_MI_045_invalid_captcha_practice_limit_prevents_startup"
+        },
         {
           "layer": "unit",
           "file": "tests/signal_scout/reporting/test_reports.py",
