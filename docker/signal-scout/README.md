@@ -14,6 +14,7 @@ Run commands from repository root. Requires Linux Docker Engine, Compose with na
 | `browser_run.py` | Trusted host ownership lock, browser creation, exact teardown |
 | `browser_smoke.py` | Operator smoke command using the shared browser lifecycle |
 | `mission_run.py` | Foreground mission ownership and native headed browser launch |
+| `discord_control.py`, `discord_session.py`, `discord_board.py` | Discord commands, the owned launcher and the live task image |
 | `../../plugins/signal-scout/scout_runtime/network/` | Direct `scout_runtime.network.firewall` and `scout_runtime.network.proxy` module entrypoints |
 | `chromium-seccomp.json` | Browser container namespace sandbox syscall profile |
 | `../../plugins/signal-scout/scout_runtime/` | Importable browser/network runtime, settings/readiness, mission data, and logging |
@@ -76,7 +77,7 @@ Configure `scout_reporting.interval_seconds`, `page_timeout_seconds`, and `shutd
 
 ### Send reports to Discord
 
-Choose a private text channel whose members can see the research request, page URLs, task list, and findings. Give the bot permission to view the channel, send messages, and attach files. Scout only sends reports. It needs no interactions endpoint or running chat gateway.
+Choose a private text channel whose members can see the research request, page URLs, task list, and findings. Give the bot permission to view the channel, send messages, and attach files. Report delivery works without the optional controller.
 
 1. Use the project's Python environment for the launcher. It includes `python-dotenv`.
 2. In the checkout that launches the mission, put `DISCORD_BOT_TOKEN=your-bot-token` in the ignored file `docker/signal-scout/.env.local`. Keep this file private.
@@ -94,6 +95,41 @@ Choose a private text channel whose members can see the research request, page U
 The first dashboard is due after 15 minutes by default. If a dashboard is too long for one message, Scout attaches the full Markdown. A mission that finishes sooner sends only the outcome and `report.md`. Handled cancellations, failures, and incomplete missions also send their saved final reports.
 
 Scout saves each report before sending it. If delivery falls behind, Scout keeps the newest pending dashboard and gives the final report priority. All saved dashboards stay on disk. If Discord rejects a message or times out, check stderr and read the saved report. Scout does not retry a post that might already have reached Discord.
+
+### Control a mission from Discord
+
+Use the same application, bot token and report channel as above. **Anyone with access to the control channel can spend Scout's model quota, change the goal or stop a mission.** Set channel permissions accordingly. Install the bot with application commands enabled. Leave Discord's Interactions Endpoint URL empty. The controller listens through the [Discord Gateway](https://docs.discord.com/developers/events/gateway).
+
+The task board and commands use the report channel by default. To use a different text channel on the same server, add `control_channel` next to `home_channel` in `~/.config/signal-scout/config.yaml`. Both channels need the bot permissions listed above.
+
+```yaml
+platforms:
+  discord:
+    home_channel:
+      chat_id: "123456789012345678"
+    control_channel:
+      chat_id: "234567890123456789"
+```
+
+Build Scout and sign in to its model account as for a foreground mission. Include `--extra discord` when creating the host Python environment. The following example creates a new environment. Use a fresh output directory.
+
+```bash
+python -m pm.build_env --source . --out "$HOME/.local/share/scout-discord" --group dev --group test --extra all --extra trace-upload --extra discord --no-install-project
+"$HOME/.local/share/scout-discord/bin/python" docker/signal-scout/discord_control.py
+```
+
+For a [named worker](#use-a-named-development-worker), add `--environment /absolute/path/to/environment.json` to the second command. Run one controller for the bot. Keep that process running while you want to receive commands. It registers the server's `/scout` commands. A connected bot can be idle between missions.
+
+| Command | Result |
+| --- | --- |
+| `/scout status` | Check the current phase and task progress. |
+| `/scout start request:Research the history of ham` | Start a mission if the controller is free. |
+| `/scout change request:Focus on how refrigeration changed ham production` | Replace the goal while keeping the same browser, conversation, tasks and remaining budget. |
+| `/scout stop` | Request cancellation. Wait for cleanup before starting again. |
+
+The buttons on the board use the same commands. Start and Change open a form. Enter the complete new goal when changing direction. A queued change can wait for a tool batch to finish. Check the board for the active goal. A task can be marked done before the completion review accepts the research.
+
+The board updates in place when Scout changes its task list. It can skip intermediate edits when Discord is slow. The periodic dashboard and final Markdown still go to the report channel. The controller only operates missions it starts. It cannot take over an independently launched CLI mission or resume a mission after a host crash.
 
 ## Ownership and lifetime
 

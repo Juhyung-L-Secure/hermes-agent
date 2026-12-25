@@ -178,7 +178,9 @@ assert all(b'offline-discord-fixture' not in data and b'private fixture rejectio
     assert second.returncode == 1, second.stderr
     saved, after = _saved(stack, cli_images)
     assert after == posts and saved[first_id] == files
-    second_id, = saved.keys() - first.keys()
+    added = saved.keys() - first.keys()
+    assert len(added) == 1, second.stderr
+    second_id = added.pop()
     second_files = saved[second_id]
     blocked = json.loads(second_files['report.json'])
     assert blocked['outcome'] == 'incomplete'

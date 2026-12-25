@@ -512,6 +512,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_research_context_delivery.py",
           "test": "test_MI_037_MI_038_native_mid_tool_compaction_keeps_complete_context"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_038_MI_039_MI_044_native_batch_steer_survives_compaction"
         }
       ],
       "otherCoverage": [],
@@ -581,6 +586,16 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_completion_review.py",
           "test": "test_MI_039_rejects_mixed_tool_and_review"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_039_MI_043_MI_044_RP_030_RP_038_change_during_review_discards_old_approval"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_038_MI_039_MI_044_native_batch_steer_survives_compaction"
         }
       ],
       "otherCoverage": [],
@@ -590,7 +605,7 @@
       "id": "MI_040",
       "subfeature": "completion-review",
       "title": "Reopen research only for a specific, actionable gap",
-      "contract": "Return an approved answer unchanged. A continuation names an unresolved part of the original goal and suggests a safe direction without passing through new reviewer instructions. Keep the same research agent, task store, browser, tool permissions and goal through correction and compaction. The researcher owns one task per independently useful outcome when planning helps. Review each new proposal. Allow two extra research rounds by default. scout_mission.max_review_rounds accepts a nonnegative integer, including zero for review without continuation. Stop on a repeated gap without new evidence, a real blocker, exhausted allowances or unavailable review. Label unverified drafts, retain available findings and return a nonzero partial outcome.",
+      "contract": "Return an approved answer unchanged. A continuation names an unresolved part of the active goal and suggests a safe direction without passing through new reviewer instructions. Keep the same research agent, task store, browser, tool permissions and goal through correction and compaction. Only an accepted operator change under MI_044 can replace that goal. The researcher owns one task per independently useful outcome when planning helps. Review each new proposal. Allow two extra research rounds by default. scout_mission.max_review_rounds accepts a nonnegative integer, including zero for review without continuation. Stop on a repeated gap without new evidence, a real blocker, exhausted allowances or unavailable review. Label unverified drafts, retain available findings and return a nonzero partial outcome.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -640,6 +655,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_completion_review.py",
           "test": "test_MI_040_native_interruption_bypasses_review"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_040_MI_041_MI_044_unread_change_uses_remaining_turn_and_correction_allowance"
         }
       ],
       "otherCoverage": [],
@@ -694,6 +714,198 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_review_failures.py",
           "test": "test_MI_041_late_valid_decision_does_not_override_a_terminal_condition"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_040_MI_041_MI_044_unread_change_uses_remaining_turn_and_correction_allowance"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_041_MI_044_failed_inference_never_replays_change_or_old_findings"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "MI_042",
+      "subfeature": "discord-control",
+      "title": "Control Scout in the selected Discord channel",
+      "contract": "While the operator runs the bot, anyone in the configured server channel can request status, start a mission with a nonblank research request, stop it, or submit a revised goal. Slash commands and board controls enforce the same scope, including form submissions. Other servers, channels and direct messages cannot read private status or change Scout. Stale controls and repeated delivery cannot start a duplicate mission or affect a later one. Model and page text cannot issue commands, change the destination or obtain credentials.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_discord_session.py",
+          "test": "test_MI_042_MI_043_stop_before_startup_and_shutdown_do_not_launch"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_discord_session.py",
+          "test": "test_MI_042_MI_043_RP_040_stop_waits_for_owned_cleanup_and_stale_controls_expire"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_MI_042_only_the_selected_channel_can_use_commands_buttons_and_forms"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_MI_042_MI_043_commands_and_forms_bind_to_their_own_mission"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_MI_042_reject_control_channel_outside_report_server"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_MI_042_MI_043_listener_uses_only_local_credentials_and_selected_channel"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_discord_control_integration.py",
+          "test": "test_MI_042_MI_043_MI_044_RP_030_RP_039_RP_040_RP_041_RP_042_change_then_stop"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "MI_043",
+      "subfeature": "discord-control",
+      "title": "Own one mission through cleanup",
+      "contract": "The controller stays available while idle and distinguishes starting, active research, completion review, stopping and the terminal outcome. It launches at most one mission at a time in the selected Scout environment. Stop requests target only that launcher and preserve ordinary cancellation and report handling. A new run must wait for cleanup. A failed launch or lost update connection never grants control of another mission. Ordinary foreground runs remain independent.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_discord_session.py",
+          "test": "test_MI_042_MI_043_stop_before_startup_and_shutdown_do_not_launch"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_discord_session.py",
+          "test": "test_MI_042_MI_043_RP_040_stop_waits_for_owned_cleanup_and_stale_controls_expire"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_discord_session.py",
+          "test": "test_MI_043_MI_044_RP_041_changes_follow_acknowledgements_and_tasks_follow_revisions"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_discord_session.py",
+          "test": "test_MI_043_MI_044_RP_041_lost_stream_keeps_last_tasks_and_independent_stop"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_discord_session.py",
+          "test": "test_MI_043_RP_041_bad_frames_cannot_complete_a_mission_or_grant_control"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_discord_session.py",
+          "test": "test_MI_043_failed_start_releases_socket_and_does_not_adopt_other_missions"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_discord_session.py",
+          "test": "test_MI_043_RP_039_RP_040_only_controlled_scout_gets_private_socket_and_attach_nonce"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_039_MI_043_MI_044_RP_030_RP_038_change_during_review_discards_old_approval"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_043_MI_044_RP_040_private_stream_accepts_only_framed_goals"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_MI_042_MI_043_commands_and_forms_bind_to_their_own_mission"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_MI_042_MI_043_listener_uses_only_local_credentials_and_selected_channel"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_discord_control_integration.py",
+          "test": "test_MI_042_MI_043_MI_044_RP_030_RP_039_RP_040_RP_041_RP_042_change_then_stop"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_MI_043_RP_042_shutdown_finishes_the_board_or_leaves_a_stalled_upload"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "MI_044",
+      "subfeature": "discord-control",
+      "title": "Apply a revised research goal to the same mission",
+      "contract": "An operator can replace the research goal while Scout is working. Distinguish a queued change from one received by the researcher. Apply the new request at a safe opportunity between tool batches or turns, without cancelling an in-flight browser action. Preserve the browser, history, tasks, evidence and cumulative limits. Compaction and completion review use the active request. An earlier answer or review cannot settle a superseding request. Report changes that cannot take effect. Saved final reports retain the original and latest applied requests when they differ.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_discord_session.py",
+          "test": "test_MI_043_MI_044_RP_041_changes_follow_acknowledgements_and_tasks_follow_revisions"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_discord_session.py",
+          "test": "test_MI_043_MI_044_RP_041_lost_stream_keeps_last_tasks_and_independent_stop"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_039_MI_043_MI_044_RP_030_RP_038_change_during_review_discards_old_approval"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_038_MI_039_MI_044_native_batch_steer_survives_compaction"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_040_MI_041_MI_044_unread_change_uses_remaining_turn_and_correction_allowance"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_041_MI_044_failed_inference_never_replays_change_or_old_findings"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_043_MI_044_RP_040_private_stream_accepts_only_framed_goals"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_discord_control_integration.py",
+          "test": "test_MI_042_MI_043_MI_044_RP_030_RP_039_RP_040_RP_041_RP_042_change_then_stop"
         }
       ],
       "otherCoverage": [],

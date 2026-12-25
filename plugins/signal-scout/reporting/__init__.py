@@ -104,10 +104,10 @@ class _State:
     errors: set = field(default_factory=set)
     blockers: dict = field(default_factory=dict)
     reviews: list = field(default_factory=list)
-    tasks: _TaskList = _TaskList(0, ())
+    tasks: _TaskList = _TaskList(-1, ())
     page: dict = field(default_factory=lambda: {'url': None, 'observed_at': None, 'state': 'unavailable'})
 
-    def accept(self, fact):
+    def accept(self, fact, stream=None):
         if isinstance(fact, _ModelFact):
             if fact.state != 'started' and fact.key not in self.attempts:
                 return
@@ -149,8 +149,10 @@ class _State:
             else:
                 self.blockers[key] = fact.message
         elif isinstance(fact, _TaskList):
-            if fact.revision >= self.tasks.revision:
+            if fact.revision > self.tasks.revision:
                 self.tasks = fact
+                if stream is not None:
+                    stream.publish(revision=fact.revision, tasks=list(fact.items))
             self.phase = 'Running'
 
     @staticmethod
@@ -219,10 +221,12 @@ def dashboard_text(value):
 
 
 class MissionReports:
-    def __init__(self, goal, settings, console, *, delivery=None):
+    def __init__(self, goal, settings, console, *, delivery=None, stream=None):
         from hermes_constants import get_hermes_home
 
         self.goal, self.settings, self.console = goal, settings, console
+        self.effective_goal = goal
+        self._stream = stream
         self._delivery = delivery
         self.directory = get_hermes_home() / 'signal-scout' / 'missions' / uuid.uuid4().hex
         self._queue = queue.Queue()
@@ -390,14 +394,20 @@ class MissionReports:
                     'stop_reason': reason, 'started_at': self.started_at, 'finished_at': generated,
                     'findings': answer, 'limitations': [_TOKEN_SCOPE],
                     'dashboard': dashboard}
-                text = (f"# Research report\n\nGoal: {self.goal}\n\nOutcome: {fact.outcome}\n\n"
+                goals = f"Goal: {self.goal}\n\n"
+                if self.effective_goal != self.goal:
+                    value['effective_goal'] = self.effective_goal
+                    goals += f"Effective goal: {self.effective_goal}\n\n"
+                text = (f"# Research report\n\n{goals}Outcome: {fact.outcome}\n\n"
                     f"Stop reason: {reason}\n\n{answer}\n\n"
                     '## Execution summary\n\n' + dashboard_text(dashboard) + '\n'
                     f'{_TOKEN_SCOPE}\n')
                 self.saved = self._documents('report', value, text)
+                if self._stream is not None:
+                    self._stream.publish(phase=fact.outcome)
                 return
             if fact is not None:
-                state.accept(fact)
+                state.accept(fact, self._stream)
             if time.monotonic() >= deadline and not self._closing.is_set():
                 while True:
                     try:
@@ -407,7 +417,7 @@ class MissionReports:
                     if isinstance(pending, _Final):
                         self._queue.put(pending)
                         break
-                    state.accept(pending)
+                    state.accept(pending, self._stream)
                 self._refresh_page(state)
                 if not self._closing.is_set():
                     generated = _now()

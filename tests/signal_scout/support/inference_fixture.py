@@ -4,6 +4,7 @@ import json
 import logging
 from pathlib import Path
 import signal
+from threading import Event
 import time
 
 import httpx
@@ -13,6 +14,8 @@ _main_calls = 0
 _scenario = None
 _retry_body = None
 _attempt_awaiting_reconnect = None
+_REVISED = 'Inspect the source button and report its label.'
+_steered = Event()
 _REPORT_TASKS = [
     {'id': 'sources', 'content': 'Find sources.', 'status': 'completed'},
     {'id': 'read', 'content': 'Read a source.', 'status': 'in_progress'},
@@ -78,10 +81,47 @@ def _output_text(body, call_id=None):
     return native
 
 
-def _result(body):
-    output = _output_text(body)
+def _result(body, call_id=None):
+    output = _output_text(body, call_id)
     assert output.startswith('<untrusted_tool_result source="browser_scout">\n')
     return json.loads(output.split("\n\n", 1)[1].rsplit("\n</untrusted_tool_result>", 1)[0])
+
+
+def _inspect_source(result):
+    snapshot = result["data"]["snapshot"]
+    matches = [row for row in snapshot.splitlines() if '"Inspect source"' in row and "[@s" in row]
+    assert len(matches) == 1
+    reference = matches[0].rsplit("[", 1)[1][:-1]
+    return _tool("click", {"ref": reference}, "Inspect controlled source control")
+
+
+def _control(request, body):
+    if _main_calls == 2:
+        assert _result(body)['status'] == 'success'
+        # Let the operator read the board before the offline model finishes its next response.
+        agent = _current_attempt().binding.agent
+        steer = agent.steer
+
+        def observe_change(*args, **kwargs):
+            accepted = steer(*args, **kwargs)
+            _steered.set()
+            return accepted
+
+        agent.steer = observe_change
+        return _reply(request, body, [_function_call('todo_list', 'task-write', {'todos': _REPORT_TASKS})])
+    if _main_calls == 3:
+        assert json.loads(_output_text(body, 'task-write'))['todos'] == _REPORT_TASKS
+        assert _steered.wait(30), 'No goal change received during research'
+        return _reply(request, body, [_function_call('todo_list', 'task-read', {})])
+    if _main_calls == 4:
+        assert any(item.get('role') == 'user' and _REVISED in json.dumps(item) for item in body['input'])
+        assert json.loads(_output_text(body, 'task-read'))['todos'] == _REPORT_TASKS
+        return _reply(request, body, [_inspect_source(_result(body, 'call-navigate'))])
+    if _main_calls == 5:
+        assert _result(body)['status'] == 'success'
+        return _reply(request, body, [_function_call('todo_list', 'task-clear', {'todos': []})])
+    assert _main_calls == 6 and json.loads(_output_text(body, 'task-clear'))['todos'] == []
+    return _reply(request, body, [_message('The button says Inspect source.')])
 
 
 def _send(self, request, **kwargs):
@@ -113,7 +153,7 @@ def _send(self, request, **kwargs):
         part, = item['content']
         assert item['role'] == 'user' and part['type'] == 'input_text'
         case = json.loads(part['text'])
-        assert case['goal'] == 'CLI fixture ' + _scenario
+        assert case['goal'] == (_REVISED if _scenario == 'control' else 'CLI fixture ' + _scenario)
         if _scenario == 'blocked':
             record = next(row for row in case['evidence'] if row['action'] == 'navigate')
             assert record['status'] == 'rejected' and not record['execution_started']
@@ -130,7 +170,7 @@ def _send(self, request, **kwargs):
         assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0), "Research inherited a process alarm"
         initial = json.dumps(body["input"], ensure_ascii=False)
         for scenario in ("success", "exhaust", "fatal", "interrupted", "blocked", "cancel", "headed",
-                         "startupfail", "budgetsuccess", "budgetexhaust", "reporting"):
+                         "startupfail", "budgetsuccess", "budgetexhaust", "reporting", "control"):
             if "CLI fixture " + scenario in initial:
                 _scenario = scenario
                 break
@@ -163,6 +203,8 @@ def _send(self, request, **kwargs):
             adapter = get_plugin_manager()._plugins['signal-scout'].module.browser_tools
             adapter._binding.session._permissions['navigate'] = 'blocked'
         return _reply(request, body, [_tool("navigate", {"url": "http://public.test/cli-mission"}, "Read controlled research source")])
+    if _scenario == 'control':
+        return _control(request, body)
     if _scenario == 'reporting':
         if _main_calls == 2:
             assert _result(body)['status'] == 'success'
@@ -207,11 +249,7 @@ def _send(self, request, **kwargs):
         return _reply(request, body, [_message("Controlled blocked action preserved healthy conversation.")])
     assert latest["status"] == "success"
     if _main_calls == 2:
-        snapshot = latest["data"]["snapshot"]
-        matches = [row for row in snapshot.splitlines() if '"Inspect source"' in row and "[@s" in row]
-        assert len(matches) == 1
-        reference = matches[0].rsplit("[", 1)[1][:-1]
-        return _reply(request, body, [_tool("click", {"ref": reference}, "Inspect controlled source control")])
+        return _reply(request, body, [_inspect_source(latest)])
     if _scenario in {'exhaust', 'budgetsuccess', 'budgetexhaust'}:
         attempt = _current_attempt()
         assert attempt.number == _main_calls - 2

@@ -5,12 +5,14 @@ from contextlib import redirect_stdout
 from functools import partial
 import json
 import os
+import re
 import signal
 import sys
 
 from ..reporting.discord import Delivery, Destination
 from ..scout_runtime.mission import MissionControl, MissionOutcome, MissionRequest
 from .console import MissionConsole
+from .control import control_stream
 from ..scout_runtime.settings import load_settings
 from ..scout_runtime.runtime_logging import configure_logging
 
@@ -27,7 +29,8 @@ def research(request, config, console, *, delivery=None):
     research = plugin.research_context.ResearchContext()
     provider, model = config["model"]["provider"], config["model"]["default"]
     control = MissionControl(config["scout_mission"])
-    with plugin.reporting.MissionReports(request.text, config['scout_reporting'], console, delivery=delivery) as reports:
+    with control_stream(request.control) as stream, plugin.reporting.MissionReports(
+            request.text, config['scout_reporting'], console, delivery=delivery, stream=stream) as reports:
         agent = None
         result = None
         failure_reason = None
@@ -53,7 +56,7 @@ def research(request, config, console, *, delivery=None):
                                    observe_page=session.take_page_observation), \
                      adapter.bind_browser(session, on_fatal=partial(agent.interrupt, hard_cancel=True),
                                           action_reference=lambda: research.action_reference, control=control):
-                    result = research.resolve(request.text)
+                    result = research.resolve(request.text, stream=stream)
         except KeyboardInterrupt:
             if agent is not None:
                 agent.interrupt(hard_cancel=True)
@@ -93,9 +96,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     os.umask(0o077)
     data = json.load(sys.stdin)
-    if not isinstance(data, dict) or set(data) not in ({"text"}, {"text", "discord"}):
+    if not isinstance(data, dict) or "text" not in data or data.keys() - {"text", "discord", "control"}:
         raise ValueError("Invalid Scout research request.")
-    request = MissionRequest(data["text"])
+    if "control" in data and (not isinstance(data["control"], str) or not re.fullmatch("[0-9a-f]{32}", data["control"])):
+        raise ValueError("Invalid Scout control request.")
+    request = MissionRequest(data["text"], data.get("control"))
     config = load_settings()
     configure_logging("scout", config)
     delivery = None

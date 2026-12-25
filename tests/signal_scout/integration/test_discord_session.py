@@ -1,0 +1,280 @@
+"""Exercise launcher ownership and the private socket without Discord or Docker."""
+
+import asyncio
+import json
+import multiprocessing
+import os
+from pathlib import Path
+import re
+import signal
+import stat
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+import pytest_asyncio
+
+from tests.waiting import async_wait_until
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "docker/signal-scout"))
+import discord_session
+import mission_run
+
+
+pytestmark = pytest.mark.platforms("posix")
+SETTINGS = mission_run.DiscordSettings("offline-test-token", "123456789")
+TASK = {"id": "read", "content": "Read the timetable.", "status": "in_progress"}
+
+
+def _offline_launcher(pipe, settings, goal, control):
+    class OfflineMission:
+        def __init__(self, request, *, environment):
+            self.goal = request.text
+            self.pipe = environment
+
+        def run(self, *, discord, control):
+            self.pipe.send((self.goal, discord.channel, control, os.getpid()))
+            try:
+                return self.pipe.recv()
+            except KeyboardInterrupt:
+                self.pipe.send("cleaning")
+                self.pipe.recv()
+                return 130
+
+    discord_session.MissionRun = OfflineMission
+    discord_session._launch(pipe, settings, goal, control)
+
+
+@pytest_asyncio.fixture
+async def session(monkeypatch):
+    monkeypatch.setattr(discord_session, "_launch", _offline_launcher)
+    peer, launcher = multiprocessing.Pipe()
+    views = []
+    controller = discord_session.Controller(launcher, SETTINGS, views.append)
+    try:
+        yield controller, peer, views
+    finally:
+        if controller.view.active:
+            controller.stop(run=controller.view.run)
+            peer.send(130)
+        await asyncio.wait_for(controller.close(), timeout=10)
+        launcher.close()
+        peer.close()
+
+
+async def _receive(peer):
+    await async_wait_until(peer.poll, what="launcher handshake or cancellation")
+    return peer.recv()
+
+
+async def _start(controller, peer):
+    assert controller.start("Read the timetable", run=controller.view.run) == "Starting Scout."
+    assert controller.view.phase == "starting"
+    goal, channel, control, pid = await _receive(peer)
+    assert (goal, channel) == ("Read the timetable", "123456789")
+    assert os.getsid(pid) == pid
+    return control
+
+
+def _write(writer, **event):
+    writer.write(json.dumps(event, ensure_ascii=False).encode() + b"\n")
+
+
+async def _connect(control):
+    reader, writer = await asyncio.open_unix_connection(control.directory / "control.sock")
+    _write(writer, hello=control.nonce)
+    _write(writer, phase="running")
+    return reader, writer
+
+
+@pytest.mark.asyncio
+async def test_MI_042_MI_043_stop_before_startup_and_shutdown_do_not_launch(session):
+    controller, peer, views = session
+    assert controller.view == discord_session.View()
+    assert controller.start(" \n", run="") == "Enter a research request."
+    assert controller.start("\ud800", run="") == "Enter a research request."
+    assert controller.start("First", run="") == "Starting Scout."
+    run = controller.view.run
+    assert controller.stop(run=run) == "Stopping Scout."
+    assert controller.start("Second", run=run) == "Cannot start a mission. Check Scout status."
+    await controller.close()
+    assert [view.phase for view in views] == ["starting", "stopping", "cancelled"]
+    assert controller.start("Third", run=run) == "Cannot start a mission. Check Scout status."
+    assert not peer.poll()
+
+
+@pytest.mark.asyncio
+async def test_MI_042_MI_043_RP_040_stop_waits_for_owned_cleanup_and_stale_controls_expire(session):
+    controller, peer, views = session
+    first = await _start(controller, peer)
+    run = controller.view.run
+    assert re.fullmatch(r"[a-f0-9]{32}", first.nonce)
+    assert run != first.nonce and 0 < len(run) <= 32
+    path = first.directory / "control.sock"
+    assert path.is_socket()
+    assert [stat.S_IMODE(p.stat().st_mode) for p in (path.parent.parent, path.parent, path)] == [0o700, 0o711, 0o666]
+    assert controller.change("too early", run=run, revision=0) == "Cannot change this mission. Check Scout status."
+    assert controller.start("duplicate", run=run) == "Cannot start a mission. Check Scout status."
+    assert controller.stop(run=run) == "Stopping Scout."
+    assert await _receive(peer) == "cleaning"
+    assert controller.stop(run=run) == "Cannot stop this mission. Check Scout status."
+    assert controller.start("too early", run=run) == "Cannot start a mission. Check Scout status."
+    assert controller.view.phase == "stopping"
+    assert path.exists()
+    peer.send(130)
+    await async_wait_until(lambda: controller.view.phase == "cancelled")
+    assert not first.directory.parent.exists()
+    assert controller.start("stale modal", run="") == "Cannot start a mission. Check Scout status."
+    second = await _start(controller, peer)
+    assert controller.view.run != run and first.nonce != second.nonce
+    reader, writer = await asyncio.open_unix_connection(second.directory / "control.sock")
+    _write(writer, hello=first.nonce)
+    _write(writer, phase="running")
+    assert await asyncio.wait_for(reader.read(), timeout=5) == b""
+    writer.close()
+    assert controller.view.phase == "starting"
+    _, writer = await _connect(second)
+    await async_wait_until(lambda: controller.view.phase == "running")
+    assert controller.stop(run=run) == "Cannot stop this mission. Check Scout status."
+    assert controller.change("wrong mission", run=run, revision=0) == "Cannot change this mission. Check Scout status."
+    closing = asyncio.create_task(controller.close())
+    assert await _receive(peer) == "cleaning"
+    assert not closing.done()
+    _write(writer, phase="running")
+    _write(writer, phase="cancelled")
+    peer.send(130)
+    await asyncio.wait_for(closing, timeout=5)
+    writer.close()
+    assert [view.phase for view in views] == [
+        "starting", "stopping", "cancelled", "starting", "running", "stopping", "cancelled"]
+    assert not second.directory.parent.exists()
+
+
+@pytest.mark.asyncio
+async def test_MI_043_MI_044_RP_041_changes_follow_acknowledgements_and_tasks_follow_revisions(session):
+    controller, peer, views = session
+    control = await _start(controller, peer)
+    reader, writer = await _connect(control)
+    run = controller.view.run
+    child = {"id": "day", "parent": "read", "content": "When?\n雪", "status": "completed"}
+    _write(writer, revision=2, tasks=[TASK, child])
+    _write(writer, revision=1, tasks=[])
+    _write(writer, revision=2, tasks=[])
+    _write(writer, phase="reviewing")
+    await async_wait_until(lambda: controller.view.phase == "reviewing")
+    assert controller.view.tasks == (TASK, child)
+    assert controller.change(" \n", run=run, revision=0) == "Enter a revised research request."
+    assert controller.change("\ud800", run=run, revision=0) == "Enter a revised research request."
+    assert controller.change("Only Friday.\n雪", run=run, revision=0) == "Goal change queued."
+    assert controller.change("too soon", run=run, revision=0) == "Cannot change this mission. Check Scout status."
+    assert json.loads(await asyncio.wait_for(reader.readline(), timeout=5)) == {"goal": "Only Friday.\n雪", "change": 1}
+    assert controller.view.pending and controller.view.goal == "Read the timetable"
+    _write(writer, revision=3, tasks=[child])
+    _write(writer, revision=4, tasks=[])
+    _write(writer, applied=1)
+    await async_wait_until(lambda: controller.view.revision == 1)
+    assert controller.view == discord_session.View("running", "Only Friday.\n雪", run=run, revision=1)
+    assert [view.tasks for view in views if view.tasks] == [(TASK, child)] * 3 + [(child,)]
+    assert controller.change("stale", run=run, revision=0) == "Cannot change this mission. Check Scout status."
+    assert controller.change("New goal", run=run, revision=1) == "Goal change queued."
+    assert json.loads(await asyncio.wait_for(reader.readline(), timeout=5)) == {"goal": "New goal", "change": 2}
+    _write(writer, rejected=2)
+    _write(writer, phase="incomplete")
+    assert await asyncio.wait_for(reader.read(), timeout=5) == b""
+    writer.close()
+    assert controller.view.active and controller.view.rejected and not controller.view.pending
+    assert controller.change("late", run=run, revision=1) == "Cannot change this mission. Check Scout status."
+    assert controller.start("late", run=run) == "Cannot start a mission. Check Scout status."
+    peer.send(1)
+    await async_wait_until(lambda: not controller.view.active)
+    assert controller.view == discord_session.View("incomplete", "Only Friday.\n雪", run=run, revision=1, rejected=True)
+
+
+@pytest.mark.asyncio
+async def test_MI_043_MI_044_RP_041_lost_stream_keeps_last_tasks_and_independent_stop(session):
+    controller, peer, _ = session
+    control = await _start(controller, peer)
+    reader, writer = await _connect(control)
+    tasks = [dict(TASK, id=str(i), content="雪" * 4000) for i in range(256)]
+    _write(writer, revision=1, tasks=tasks)
+    await writer.drain()
+    await async_wait_until(lambda: controller.view.tasks)
+    run = controller.view.run
+    assert controller.change("Unconfirmed", run=run, revision=0) == "Goal change queued."
+    assert json.loads(await asyncio.wait_for(reader.readline(), timeout=5)) == {"goal": "Unconfirmed", "change": 1}
+    writer.close()
+    await async_wait_until(lambda: controller.view.phase == "disconnected")
+    assert controller.view.tasks == tuple(tasks)
+    assert controller.stop(run=run) == "Stopping Scout."
+    assert await _receive(peer) == "cleaning"
+    peer.send(130)
+    await async_wait_until(lambda: controller.view.phase == "cancelled")
+    assert controller.view.pending and controller.view.goal == "Read the timetable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [
+    b'{"phase":"completed","goal":"injected"}\n',
+    b'{"revision":true,"tasks":[]}\n',
+    b'{"revision":3,"tasks":[{"id":"x","content":"a","status":"unknown"}]}\n',
+    b'{"revision":3,"tasks":[{"id":"x","content":"\\ud800","status":"pending"}]}\n',
+    b'{"applied":1}\n',
+    b'{"phase":"completed","phase":"running"}\n',
+    b'{"phase":"\xff"}\n',
+    b'{"phase":"completed"}',
+])
+async def test_MI_043_RP_041_bad_frames_cannot_complete_a_mission_or_grant_control(session, invalid):
+    controller, peer, _ = session
+    control = await _start(controller, peer)
+    reader, writer = await _connect(control)
+    _write(writer, revision=2, tasks=[TASK])
+    writer.write(invalid)
+    writer.write_eof()
+    assert await asyncio.wait_for(reader.read(), timeout=5) == b""
+    writer.close()
+    run = controller.view.run
+    assert controller.view == discord_session.View("disconnected", "Read the timetable", (TASK,), run)
+    assert controller.change("new", run=run, revision=0) == "Cannot change this mission. Check Scout status."
+    assert controller.start("new", run=run) == "Cannot start a mission. Check Scout status."
+    peer.send(0)
+    await async_wait_until(lambda: controller.view.phase == "completed")
+
+
+@pytest.mark.asyncio
+async def test_MI_043_failed_start_releases_socket_and_does_not_adopt_other_missions(session):
+    controller, peer, _ = session
+    control = await _start(controller, peer)
+    peer.send(1)
+    await async_wait_until(lambda: controller.view.phase == "failed")
+    assert not control.directory.parent.exists()
+    assert controller.stop(run=controller.view.run) == "Cannot stop this mission. Check Scout status."
+
+
+@pytest.mark.parametrize("controlled", [False, True])
+def test_MI_043_RP_039_RP_040_only_controlled_scout_gets_private_socket_and_attach_nonce(monkeypatch, tmp_path, controlled):
+    browser = SimpleNamespace(
+        run="owned", project="fixture", compose=["compose"], __enter__=lambda: None, scout_environment=dict,
+        config={"browser": {"mode": "headless"}, "scout_mission": {"research_seconds": 100, "finalization_seconds": 10}})
+    monkeypatch.setattr(mission_run, "BrowserRun", lambda *a, **kw: browser)
+    monkeypatch.setattr(mission_run, "RecoveryServer", lambda _: SimpleNamespace(
+        start=lambda: None, scout_options=lambda: ["--volume", "/private:/tmp/scout-recovery:ro"]))
+    command, attach = Mock(), Mock()
+    monkeypatch.setattr(mission_run, "checked", command)
+    monkeypatch.setattr(mission_run.subprocess, "Popen", attach)
+    attach.return_value.wait.return_value = 0
+    owner = mission_run.MissionRun(mission_run.MissionRequest("Read the timetable"))
+    states = iter([True, False])
+    monkeypatch.setattr(owner, "_scout", lambda: {"Id": "owned", "State": {"Running": next(states), "ExitCode": 0}})
+    monkeypatch.setattr(owner, "close", lambda: None)
+    control = mission_run.ControlSocket(tmp_path, "a" * 32) if controlled else None
+    assert owner.run(discord=SETTINGS, control=control) == 0
+    argv = command.call_args.args[0]
+    assert [argv[i + 1] for i, option in enumerate(argv) if option == "--volume"] == [
+        "/private:/tmp/scout-recovery:ro", *([f"{tmp_path}:/tmp/scout-control:ro"] if controlled else [])]
+    assert attach.call_args.args[0] == ["docker", "attach", "--sig-proxy=false", "owned"]
+    assert SETTINGS.token not in str(argv) and "a" * 32 not in str(argv)
+    payload = json.loads(attach.return_value.stdin.write.call_args.args[0])
+    assert payload["discord"].pop("expires_at") > 0
+    assert payload == {"text": "Read the timetable", "discord": {"channel": "123456789", "token": "offline-test-token"},
+                       **({"control": "a" * 32} if controlled else {})}

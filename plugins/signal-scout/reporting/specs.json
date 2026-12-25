@@ -42,6 +42,16 @@
           "layer": "e2e",
           "file": "tests/signal_scout/reporting/test_reporting_integration.py",
           "test": "test_RP_030_cli_interrupted_retry_reports_no_completed_findings"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_039_MI_043_MI_044_RP_030_RP_038_change_during_review_discards_old_approval"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_discord_control_integration.py",
+          "test": "test_MI_042_MI_043_MI_044_RP_030_RP_039_RP_040_RP_041_RP_042_change_then_stop"
         }
       ],
       "otherCoverage": [],
@@ -299,6 +309,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/reporting/test_reporting_integration.py",
           "test": "test_RP_034_native_retry_metrics_match_actual_cli_attempts"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_039_MI_043_MI_044_RP_030_RP_038_change_during_review_discards_old_approval"
         }
       ],
       "otherCoverage": [],
@@ -353,6 +368,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/reporting/test_reporting_integration.py",
           "test": "test_RP_030_RP_036_actual_cancel_and_model_failure_save_truthful_terminal_reports"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_discord_control_integration.py",
+          "test": "test_MI_042_MI_043_MI_044_RP_030_RP_039_RP_040_RP_041_RP_042_change_then_stop"
         }
       ],
       "otherCoverage": [],
@@ -362,7 +382,7 @@
       "id": "RP_040",
       "subfeature": "discord",
       "title": "Keep Discord delivery under operator control",
-      "contract": "Discord delivery requires the operator's bot token and a channel ID. Without them, reporting stays local. Scout keeps the token out of model input, browser processes, command arguments, reports and logs. Research content cannot change the destination, trigger Discord mentions or select files to upload. Delivery uses only the current mission's saved reports and adds no model calls or tools.",
+      "contract": "Discord delivery requires the operator's bot token and a channel ID. Without them, reporting stays local. Scout keeps the token out of model input, browser processes, command arguments, reports and logs. Research content cannot change the destination, trigger Discord mentions or select files to upload. Report delivery uses only the current mission's saved reports and adds no model calls or tools. When the operator runs the Discord controller, its separate task board can also show the current mission and native tasks under RP_041 and RP_042.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -417,6 +437,119 @@
           "layer": "e2e",
           "file": "tests/signal_scout/reporting/test_reporting_integration.py",
           "test": "test_RP_030_RP_036_actual_cancel_and_model_failure_save_truthful_terminal_reports"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_discord_control_integration.py",
+          "test": "test_MI_042_MI_043_MI_044_RP_030_RP_039_RP_040_RP_041_RP_042_change_then_stop"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "RP_041",
+      "subfeature": "discord-control",
+      "title": "Show live task changes independently of scheduled reports",
+      "contract": "The controller receives the latest native task list on changes, including removals, cleared lists and status changes, without waiting for a periodic report or an extra inference. Older revisions or a previous run cannot overwrite newer state. A slow or unavailable control channel must not hold up research, local reports, ordinary Discord report delivery or cancellation.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_discord_session.py",
+          "test": "test_MI_043_MI_044_RP_041_changes_follow_acknowledgements_and_tasks_follow_revisions"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_discord_session.py",
+          "test": "test_MI_043_MI_044_RP_041_lost_stream_keeps_last_tasks_and_independent_stop"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_discord_session.py",
+          "test": "test_MI_043_RP_041_bad_frames_cannot_complete_a_mission_or_grant_control"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_RP_037_RP_041_live_native_tasks_include_clears_and_ignore_stale_revisions"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_RP_039_RP_041_unread_stream_does_not_block_saved_report_or_delivery"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_RP_041_RP_042_only_latest_board_replaces_png_through_reconnect"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_RP_041_RP_042_failed_edit_retries_same_message_with_terminal_outcome"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_discord_control_integration.py",
+          "test": "test_MI_042_MI_043_MI_044_RP_030_RP_039_RP_040_RP_041_RP_042_change_then_stop"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_RP_041_busy_stream_keeps_latest_tasks_and_ordered_controls"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "RP_042",
+      "subfeature": "discord-control",
+      "title": "Update a graphical Discord task board in place",
+      "contract": "Show an editable graphical board for the controlled mission with its goal, phase and task progress. Distinguish queued, in-progress, done and cancelled tasks with readable labels and visual cues. Show an empty list truthfully and indicate omitted content on large lists. Update the same message and replace its image as progress changes. Preserve the terminal outcome even when task status is unchanged. Task text cannot trigger mentions or select an attachment. Reconnecting must not duplicate a known board.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_RP_041_RP_042_only_latest_board_replaces_png_through_reconnect"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_RP_041_RP_042_failed_edit_retries_same_message_with_terminal_outcome"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_RP_042_board_shows_status_labels_counts_and_truncation"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_discord_control_integration.py",
+          "test": "test_MI_042_MI_043_MI_044_RP_030_RP_039_RP_040_RP_041_RP_042_change_then_stop"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_RP_042_uncertain_post_recovers_the_original_board_and_controls"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_RP_042_idle_shutdown_retires_the_start_button"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_MI_043_RP_042_shutdown_finishes_the_board_or_leaves_a_stalled_upload"
         }
       ],
       "otherCoverage": [],

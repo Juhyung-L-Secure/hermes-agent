@@ -142,12 +142,15 @@ def _report_response(session_id, request_id, state, usage=None):
     attempt = _request_attempt.get()
     with _binding_lock:
         binding = _binding
-        if (binding is not None and binding.reports is not None and attempt is not None
+        if (binding is not None and attempt is not None
                 and attempt.binding is binding and attempt.session_id == session_id
                 and attempt.api_request_id == request_id):
             key = (session_id, request_id, attempt.number)
             if key in binding.dispatched:
-                binding.reports.model(key, state, usage)
+                if binding.reports is not None:
+                    binding.reports.model(key, state, usage)
+                if state == 'completed' and binding.control is not None and binding.control.goals is not None:
+                    binding.control.goals.received()
 
 
 def _on_response(*, session_id='', api_request_id='', usage=None, **_):

@@ -33,7 +33,18 @@ class DiscordSettings:
             return None
 
 
+@dataclass(frozen=True, repr=False)
+class ControlSocket:
+    directory: Path
+    nonce: str
+
+
 def discord_settings(env_path, config_path):
+    credentials = discord_credentials(env_path, config_path)
+    return credentials[0] if credentials else None
+
+
+def discord_credentials(env_path, config_path):
     try:
         if not env_path.is_file() or not config_path.is_file():
             return None
@@ -44,8 +55,8 @@ def discord_settings(env_path, config_path):
         if token is None:
             return None
         config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-        channel = config["platforms"]["discord"]["home_channel"]["chat_id"]
-        return DiscordSettings(token, channel)
+        discord = config["platforms"]["discord"]
+        return DiscordSettings(token, discord["home_channel"]["chat_id"]), discord
     except ImportError:
         print("Scout Discord unavailable. Install python-dotenv for delivery.", file=sys.stderr)
     except Exception:
@@ -105,7 +116,7 @@ class MissionRun:
             raise RuntimeError("Mission ownership verification failed.")
         return info
 
-    def run(self, *, discord=None):
+    def run(self, *, discord=None, control: ControlSocket | None = None):
         code = 1
         started = time.monotonic()
         try:
@@ -121,8 +132,10 @@ class MissionRun:
             environment = [part for key, value in self.browser.scout_environment().items()
                            for part in ("-e", key + "=" + value)]
             command = self.browser.compose + ["run", "--no-deps", "-d", "-T", "--name", self.name,
-                "--label", MISSION_LABEL + "=" + self.browser.run, *environment, *self.recovery.scout_options(),
-                "--entrypoint", "python", "scout", "-m", "plugins.signal-scout.missions"]
+                "--label", MISSION_LABEL + "=" + self.browser.run, *environment, *self.recovery.scout_options()]
+            if control is not None:
+                command.extend(["--volume", f"{control.directory}:/tmp/scout-control:ro"])
+            command.extend(["--entrypoint", "python", "scout", "-m", "plugins.signal-scout.missions"])
             if self.verbose:
                 command.append("--verbose")
             with defer_creation_cancellation():
@@ -131,6 +144,8 @@ class MissionRun:
             if info is None or not info["State"]["Running"]:
                 raise RuntimeError("Scout mission startup failed.")
             payload = {"text": self.request.text}
+            if control is not None:
+                payload["control"] = control.nonce
             if discord is not None:
                 destination = discord.destination(deadline)
                 if destination is not None:

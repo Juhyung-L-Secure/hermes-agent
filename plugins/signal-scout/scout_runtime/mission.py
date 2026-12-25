@@ -1,10 +1,11 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import IntEnum
 
 
 @dataclass(frozen=True)
 class MissionRequest:
     text: str
+    control: str | None = field(default=None, repr=False)
 
     def __post_init__(self):
         if not isinstance(self.text, str) or not self.text.strip():
@@ -40,6 +41,7 @@ class MissionControl:
         self.failures = 0
         self.browser = None
         self.hard_stopped = False
+        self.goals = None
 
     def require_report(self, reason):
         if self.mode == 'research':
@@ -68,6 +70,8 @@ class MissionControl:
 
     def before_model_request(self, request_id, *, reclassify=False, research_only=False):
         self.check()
+        if self.goals is not None and self.goals.delivering() is not None:
+            research_only = True
         if request_id in self.requests and (not reclassify or self.requests[request_id] == self.mode):
             return self.mode == 'research' or (not research_only and self.mode == 'report_only')
         if not self.can_research() and research_only:
@@ -120,7 +124,7 @@ class MissionControl:
                 'execution_started': False, 'data': {'triage': {'mission': 'report_only',
                     'allowed_operations': [], 'stop_reason': self.reason}}}
 
-    def finish(self, result=None, *, unverified=None):
+    def finish(self, result=None, *, unverified=None, recover_history=True):
         result = {} if result is None else result
         self.check()
         has_answer = MissionOutcome.from_native(result) == MissionOutcome.SUCCESS
@@ -130,7 +134,7 @@ class MissionControl:
         if unverified:
             answer = 'Unverified draft. Some claims may be incomplete or unsupported.\n\n' + unverified
         elif not has_answer:
-            messages = result.get('messages', [])
+            messages = result.get('messages', []) if recover_history else []
             # Hermes can close a tool sequence with a diagnostic or an interruption placeholder.
             match messages[-2:]:
                 case [{'role': 'tool'}, {'role': 'assistant', 'content': content}]:

@@ -17,11 +17,11 @@ Runtime source and behavioral spec owners serve different purposes. `scout_runti
 | [Security](security/README.md) | SR confinement, network, startup safeguard, diagnostic, and broader future security contracts |
 | [Docker runtime](../../docker/signal-scout/README.md) | Images, fixed read-only run configuration, host ownership, startup, and cleanup |
 | [Integration specs](specs.json) | Native integration, bootstrap, operating-file delivery, and main-model retry |
-| [Mission specs](missions/specs.json) | Foreground research and future durable lifecycle, stop, checkpoint/resume |
+| [Mission specs](missions/specs.json) | Foreground research, Discord mission control and future durable checkpoints and resume |
 | [Evidence specs](evidence/specs.json) | Future source inventory, captures, evidence, findings, and deduplication |
 | [Media specs](media/specs.json) | Future video/audio analysis and limitations |
 | [Budget specs](budget/specs.json) | Future authoritative usage measurement and enforcement |
-| [Reporting specs](reporting/specs.json) | Mission dashboards and final reports |
+| [Reporting specs](reporting/specs.json) | Mission dashboards, live Discord task board and final reports |
 | [Research specs](research/specs.json) | Future discovery, competitor/demand analysis, and synthesis |
 | [History index](history.md) | Immutable original implementation briefs, retired reviewer, and historical-proof limits |
 
@@ -39,7 +39,7 @@ Full Scout test command is `HERMES_TEST_FILE_TIMEOUT=600 HERMES_TEST_WORKERS=1 s
 
 ## Validate spec links
 
-Provision standalone `spec-checker` using its package documentation and expose executable on `PATH`. Existing tool checkout may expose its `.venv/bin`. Scout does not vendor or install checker. Confirm with `command -v spec-checker`; missing executable means validation cannot run. Target Python needs existing development dependencies. CLI selects project `.venv` or `venv`; `--python` overrides that choice.
+Provision standalone `spec-checker` using its package documentation and expose executable on `PATH`. Existing tool checkout may expose its `.venv/bin`. Scout does not vendor or install checker. Confirm with `command -v spec-checker`; missing executable means validation cannot run. The CLI selects the project's `.venv` or `venv`. Use `--python` to select another interpreter. For mission and reporting specs, select a [development environment with the Discord extra](../../docker/signal-scout/README.md#control-a-mission-from-discord) so the checker can collect the interaction tests.
 
 Run from repository root. Link checks need no Docker, browser startup, account, or model call. Pytest collection can execute imports, configuration, parametrization, and hooks. Collection is not a sandbox.
 
@@ -60,7 +60,7 @@ Embedded checker, SC_001 through SC_006, and one-off migration helper retired. [
 
 Foreground research loads Scout's shared [role](ROLE.md), the complete browser-research skill, and the browser action reference before resolving the model provider. The role defines Scout's identity and its browser, task list, and reporting responsibilities. It stays fixed in the system instructions. The research guide and action reference stay in conversation context.
 
-The mission enables Hermes's native `todo_list` tool so Scout can maintain its task list. The periodic dashboard and final report show the latest accepted task descriptions and statuses.
+The mission enables Hermes's native `todo_list` tool so Scout can maintain its task list. The periodic dashboard and final report show the latest accepted task descriptions and statuses. The optional [Discord controller](../../docker/signal-scout/README.md#control-a-mission-from-discord) also renders changes as a live task board.
 
 `scout_runtime.research_context.ResearchContext` owns this live conversation. Its `turn(text)` passes the actual user text unchanged to the native loop and retains the returned native history for later turns. User amendments, cancellation and replacement remain actual user messages. Scout does not reconstruct old requests as fresh commands. Native history stays free of the projected guide, and no durable mission resume engine is added.
 
@@ -72,7 +72,9 @@ The browsing guide normally favors Google query fields and observed links. Direc
 
 ## How Scout decides when to finish
 
-When Hermes proposes a final answer, Scout asks the configured model to review it in a separate request without tools. The reviewer compares the original request with the draft, the full Hermes task list and observations from the browser. A task marked complete can still lack evidence. For example, finding a filter and clicking it does not establish that the displayed results changed.
+When Hermes proposes a final answer, Scout asks the configured model to review it in a separate request without tools. The reviewer compares the active request with the draft, the full Hermes task list and observations from the browser. A task marked complete can still lack evidence. For example, finding a filter and clicking it does not establish that the displayed results changed.
+
+Changing the goal from Discord keeps the same researcher, browser, history and remaining limits. An approval for the old request cannot settle the new one. The final report retains the original request and identifies the revised goal when it differs.
 
 | Decision | What happens next |
 | --- | --- |
@@ -90,6 +92,6 @@ BT_003 manual live status smoke passed on 2026-09-10 after separate operator log
 
 Current controlled browser/native fixtures exercise confinement, exact effects, observations, routing, and owned cleanup. Offline model transports do not establish provider availability, research quality, instruction adherence, or live vision support. Original Chromium disconnect remains unexplained. Independent teardown after coordinator or host loss remains deferred.
 
-Durable missions/resume, broader evidence/reporting, media analysis, research methodology, authoritative daily usage budget enforcement, messaging, and scheduling remain future work. Existing foreground missions retain request and time limits and remain available through Docker guide. Native Hermes extension points remain available for later explicit integration without speculative abstraction.
+Durable missions and resume, broader evidence collection, media analysis, research methodology, daily usage limits and scheduling remain future work. The Discord controller uses the same request and time limits as a foreground mission.
 
 Independent action-level safety reviewer retired. Main-agent guidance does not replace former adjudication. Ordinary request validation, deterministic allowed/blocked permissions, exact target/focus checks, observations, confinement, and download denial remain. [Security retirement boundary](security/README.md#reviewer-retirement) and [reviewer archive](history.md#retired-reviewer) record retained guarantees and recoverable prior implementation.
