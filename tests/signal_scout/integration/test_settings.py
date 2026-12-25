@@ -82,23 +82,90 @@ def test_BT_004_direct_compose_consumes_supplied_settings(scout_stack, tmp_path)
 
 
 def test_BT_004_browser_command_uses_supplied_timeout(monkeypatch):
-    from tools import browser_tool
+    generation = importlib.import_module('plugins.signal-scout.scout_runtime.browser.generation')
     Browser = importlib.import_module('plugins.signal-scout.scout_runtime.browser.owner').Browser
-    browser = Browser.__new__(Browser)
-    browser.task = 'scout-timeout-unit'
-    browser.settings = {'browser': {'command_timeout': 12}}
-    browser.failed = False
-    browser._native_retired = False
-    browser.endpoint = 'ws://owned-endpoint'
-    monkeypatch.setenv('BROWSER_CDP_URL', browser.endpoint)
-    monkeypatch.setattr(browser_tool, '_find_agent_browser', lambda: '/usr/local/bin/agent-browser')
+    monkeypatch.setenv('BROWSER_CDP_URL', 'ws://owned-endpoint')
+    monkeypatch.setenv('SCOUT_RECOVERY_TEST_SECRET', 'must-not-reach-driver')
+    browser = Browser({'browser': {'command_timeout': 12}})
     observed = []
-    def command(task, name, args, timeout):
-        observed.append((task, name, args, timeout))
-        return {'success': True, 'data': {'result': True}}
-    monkeypatch.setattr(browser_tool, '_run_browser_command', command)
-    assert browser.command('eval', 'true') == {'result': True}
-    assert observed == [('scout-timeout-unit', 'eval', ['true'], 12)]
+
+    def command(argv, *, timeout, stdout, env, cwd, **kwargs):
+        observed.append((argv, timeout))
+        assert env['AGENT_BROWSER_SOCKET_DIR'] == env['HOME'] == cwd
+        assert Path(cwd).is_dir() and Path(cwd).stat().st_mode & 0o077 == 0
+        assert 'SCOUT_RECOVERY_TEST_SECRET' not in env
+        stdout.write(b'{"success":true,"data":{"result":true}}')
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(generation.subprocess, 'run', command)
+    try:
+        with pytest.raises(RuntimeError, match='sandbox has not been verified'):
+            browser.command('eval', 'true')
+        browser.ready = True
+        assert browser.command('eval', 'true') == {'result': True}
+        assert observed == [([
+            '/usr/local/bin/agent-browser', '--cdp', 'ws://owned-endpoint', '--json', 'eval', 'true',
+        ], 12)]
+    finally:
+        browser.close()
+
+
+def test_SR_005_trusted_commands_reattach_supervisor_after_transient_failure(monkeypatch):
+    from browser.supervisor import CDPSupervisor, SUPERVISOR_REGISTRY
+
+    generation = importlib.import_module('plugins.signal-scout.scout_runtime.browser.generation')
+    owner = importlib.import_module('plugins.signal-scout.scout_runtime.browser.owner')
+    monkeypatch.setenv('BROWSER_CDP_URL', 'ws://initial')
+    monkeypatch.setattr(owner, 'startup_sandbox', lambda _: 'verified')
+    attach = Mock(side_effect=ConnectionError())
+    monkeypatch.setattr(CDPSupervisor, 'start', attach)
+    observed = []
+
+    def command(argv, *, stdout, **kwargs):
+        supervisor = SUPERVISOR_REGISTRY.get(browser.task)
+        observed.append((argv[4], supervisor.cdp_url if supervisor else None))
+        stdout.write(b'{"success":true,"data":{"result":true}}')
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(generation.subprocess, 'run', command)
+    with owner.Browser({'browser': {'command_timeout': 12}}) as browser:
+        assert SUPERVISOR_REGISTRY.get(browser.task) is None
+        monkeypatch.setenv('BROWSER_CDP_URL', 'ws://unrelated')
+        attach.side_effect = None
+        assert browser.command('eval', 'true') == {'result': True}
+        SUPERVISOR_REGISTRY.stop(browser.task)
+        attach.side_effect = ConnectionError()
+        assert browser.command('snapshot') == {'result': True}
+        attach.side_effect = None
+        assert browser.command('eval', 'true') == {'result': True}
+        SUPERVISOR_REGISTRY.stop(browser.task)
+        browser.command('close')
+        assert observed == [
+            ('eval', 'ws://initial'), ('snapshot', None), ('eval', 'ws://initial'), ('close', None),
+        ]
+
+
+def test_AG_010_command_retired_during_reattach_cannot_restart_old_browser(monkeypatch):
+    from browser.supervisor import CDPSupervisor, SUPERVISOR_REGISTRY
+
+    generation = importlib.import_module('plugins.signal-scout.scout_runtime.browser.generation')
+    owner = importlib.import_module('plugins.signal-scout.scout_runtime.browser.owner')
+    monkeypatch.setenv('BROWSER_CDP_URL', 'ws://initial')
+    monkeypatch.setattr(owner, 'startup_sandbox', lambda _: 'verified')
+    monkeypatch.setattr(CDPSupervisor, 'start', Mock(side_effect=ConnectionError()))
+    monkeypatch.setattr(generation.subprocess, 'run', Mock(side_effect=AssertionError('Retired command dispatched')))
+    with owner.Browser({'browser': {'command_timeout': 12}}) as browser:
+        def attach(supervisor, *, timeout):
+            if supervisor.task_id == browser.task:
+                browser.accept_replacement(SimpleNamespace(endpoint='ws://new', generation=2, sandbox_status='verified'))
+
+        monkeypatch.setattr(CDPSupervisor, 'start', attach)
+        with pytest.raises(RuntimeError, match='retired'):
+            browser.command('eval', 'true')
+        replacement = browser._generation_helper
+        assert replacement.finished.wait(5)
+        assert SUPERVISOR_REGISTRY.get(browser.task) is None
+        assert SUPERVISOR_REGISTRY.get(replacement.task).cdp_url == 'ws://new'
 
 
 def test_BT_004_SR_005_lifecycle_consumes_supplied_bounds(monkeypatch, tmp_path):

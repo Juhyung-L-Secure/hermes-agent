@@ -65,7 +65,7 @@ if CHECK_NATIVE_CONSUMERS:
         assert browser.settings==config
         assert browser.command('eval','window.innerWidth')['result']==config['browser']['viewport']['width']
     import hermes_logging
-    handlers=hermes_logging.rotating_file_handlers()
+    handlers=list(hermes_logging._queued_file_handlers)
     assert handlers and all(h.maxBytes==config['logging']['max_size_mb']*1024**2
                            and h.backupCount==config['logging']['backup_count'] for h in handlers)
 assert Path('/var/lib/scout/config.yaml').is_symlink()

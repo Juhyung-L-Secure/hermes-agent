@@ -23,7 +23,7 @@ with Browser(config) as browser:
     def plan(index,kwargs):
         if index==1:
             return response([tool({'action':'type','args':{'ref':ref,'text':'one acknowledged value'}})],content='')
-        result=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1])
+        result=model_result(wire_tool_replies(kwargs)[-1])
         if index==2:
             assert result['status']=='incomplete',result
             failure=result['data']['failure']
@@ -68,7 +68,7 @@ with Browser(config) as browser:
     def plan(index,kwargs):
         if index==1:
             return response([tool({'action':'reload','args':{}})],content='')
-        result=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1])
+        result=model_result(wire_tool_replies(kwargs)[-1])
         assert reloads, (result,commands)
         before=commands[:commands.index('Page.reload')]
         assert not {'Page.getFrameTree','Page.createIsolatedWorld','Runtime.enable','Accessibility.getFullAXTree'} & set(before),before
@@ -191,7 +191,7 @@ with Browser(config) as browser:
     def plan(index,kwargs):
         if index==1:
             return response([tool({'action':'click','args':{'ref':old_ref}})],content='')
-        result=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1])
+        result=model_result(wire_tool_replies(kwargs)[-1])
         if index==2:
             assert parked.is_set() and result['status']=='incomplete',result
             assert result['data']['recovery']['kind']=='reconnected',result

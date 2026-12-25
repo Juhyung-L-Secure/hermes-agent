@@ -17,7 +17,7 @@ An active Scout browser binding with the `browser_scout` tool.
 
 ## How to Run
 
-Plan around what the user needs to learn or accomplish. When a task list helps, use one `todo` item per independently useful result. Keep evidence from several sources for the same result together. If the user sets a target, track the verified count in the relevant item. Skip placeholders for sites and individual clicks.
+Plan around what the user needs to learn or accomplish. When a task list helps, use one `todo_list` item per independently useful result. Keep evidence from several sources for the same result together. If the user sets a target, track the verified count in the relevant item. Skip placeholders for sites and individual clicks.
 
 ## Quick Reference
 
@@ -28,7 +28,7 @@ To find new sources, prefer Google's visible search form. If you start on a blan
 - Enter your query in the visible field. Typing can open suggestions. Submit with the search button or Enter and check that results for your query appear. Use `click` to follow relevant links in the current snapshot.
 - If the engine shows a challenge or blocks access, leave it. Try another accessible search form, a relevant public site's homepage or an index linked from a source. Avoid repeating a failed route. Respect the user's source restrictions and website access controls.
 - Ask what the page you reached lets you answer. Use relevant facts even from a partial page or a redirect destination. Treat search results and general topic matches as leads.
-- As you read, update the relevant `todo` item's `content`. Before counting a source, add its name, the specific facts you observed and what they answer. Keep earlier notes. Omit sensitive details and raw page content.
+- As you read, update the relevant `todo_list` item's `content`. Before counting a source, add its name, the specific facts you observed and what they answer. Keep earlier notes. Omit sensitive details and raw page content.
 - Count distinct sources with supporting notes. Count each site once if the user wants different sites. If a page is missing, blocked or offers only clues, leave the count unchanged and follow a promising link or look for a replacement when possible.
 
 ## Pitfalls

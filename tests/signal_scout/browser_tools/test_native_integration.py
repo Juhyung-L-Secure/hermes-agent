@@ -11,7 +11,8 @@ SETUP = r'''
 import base64, importlib, json, threading, time
 from functools import partial
 from hermes_cli.plugins import discover_plugins, get_plugin_manager
-from model_tools import get_tool_definitions, handle_function_call
+from tools.calls import handle_function_call
+from tools.schemas import get_tool_definitions
 from tools.registry import registry
 Browser=importlib.import_module('plugins.signal-scout.scout_runtime.browser.owner').Browser
 config = importlib.import_module('plugins.signal-scout.scout_runtime.settings').load_settings()
@@ -56,21 +57,51 @@ def stable_requests(requests):
 '''
 
 
+RESEARCH = SETUP + FAKE_MAIN + r'''
+import io
+from openai.types.chat import ChatCompletion
+mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
+runner = importlib.import_module('plugins.signal-scout.missions.__main__')
+console_module = importlib.import_module('plugins.signal-scout.missions.console')
+config['model'] = {'provider': 'openrouter', 'default': 'offline/scout'}
+runtime = {'provider': 'openrouter', 'api_mode': 'chat_completions',
+           'base_url': 'https://openrouter.ai/api/v1', 'api_key': 'offline-test'}
+
+def review_reply(request, goal, draft, *, quote=None, todos=()):
+    assert request['model'] == 'offline/scout'
+    assert not request.get('tools') and not request.get('previous_response_id')
+    instructions, user = request['messages']
+    assert instructions['role'] in ('system', 'developer') and user['role'] == 'user'
+    assert action_reference not in instructions['content'] and 'data:image/png;base64,' not in user['content']
+    case = json.loads(user['content'])
+    assert case['goal'] == goal and case['draft'] == draft and case['feedback'] == []
+    assert case['tasks']['todos'] == list(todos)
+    if quote is None:
+        assert case['evidence'] == []
+        decision = {'verdict': 'partial', 'gap': goal, 'blocker': 'unavailable'}
+    else:
+        page = case['evidence'][-1]
+        assert page['action'] == 'page_observation' and page['status'] == 'success'
+        assert page['image_omitted'] and quote in page['observed']
+        decision = {'verdict': 'complete', 'support': [{'id': page['id'], 'quote': quote}]}
+    return ChatCompletion(id='review', model=request['model'], object='chat.completion', created=1,
+        choices=[{'index': 0, 'finish_reason': 'stop', 'message': {
+            'role': 'assistant', 'content': json.dumps(decision)}}])
+'''
+
+
 def test_AG_009_MI_032_BR_006_research_first_inference_requires_complete_packaged_reference(fixture_web):
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:
         owned = run.container
-        stack.browser_probe(SETUP + FAKE_MAIN + r'''
-import io, tempfile
+        stack.browser_probe(RESEARCH + r'''
+import tempfile
 from pathlib import Path
-mission=importlib.import_module('plugins.signal-scout.scout_runtime.mission')
-runner=importlib.import_module('plugins.signal-scout.missions.__main__')
-console_module=importlib.import_module('plugins.signal-scout.missions.console')
-config=settings.load_settings()
-config['model']={'provider':'openrouter','default':'offline/scout'}
-runtime={'provider':'openrouter','api_mode':'chat_completions',
-    'base_url':'https://openrouter.ai/api/v1','api_key':'offline-test'}
+goal = 'Research controlled startup rice.'
+draft = 'No source was inspected.'
 def plan(index,kwargs):
+    if index == 2:
+        return review_reply(kwargs, goal, draft)
     assert index==1,'Startup made an extra main-model request'
     initial=[m['content'] for m in kwargs['messages'] if m['role']=='user']
     assert len(initial)==1 and initial[0].count(action_reference)==1
@@ -80,10 +111,10 @@ def plan(index,kwargs):
     assert initial[0].endswith('Research controlled startup rice.')
     assert action_reference not in kwargs['messages'][0]['content']
     assert guide not in kwargs['messages'][0]['content']
-    assert {item['function']['name'] for item in kwargs['tools']}=={'browser_scout','scout_report_blocker','todo'}
+    assert {item['function']['name'] for item in kwargs['tools']}=={'browser_scout','scout_report_blocker','todo_list'}
     assert get_plugin_manager()._plugins['signal-scout'].module.browser_tools is adapter
     assert adapter._binding.action_reference() is loaded[0]
-    return response()
+    return response(content=draft)
 loaded=[]
 native_load=adapter.load_action_reference
 def load():
@@ -92,8 +123,11 @@ with offline_main(plan) as (_,requests), \
      patch('hermes_cli.runtime_provider.resolve_runtime_provider',return_value=runtime), \
      patch.object(adapter,'load_action_reference',side_effect=load):
     with console_module.MissionConsole(config,stream=io.StringIO()) as console:
-        outcome=runner.research(mission.MissionRequest('Research controlled startup rice.'),config,console)
-    assert outcome.get('completed') and len(requests)==1
+        outcome=runner.research(mission.MissionRequest(goal),config,console)
+    assert len(requests) == 2 and requests[0]['tools'] and not requests[1].get('tools')
+    assert outcome['completed'] is False and outcome['scout_incomplete'] is True
+    assert 'Unverified draft.' in outcome['final_response'] and draft in outcome['final_response']
+    assert 'No remaining accessible source or route.' in outcome['final_response']
     assert loaded==[action_reference] and adapter._binding is None
     assert 'scout_reviewer' not in config
     assert not Path('/opt/hermes/plugins/signal-scout/security/reviewer-policy.md').exists()
@@ -125,14 +159,7 @@ print('actual research first API and missing-reference barrier verified')
     assert inspected.returncode != 0 and b'no such object' in inspected.stderr.lower()
 
 
-LIVE_RESEARCH = SETUP + FAKE_MAIN + r'''
-import io
-mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
-runner = importlib.import_module('plugins.signal-scout.missions.__main__')
-console_module = importlib.import_module('plugins.signal-scout.missions.console')
-config['model'] = {'provider': 'openrouter', 'default': 'offline/scout'}
-runtime = {'provider': 'openrouter', 'api_mode': 'chat_completions',
-           'base_url': 'https://openrouter.ai/api/v1', 'api_key': 'offline-test'}
+LIVE_RESEARCH = RESEARCH + r'''
 url = 'http://public.test/observation-controls'
 frame = '<untrusted_tool_result source="browser_scout">\n'
 closing = '\n</untrusted_tool_result>'
@@ -144,13 +171,22 @@ def observation(text):
     assert payload.startswith(prefix), payload
     return json.loads(payload.removeprefix(prefix))
 
-def run_research(plan):
-    with offline_main(plan) as (_, requests), \
+def run_research(plan, *, draft, quote, todos=()):
+    goal = 'Inspect the controlled rice sources.'
+    def respond(index, request):
+        if request.get('tools'):
+            return plan(index, request)
+        return review_reply(request, goal, draft, quote=quote, todos=todos)
+
+    with offline_main(respond) as (_, calls), \
          patch('hermes_cli.runtime_provider.resolve_runtime_provider', return_value=runtime), \
          patch.object(AIAgent, '_model_supports_vision', return_value=True):
         with console_module.MissionConsole(config, stream=io.StringIO()) as console:
-            outcome = runner.research(mission.MissionRequest('Inspect the controlled rice sources.'), config, console)
-    assert outcome.get('completed')
+            outcome = runner.research(mission.MissionRequest(goal), config, console)
+    requests = calls[:-1]
+    assert not calls[-1].get('tools') and requests[0]['tools']
+    assert all(request['tools'] == requests[0]['tools'] for request in requests)
+    assert outcome.get('completed') and outcome['final_response'] == draft
     for earlier, later in zip(requests, requests[1:]):
         assert later['messages'][:len(earlier['messages'])] == earlier['messages']
     return outcome, requests
@@ -167,13 +203,13 @@ def plan(index, request):
         return response([tool({'action': 'navigate', 'args': {'url': url}}, call_id='open-page')])
 
     messages = request['messages']
-    reply = messages[-1]
-    assert reply['role'] == 'tool', reply['role']
+    assert messages[-1]['role'] == 'tool', messages[-1]['role']
+    reply = wire_tool_replies(request)[-1]
     if index == 2:
         assert reply['name'] == 'browser_scout' and reply['tool_call_id'] == 'open-page'
         parts = reply['content']
         assert isinstance(parts, list) and [part['type'] for part in parts] == ['text', 'text', 'image_url']
-        navigation = model_result({'name': reply['name'], 'content': parts[0]['text']})
+        navigation = model_result(reply)
         assert navigation['status'] == 'success' and navigation['data']['observation']['url'] == url
         page = observation(parts[1]['text'])
         assert 'Observation controls' in page['snapshot']
@@ -190,10 +226,10 @@ def plan(index, request):
             return location.href;
         })()""")
         assert added['result'] == url
-        return response([tool({'todos': [task]}, name='todo', call_id='record-plan')])
+        return response([tool({'todos': [task]}, name='todo_list', call_id='record-plan')])
 
     if index == 3:
-        assert reply['name'] == 'todo' and reply['tool_call_id'] == 'record-plan'
+        assert reply['name'] == 'todo_list' and reply['tool_call_id'] == 'record-plan'
         stored, separator, browser_data = reply['content'].partition('\n\n' + frame)
         assert separator and json.loads(stored)['todos'] == [task]
         assert observation(frame + browser_data) == {
@@ -210,7 +246,8 @@ def plan(index, request):
     assert 'Navigation attempt 1' in page['snapshot']
     return response(content='Live page observations received.')
 
-outcome, requests = run_research(plan)
+outcome, requests = run_research(plan, draft='Live page observations received.',
+                                 quote='Navigation attempt 1', todos=[task])
 assert outcome.get('final_response') == 'Live page observations received.'
 assert len(requests) == 4
 ''', timeout=150)
@@ -248,7 +285,8 @@ def command(cdp, method, *args, **kwargs):
 def plan(index, request):
     if index == 1:
         return response([tool({'action': 'navigate', 'args': {'url': url}}, call_id='open-page')])
-    reply = request['messages'][-1]
+    assert request['messages'][-1]['role'] == 'tool'
+    reply = wire_tool_replies(request)[-1]
     if index == 2:
         assert len(held) == 1 and held[0].revoked.is_set() and not held[0].done.is_set()
         print('Observation revoked before model input', config['browser']['observation_timeout'], time.monotonic())
@@ -275,7 +313,7 @@ def plan(index, request):
 
 try:
     with patch.object(g._CDP, 'command', command):
-        _, requests = run_research(plan)
+        _, requests = run_research(plan, draft='Offline fixture complete.', quote='Controlled research source')
         assert len(requests) == 3
 finally:
     release.set()
@@ -307,7 +345,7 @@ with Browser(config) as browser:
         return value
     def check_format(message,code,field,reason):
         result=model_result(message,allow_guardrail=True)
-        assert result=={'status':'rejected','reason':reason,'execution_started':False,
+        assert result=={'status':'rejected','reason':reason,'error':reason,'execution_started':False,
             'data':{'error':{'kind':'request_format','code':code,'field':field},'action_reference':action_reference}}
         assert 'private-fixture-poison' not in message['content']
         assert '<persisted-output>' not in message['content']
@@ -315,7 +353,7 @@ with Browser(config) as browser:
     def plan(index,kwargs):
         history=kwargs['messages']
         assert any(m['role']=='user' and mission in m['content'] for m in history)
-        previous=[m for m in history if m.get('role')=='tool']
+        previous=wire_tool_replies(kwargs)
         assert [m['role'] for m in history if m['role']=='user']==(['user'] if earlier_guide else ['user','user'])
         if index==1:
             assert any(action_reference in m['content'] for m in history if m['role']=='user') is earlier_guide
@@ -400,7 +438,7 @@ with Browser(config) as browser:
     def plan(index,kwargs):
         if index==1:
             return response([tool({'action':'navigate','args':{'url':first},'activity':'Inspect loading source'})],content='')
-        result=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1])
+        result=model_result(wire_tool_replies(kwargs)[-1])
         outcomes.append(result)
         assert result['execution_started'] is True and result['data']['target_id']==tab
         assert browser.ready and not browser.failed and evidence._cdp is connection
@@ -438,7 +476,7 @@ def test_BT_005_native_model_retry_does_not_repeat_browser_effect(fixture_web, f
 import httpx
 from hermes_cli.config import load_config_readonly
 retry_config=deepcopy(load_config_readonly())
-retry_config.setdefault('agent',{})['api_max_retries']=2
+retry_config.setdefault('agent',{}).update(api_max_retries=2,offline_wait_minutes=0,auto_recovery_cycles=0)
 with Browser(config) as browser:
     tab=open_fixture(browser)
     gate=browser.session(target_id=tab)
@@ -447,7 +485,7 @@ with Browser(config) as browser:
             return response([tool({'action':'click','args':{'ref':ref},
                 'activity':'Inspect research control'})],content='')
         assert browser.command('eval','window.counts.click')['result']==1
-        latest=[item for item in kwargs['messages'] if item.get('role')=='tool']
+        latest=wire_tool_replies(kwargs)
         assert len(latest)==1 and model_result(latest[0])['status']=='success'
         if index<=failures+1:
             raise httpx.ReadError('[Errno 32] Broken pipe')
@@ -493,13 +531,13 @@ with Browser(config) as browser:
     native_dispatch=registry.dispatch
     routes=[]
     def record(name,args,**kwargs):
-        routes.append(name)
+        routes.append((name,args.get('action')))
         assert name=='browser_scout','Alternate executor reached native registry'
         return native_dispatch(name,args,**kwargs)
     registry.dispatch=record
     results=[]
     def plan(index,kwargs):
-        previous=[m for m in kwargs['messages'] if m.get('role')=='tool']
+        previous=wire_tool_replies(kwargs)
         if index==1:
             calls=[tool({'script':'must never execute'} if name=='browser_exec' else {},
                 name=name,call_id='blocked-'+name) for name in forbidden]
@@ -539,18 +577,14 @@ with Browser(config) as browser:
                 outcome=agent.run_conversation('Inspect controlled research controls.')
             assert outcome.get('completed') and not outcome.get('interrupted')
             stable_requests(requests)
-            assert routes==['browser_scout']*5
-            assert len(tool_replies(outcome))==len(forbidden)+4
-            repaired=next(message for message in tool_replies(outcome)
-                if message['tool_call_id']=='blocked-browser_exec')
-            assert model_result(repaired)=={'status':'rejected',
-                'reason':'Request requires action and args; only optional activity is allowed.',
-                'execution_started':False,'data':{'error':{'kind':'request_format','code':'request_fields',
-                    'field':'request'},'action_reference':action_reference}}
-            assert all('does not exist' in message['content'] for message in tool_replies(outcome)
-                if message['tool_call_id'].startswith('blocked-') and message['tool_call_id']!='blocked-browser_exec')
+            assert routes==[('browser_scout',action) for action in ('snapshot','click','keypress','screenshot')]
+            replies=tool_replies(outcome)
+            assert len(replies)==len(forbidden)+4
+            by_id={message['tool_call_id']:message for message in replies}
+            for name in forbidden:
+                assert f"Tool '{name}' does not exist" in by_id['blocked-'+name]['content']
             assert all(message['name']==message['tool_name']=='browser_scout'
-                for message in tool_replies(outcome) if not message['tool_call_id'].startswith('blocked-'))
+                for message in replies if not message['tool_call_id'].startswith('blocked-'))
             assert all('context' not in item['data'] for item in results)
             assert browser.failed and not browser.ready
     finally:
@@ -571,7 +605,7 @@ with Browser(config) as browser:
             return response([tool({'action':'type','args':{'ref':ref,'text':text},
                 'activity':'Enter controlled query'})],content='')
         assert index==2
-        latest=[message for message in kwargs['messages'] if message.get('role')=='tool'][-1]
+        latest=wire_tool_replies(kwargs)[-1]
         result=model_result(latest)
         assert result['status']=='success' and result['reason'] is None
         assert result['execution_started'] is True and result['data']['target_id']==tab
@@ -617,7 +651,7 @@ with Browser(config) as browser:
         if index==1:
             return response([tool({'action':'click','args':{'ref':ref},
                 'activity':'Inspect controlled button'},call_id='proposed')],content='')
-        previous=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1])
+        previous=model_result(wire_tool_replies(kwargs)[-1])
         outcomes.append(previous)
         if index==2:
             assert previous['status']=='rejected' and previous['execution_started'] is False
@@ -670,7 +704,7 @@ with Browser(config) as browser:
         if index==1:
             return response([tool({'action':'click','args':{'ref':ref}},call_id='required-inspection')],content='')
         assert index==2
-        result=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1])
+        result=model_result(wire_tool_replies(kwargs)[-1])
         assert result['status']=='incomplete' and result['data']['failure']['kind']=='unknown',result
         assert result['data']['recovery']['kind']=='reconnected'
         assert result['data']['triage']['browser_use']=='ready'
@@ -736,7 +770,7 @@ with Browser(config) as browser:
         if index==1:
             armed[0]=True
             return response([tool({'action':'snapshot','args':{}},call_id='partial-snapshot')],content='')
-        result=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1])
+        result=model_result(wire_tool_replies(kwargs)[-1])
         assert browser.ready and not browser.failed
         if index==2:
             assert result['status']=='success'

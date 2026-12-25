@@ -1,10 +1,22 @@
+import json
 import logging
 from pathlib import Path
 import shutil
+import subprocess
+import tempfile
 import threading
+
+import psutil
+
+from browser.supervisor import SUPERVISOR_REGISTRY
+from gateway import status
+from hermes_cli.config import DEFAULT_CONFIG
+from hermes_sdk.providers import interrupted
+from terminal_backends.process_registry import ProcessRegistry
 
 
 logger = logging.getLogger(__name__)
+_DRIVER = '/usr/local/bin/agent-browser'
 
 
 class GenerationHelper:
@@ -20,13 +32,9 @@ class GenerationHelper:
             threading.Thread(target=self._start, daemon=True, name='scout-generation-helper').start()
 
     def _start(self):
-        from tools.browser_tool import _get_dialog_policy_config
-        from tools.browser_supervisor import SUPERVISOR_REGISTRY
         try:
             if not self.retired.is_set():
-                policy, timeout = _get_dialog_policy_config()
-                SUPERVISOR_REGISTRY.get_or_start(
-                    self.task, self.endpoint, dialog_policy=policy, dialog_timeout_s=timeout)
+                SUPERVISOR_REGISTRY.get_or_start(self.task, self.endpoint)
                 if self.retired.is_set():
                     SUPERVISOR_REGISTRY.stop(self.task)
         except Exception:
@@ -35,35 +43,77 @@ class GenerationHelper:
             self.finished.set()
 
     def retire(self):
-        from tools.browser_supervisor import SUPERVISOR_REGISTRY
         self.retired.set()
         threading.Thread(target=SUPERVISOR_REGISTRY.stop, args=(self.task,), daemon=True,
                          name='scout-retire-generation').start()
 
 
-def capture_bootstrap(task):
-    from tools import browser_tool
-    with browser_tool._cleanup_lock:
-        browser_tool._session_last_activity.pop(task, None)
-        return browser_tool._active_sessions.pop(task, None)
+def _owns_daemon(pid, directory):
+    process = psutil.Process(pid)
+    return process.exe() == _DRIVER and process.environ().get('AGENT_BROWSER_SOCKET_DIR') == str(directory)
 
 
-def retire_bootstrap(task, session):
-    from tools import browser_tool
-    from tools.browser_supervisor import SUPERVISOR_REGISTRY
-    from tools.process_registry import ProcessRegistry
-    from gateway.status import get_process_start_time
+class NativeBrowser:
+    def __init__(self, endpoint):
+        self.endpoint = endpoint
+        self.helper: GenerationHelper | None = None
+        self.directory: Path | None = None
+        self._lock = threading.Lock()
+        self._closed = False
 
-    SUPERVISOR_REGISTRY.stop(task)
-    if session is None:
-        return
-    name = session['session_name']
-    directory = Path(browser_tool._socket_safe_tmpdir()) / ('agent-browser-' + name)
-    try:
-        pid = int((directory / (name + '.pid')).read_text().strip())
-        started = get_process_start_time(pid)
-        if started is not None and browser_tool._verify_reapable_browser_daemon(pid, str(directory), name):
-            ProcessRegistry._terminate_host_pid(pid, started)
-    except (OSError, ValueError):
-        pass
-    shutil.rmtree(directory, ignore_errors=True)
+    def command(self, name, args, *, timeout):
+        with self._lock:
+            if self._closed:
+                raise RuntimeError('Native browser session closed.')
+            if interrupted():
+                return {'success': False, 'error': 'Interrupted'}
+            if name != 'close' and self.helper is not None:
+                self.helper.start(wait=True)
+                if self.helper.retired.is_set():
+                    raise RuntimeError('Native browser session retired.')
+            if self.directory is None:
+                self.directory = Path(tempfile.mkdtemp(prefix='agent-browser-', dir='/tmp'))
+            directory = str(self.directory)
+            env = {
+                'HOME': directory,
+                'AGENT_BROWSER_SOCKET_DIR': directory,
+                'AGENT_BROWSER_IDLE_TIMEOUT_MS': str(DEFAULT_CONFIG['browser']['inactivity_timeout'] * 1000),
+            }
+            # The daemon can inherit stdout and keep a pipe open after the CLI exits.
+            with tempfile.TemporaryFile(dir=directory) as output:
+                try:
+                    process = subprocess.run(
+                        [_DRIVER, '--cdp', self.endpoint, '--json', name, *args],
+                        stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
+                        env=env, cwd=directory, timeout=timeout,
+                    )
+                    output.seek(0)
+                    result = json.load(output)
+                except subprocess.TimeoutExpired:
+                    return {'success': False, 'error': 'Browser command timed out.'}
+                except (OSError, ValueError):
+                    return {'success': False, 'error': 'Browser command unavailable.'}
+            if (not isinstance(result, dict) or type(result.get('success')) is not bool
+                    or (process.returncode and result['success'])):
+                return {'success': False, 'error': 'Invalid browser command response.'}
+            return result
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            directory, self.directory = self.directory, None
+        if directory is None:
+            return
+        try:
+            for path in directory.glob('*.pid'):
+                pid = int(path.read_text().strip())
+                started = status.get_process_start_time(pid)
+                if started is not None:
+                    if _owns_daemon(pid, directory):
+                        ProcessRegistry._terminate_host_pid(pid, started)
+                    else:
+                        logger.warning('Refused to stop an unrelated native browser daemon.')
+        except (OSError, ValueError, psutil.Error):
+            logger.warning('Could not verify the native browser daemon for cleanup.')
+        finally:
+            shutil.rmtree(directory, ignore_errors=True)

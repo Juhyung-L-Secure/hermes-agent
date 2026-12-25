@@ -3,7 +3,6 @@ from datetime import datetime, timezone
 import json
 import logging
 import os
-from pathlib import Path
 import socket
 import threading
 import time
@@ -12,7 +11,7 @@ import uuid
 from .control import discover
 from ._errors import OwnershipFailure
 from .recovery import RecoveryClient
-from .generation import GenerationHelper, capture_bootstrap, retire_bootstrap
+from .generation import GenerationHelper, NativeBrowser
 from .sandbox import startup_sandbox
 from ..runtime_logging import event
 from ..network.urls import validate_url
@@ -30,7 +29,7 @@ class Browser:
         self.endpoint = os.environ.get("BROWSER_CDP_URL", "")
         self.recovery, self.generation = RecoveryClient.from_environment(config)
         self.sandbox_status = None
-        self._native_retired = False
+        self._native = NativeBrowser(self.endpoint)
         self._generation_helper = None
 
     def verify_control(self):
@@ -42,45 +41,38 @@ class Browser:
             raise OwnershipFailure("Browser ownership verification failed.")
 
     def command(self, name, *args):
-        """Invoke native automation without model calls; discard native temporary output."""
-        from tools import browser_tool
-
+        """Invoke the pinned driver for trusted operator commands."""
         if self.failed:
             raise RuntimeError("Browser control unavailable.")
-        if self._native_retired:
+        if not self.ready:
+            raise RuntimeError("Browser sandbox has not been verified.")
+        native = self._native
+        if native is None:
             raise RuntimeError("Native bootstrap session was retired after browser replacement.")
-        try:
-            result = browser_tool._run_browser_command(self.task, name, list(args),
-                                                       timeout=self.settings["browser"]["command_timeout"])
-            if not result.get("success"):
-                error = str(result.get("error", "")).lower()
-                # Pinned native CDP transport loss is terminal even if HTTP
-                # discovery remains live. Navigation denials are not transport loss.
-                if any(reason in error for reason in ("cdp response channel closed",
-                        "failed to send cdp command:", "cdp websocket connect failed:")):
-                    self.failed = True
-                    raise RuntimeError("Browser control unavailable.")
-                try:
-                    self.verify_control()
-                except Exception:
-                    self.failed = True
-                    raise RuntimeError("Browser control unavailable.") from None
-                if "timeout" in error or "timed out" in error:
-                    self.failed = True
-                raise RuntimeError("Browser command failed.")
+        result = native.command(name, list(args), timeout=self.settings["browser"]["command_timeout"])
+        if result.get("success"):
             return result.get("data", {})
-        finally:
-            session = browser_tool._active_sessions.get(self.task)
-            if session:
-                directory = Path(browser_tool._socket_safe_tmpdir()) / ("agent-browser-" + session["session_name"])
-                for prefix in ("_stdout_", "_stderr_"):
-                    (directory / (prefix + name)).unlink(missing_ok=True)
+        error = str(result.get("error", "")).lower()
+        # Pinned native CDP transport loss is terminal even if HTTP discovery remains live.
+        if any(reason in error for reason in ("cdp response channel closed",
+                "failed to send cdp command:", "cdp websocket connect failed:")):
+            self.failed = True
+            raise RuntimeError("Browser control unavailable.")
+        try:
+            self.verify_control()
+        except Exception:
+            self.failed = True
+            raise RuntimeError("Browser control unavailable.") from None
+        if "timeout" in error or "timed out" in error:
+            self.failed = True
+        raise RuntimeError("Browser command failed.")
 
     def start(self):
         """Require actual namespace and seccomp status from Chromium's internal page."""
         try:
             self.sandbox_status = startup_sandbox(self)
             self._generation_helper = GenerationHelper(self.task, self.endpoint)
+            self._native.helper = self._generation_helper
             self._generation_helper.start(wait=True)
             self.ready = True
             event("scout", "sandbox_verified")
@@ -177,8 +169,6 @@ class Browser:
 
     def close(self):
         """Release native session transport; host lifecycle removes browser/profile."""
-        from tools import browser_tool
-
         self.ready = False
         try:
             if self._session is not None:
@@ -186,22 +176,21 @@ class Browser:
         finally:
             if self._generation_helper is not None:
                 self._generation_helper.retire()
-            if not self._native_retired and self.task in browser_tool._active_sessions:
-                browser_tool._cleanup_single_browser_session(self.task)
+            native, self._native = self._native, None
+            if native is not None:
+                native.close()
             self.failed = True
             event("scout", "closed")
 
     def accept_replacement(self, replacement):
+        native, self._native = self._native, None
         self.endpoint, self.generation = replacement.endpoint, replacement.generation
         self.sandbox_status = replacement.sandbox_status
         previous = self._generation_helper
         helper = GenerationHelper(self.task + '-generation-' + str(self.generation), self.endpoint)
         self._generation_helper = helper
-        if not self._native_retired:
-            self._native_retired = True
-            task = self.task
-            threading.Thread(target=lambda: retire_bootstrap(task, capture_bootstrap(task)), daemon=True,
-                             name='scout-retire-bootstrap').start()
+        if native is not None:
+            threading.Thread(target=native.close, daemon=True, name='scout-retire-bootstrap').start()
         if previous is not None:
             previous.retire()
         helper.start()

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.signal_scout.support.stack import lifecycle
-from tests.signal_scout.support.unit_browser import CONFIG, settings
+from tests.signal_scout.support.unit_browser import CONFIG, owner_module, settings
 
 recovery = importlib.import_module('plugins.signal-scout.scout_runtime.browser.recovery')
 lifetime = importlib.import_module('plugins.signal-scout.scout_runtime.browser.lifetime')
@@ -118,7 +118,7 @@ def test_BR_006_AG_010_invalid_or_blocked_request_never_calls_owner(boundary, pr
 
 
 def test_AG_010_retired_helper_finishes_only_its_captured_generation(monkeypatch):
-    from tools.browser_supervisor import SUPERVISOR_REGISTRY
+    from browser.supervisor import SUPERVISOR_REGISTRY
     parked, release = threading.Event(), threading.Event()
     started, stopped = [], []
     def start(task, endpoint, **_):
@@ -147,29 +147,58 @@ def test_AG_010_retired_helper_finishes_only_its_captured_generation(monkeypatch
 
 
 def test_AG_010_bootstrap_retirement_never_reenters_global_session_creation(monkeypatch, tmp_path):
-    from tools import browser_tool
-    from tools.browser_supervisor import SUPERVISOR_REGISTRY
-    task = 'owned-initial-bootstrap'
-    info = {'session_name': 'captured-initial'}
-    monkeypatch.setitem(browser_tool._active_sessions, task, info)
-    monkeypatch.setitem(browser_tool._session_last_activity, task, 1)
-    monkeypatch.setattr(browser_tool, '_socket_safe_tmpdir', lambda: str(tmp_path))
-    monkeypatch.setattr(browser_tool, '_get_session_info', lambda *_: pytest.fail('Retirement recreated native session'))
+    from browser.supervisor import SUPERVISOR_REGISTRY
+
+    monkeypatch.setenv('BROWSER_CDP_URL', 'ws://initial')
+    browser = owner_module.Browser(settings.load_settings(CONFIG))
+    browser.ready = True
+    browser._generation_helper = generation.GenerationHelper(browser.task, browser.endpoint)
+    native = browser._native
+    directory = native.directory = tmp_path / 'initial'
+    directory.mkdir()
+    close = native.close
+    parked, release, finished = threading.Event(), threading.Event(), threading.Event()
     stopped = []
-    monkeypatch.setattr(SUPERVISOR_REGISTRY, 'stop', stopped.append)
-    captured = generation.capture_bootstrap(task)
-    assert captured is info and task not in browser_tool._active_sessions
-    newer = {'session_name': 'distinct-newer'}
-    monkeypatch.setitem(browser_tool._active_sessions, task, newer)
-    generation.retire_bootstrap(task, captured)
-    assert browser_tool._active_sessions[task] is newer
-    assert stopped == [task]
+    retired = threading.Event()
+
+    def delayed_close():
+        parked.set()
+        if release.wait(10):
+            close()
+            finished.set()
+
+    def stop(task):
+        stopped.append(task)
+        retired.set()
+
+    started = []
+    monkeypatch.setattr(native, 'close', delayed_close)
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, 'get_or_start', lambda task, endpoint: started.append((task, endpoint)))
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, 'stop', stop)
+    try:
+        browser.accept_replacement(SimpleNamespace(endpoint='ws://new', generation=2, sandbox_status='verified'))
+        assert parked.wait(5) and retired.wait(5)
+        assert browser._native is None and directory.exists()
+        with pytest.raises(RuntimeError, match='retired'):
+            browser.command('eval', 'true')
+        newer = browser._generation_helper
+        assert newer.finished.wait(5)
+        assert started == [(newer.task, 'ws://new')] and newer.task != browser.task
+    finally:
+        release.set()
+    assert finished.wait(5) and not directory.exists()
+    assert stopped == [browser.task]
+    assert browser._generation_helper is newer and not newer.retired.is_set()
 
 
-def test_SR_005_bootstrap_reaper_keeps_start_identity_captured_before_pid_recycle(monkeypatch, tmp_path):
-    from tools import browser_tool
-    from tools.browser_supervisor import SUPERVISOR_REGISTRY
-    from tools.process_registry import ProcessRegistry
+@pytest.mark.parametrize('executable,own_directory,owned', [
+    ('/usr/local/bin/agent-browser', True, True),
+    ('/usr/local/bin/agent-browser', False, False),
+    ('/usr/bin/foreign', True, False),
+])
+def test_SR_005_bootstrap_reaper_keeps_start_identity_captured_before_pid_recycle(
+        monkeypatch, tmp_path, executable, own_directory, owned):
+    from terminal_backends.process_registry import ProcessRegistry
     import gateway.status
 
     name, pid = 'captured-daemon', 12345
@@ -181,19 +210,21 @@ def test_SR_005_bootstrap_reaper_keeps_start_identity_captured_before_pid_recycl
     def start(actual):
         events.append(('start', actual))
         return current[0]
-    def verify(actual, *_):
-        events.append(('verified-old-daemon', actual))
+    def process(actual):
+        events.append(('inspect', actual))
         current[0] = 'recycled-foreign-start'
-        return True
+        return SimpleNamespace(exe=lambda: executable, environ=lambda: {
+            'AGENT_BROWSER_SOCKET_DIR': str(directory if own_directory else tmp_path),
+        })
     def terminate(actual, captured):
         events.append(('terminate', actual, captured))
         if current[0] == captured:
             signals.append(actual)
-    monkeypatch.setattr(browser_tool, '_socket_safe_tmpdir', lambda: str(tmp_path))
-    monkeypatch.setattr(browser_tool, '_verify_reapable_browser_daemon', verify)
+    monkeypatch.setattr(generation.psutil, 'Process', process)
     monkeypatch.setattr(gateway.status, 'get_process_start_time', start)
     monkeypatch.setattr(ProcessRegistry, '_terminate_host_pid', terminate)
-    monkeypatch.setattr(SUPERVISOR_REGISTRY, 'stop', lambda _: None)
-    generation.retire_bootstrap('captured-task', {'session_name': name})
-    assert events == [('start', pid), ('verified-old-daemon', pid), ('terminate', pid, 'old-start')]
+    native = generation.NativeBrowser('ws://initial')
+    native.directory = directory
+    native.close()
+    assert events == [('start', pid), ('inspect', pid)] + ([('terminate', pid, 'old-start')] if owned else [])
     assert signals == []

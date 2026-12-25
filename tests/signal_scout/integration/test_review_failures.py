@@ -5,6 +5,7 @@ import threading
 import httpx
 import pytest
 
+from tests.signal_scout.integration.test_completion_review import review_case
 from tests.signal_scout.integration.test_research_context_delivery import native_research
 from tests.signal_scout.reporting.test_reports import Console
 
@@ -31,7 +32,7 @@ def test_MI_039_MI_041_invalid_review_cannot_dispatch_or_claim_success(tmp_path,
         if reply == 'mixed':
             return [{'type': 'message', 'id': 'msg', 'role': 'assistant', 'status': 'completed',
                      'content': [{'type': 'output_text', 'text': SUPPORT, 'annotations': []}]},
-                    {'type': 'function_call', 'name': 'todo', 'id': 'fc_1', 'call_id': 'call_1',
+                    {'type': 'function_call', 'name': 'todo_list', 'id': 'fc_1', 'call_id': 'call_1',
                      'arguments': '{"todos":[{"id":"bad","content":"injected","status":"completed"}]}',
                      'status': 'completed'}]
         if reply == 'unauthorized':
@@ -89,13 +90,16 @@ def test_MI_040_last_allowed_draft_is_reviewed_and_preserved(tmp_path, monkeypat
         assert [bool(wire.get('tools')) for wire in wires] == [True, True, False] * 3
         assert 'correction limit' in control.reason
         assert 'Third draft' in result['final_response'] and 'First draft' not in result['final_response']
-        case = json.loads(wires[-1]['input'][0]['content'])
+        case = review_case(wires[-1], 'codex_responses')
         assert len(case['feedback']) == 2 and all('arrival date' in note for note in case['feedback'])
 
 
 @pytest.mark.parametrize('succeed', [True, False])
 def test_MI_041_RP_038_review_retry_and_saved_totals(tmp_path, monkeypatch, succeed):
     monkeypatch.setattr('agent.retry_utils.jittered_backoff', lambda *args, **kwargs: 0)
+    sends_per_broken_stream = 2
+    review_sends = 1 + 4 * sends_per_broken_stream + 1 if succeed else 6 * sends_per_broken_stream
+    expected_sends = 2 + review_sends
 
     def plan(index, body):
         if index == 1:
@@ -104,7 +108,7 @@ def test_MI_041_RP_038_review_retry_and_saved_totals(tmp_path, monkeypatch, succ
             return DRAFT
         if succeed and index == 3:
             return []
-        if succeed and index == 8:
+        if succeed and index == expected_sends:
             return SUPPORT
         raise httpx.ConnectError('Connection reset by peer.')
 
@@ -115,7 +119,7 @@ def test_MI_041_RP_038_review_retry_and_saved_totals(tmp_path, monkeypatch, succ
             tmp_path, monkeypatch, plan, browser_result=_source, reports=reports) as (
             research, _, wires, _, _, control):
         result = research.resolve(GOAL)
-        assert len(wires) == 8 and all(body == wires[2] for body in wires[2:])
+        assert len(wires) == expected_sends and all(body == wires[2] for body in wires[2:])
         assert len(control.requests) == 3
         assert all(mode == 'research' for mode in control.requests.values())
         assert result.get('scout_incomplete', False) is (not succeed)

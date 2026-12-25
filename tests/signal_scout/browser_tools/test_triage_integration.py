@@ -22,7 +22,7 @@ with Browser(config) as browser:
     def plan(index,kwargs):
         if index==1:
             return response([tool({'action':'click','args':{'ref':ref}},call_id='unseen')],content='')
-        feedback=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1])
+        feedback=model_result(wire_tool_replies(kwargs)[-1])
         assert browser.command('eval','window.counts.click')['result']==0
         if index==2:
             assert feedback['status']=='incomplete' and feedback['data']['failure']['kind']=='unknown',feedback
@@ -69,7 +69,7 @@ with Browser(config) as browser:
     def plan(index,kwargs):
         if index==1:
             return response([tool({'action':'click','args':{'ref':ref}},call_id='partial')],content='')
-        result=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1])
+        result=model_result(wire_tool_replies(kwargs)[-1])
         if index==2:
             assert result['status']=='incomplete' and result['data']['operation']['unresolved_input'],result
             assert result['data']['triage']['browser_use']=='unavailable'
@@ -197,7 +197,7 @@ with Browser(config) as browser:
     def plan(index,kwargs):
         if index==1:
             return response([tool({'action':'snapshot','args':{}},call_id='cap-trigger')],content='')
-        feedback=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1])
+        feedback=model_result(wire_tool_replies(kwargs)[-1])
         assert feedback['data']['triage']['mission']=='report_only',feedback
         assert feedback['data']['triage']['allowed_operations']==[],feedback
         assert feedback['data']['triage']['stop_reason']=='Consecutive operational failure allowance reached.'

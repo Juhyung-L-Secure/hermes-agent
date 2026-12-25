@@ -46,17 +46,20 @@ def _empty_completed_response(request, body):
 
 
 @contextmanager
-def _native_model(tmp_path, monkeypatch, plan, *, attempts=None):
+def _native_model(tmp_path, monkeypatch, plan, *, attempts=None, primary_only=False):
     settings = importlib.import_module('plugins.signal-scout.scout_runtime.settings')
     config = settings.load_settings(CONFIG)
     if attempts is not None:
         config['agent']['api_max_retries'] = attempts
+    if primary_only:
+        config['agent'].update(offline_wait_minutes=0, auto_recovery_cycles=0)
     home = tmp_path / 'hermes'
     home.mkdir()
     (home / 'config.yaml').write_text(yaml.safe_dump(config))
     monkeypatch.setenv('HERMES_HOME', str(home))
     monkeypatch.setattr(Path, 'home', lambda: tmp_path)
-    from run_agent import AIAgent, OpenAI
+    from openai import OpenAI
+    from run_agent import AIAgent
 
     application_calls, wire_calls = [], []
     entry = AIAgent._interruptible_api_call
@@ -67,8 +70,9 @@ def _native_model(tmp_path, monkeypatch, plan, *, attempts=None):
 
     def send(request):
         body = json.loads(request.content)
-        wire_calls.append({'url': str(request.url), 'body': body})
-        return plan(len(wire_calls), request, body)
+        attempt = len(application_calls)
+        wire_calls.append({'url': str(request.url), 'body': body, 'attempt': attempt})
+        return plan(attempt, request, body)
 
     def client(*args, **kwargs):
         kwargs['max_retries'] = 0
@@ -77,11 +81,12 @@ def _native_model(tmp_path, monkeypatch, plan, *, attempts=None):
 
     recovery_clock = MagicMock(wraps=time)
     recovery_clock.sleep.return_value = None
-    with patch('run_agent.OpenAI', side_effect=client), \
+    with patch('agent.process_bootstrap.OpenAI', side_effect=client), \
          patch('agent.agent_init.fetch_model_metadata', return_value={}), \
          patch('agent.model_metadata.fetch_model_metadata', return_value={}), \
          patch('agent.auxiliary_client.resolve_provider_client', side_effect=AssertionError('Unexpected auxiliary inference')), \
-         patch('agent.conversation_loop.jittered_backoff', return_value=0), \
+         patch('agent.turn_recovery_autorecover.hop_reachable', side_effect=AssertionError('Unexpected network probe')) as probe, \
+         patch('agent.retry_utils.jittered_backoff', return_value=0), \
          patch('agent.agent_runtime_helpers.time', recovery_clock), \
          patch.object(AIAgent, '_interruptible_api_call', invoke):
         agent = AIAgent(api_key='e30.eyJleHAiOjQxMDI0NDQ4MDB9.offline',
@@ -95,6 +100,7 @@ def _native_model(tmp_path, monkeypatch, plan, *, attempts=None):
         agent.compression_enabled = False
         try:
             yield agent, config, application_calls, wire_calls
+            probe.assert_not_called()
         finally:
             agent.close()
 
@@ -104,6 +110,16 @@ def _transient(failure, request):
         raise httpx.ConnectError('Controlled model connection failure.', request=request)
     return httpx.Response(200, headers={'content-type': 'text/event-stream'},
                           stream=_BrokenStream(request), request=request)
+
+
+def _assert_codex_sends(wires, attempts, *, answered=()):
+    sends_per_broken_stream = 2
+    expected = [number for number in range(1, attempts + 1)
+                for _ in range(1 if number in answered else sends_per_broken_stream)]
+    assert [wire['attempt'] for wire in wires] == expected
+    for previous, current in zip(wires, wires[1:]):
+        if previous['attempt'] == current['attempt']:
+            assert current == previous
 
 
 def _model_requests():
@@ -153,10 +169,12 @@ def test_MI_036_sixth_attempt_success_preserves_history_and_new_request_budget(t
         first = agent.run_conversation('Keep one mission through model retries.')
         assert first['completed'] is True and first['final_response'] == 'Sixth attempt succeeded.'
         assert len(attempts) == 6 and all(value == attempts[0] for value in attempts)
+        _assert_codex_sends(wires, 6, answered=(6,))
         assert len(set(ids)) == 1 and ids[0][0] == agent.session_id and ids[0][1]
         continued = agent.run_conversation('Continue same mission.', conversation_history=first['messages'])
         assert continued['completed'] is True and continued['final_response'] == 'New request retained history.'
         assert len(attempts) == 8 and attempts[6] == attempts[7]
+        _assert_codex_sends(wires, 8, answered=(6, 8))
         assert ids[6] == ids[7] and ids[6] != ids[0]
         assert [error[:2] for error in errors] == [call[:2] for call in ids[:5] + [ids[6]]]
         assert all(error[2] != ids[0][2] for error in errors)
@@ -184,7 +202,7 @@ def test_MI_036_sixth_failure_stops_before_primary_reset_and_returns_failure(tmp
         assert [error[:2] for error in errors] == [call[:2] for call in ids]
         assert all(error[2] != ids[0][2] for error in errors)
         interrupt.assert_called_once_with(hard_cancel=True)
-        assert len(wires) >= len(attempts)
+        _assert_codex_sends(wires, 6)
         assert mission.MissionOutcome.from_native(result) == mission.MissionOutcome.FAILURE == 1
         assert mission.MissionOutcome.from_native(result) != mission.MissionOutcome.CANCELLED
         error_type = 'ReadError' if failure == 'read' else 'APIConnectionError'
@@ -228,12 +246,18 @@ def test_MI_036_permanent_auth_or_model_configuration_failure_keeps_native_termi
 
     with _native_model(tmp_path, monkeypatch, plan, attempts=limit) as (agent, config, attempts, wires), \
          _budget(agent, config['agent']['api_max_retries']), \
-         patch('agent.conversation_loop.classify_api_error', side_effect=classify), \
+         patch('agent.turn_api_error.classify_api_error', side_effect=classify), \
          patch.object(agent, 'interrupt', wraps=agent.interrupt) as interrupt:
         result = agent.run_conversation('Reject permanent model failure.')
         assert result['completed'] is False and result['failed'] is True
-        assert result['final_response'] == f'HTTP {status}: {message}'
-        assert len(attempts) == len(wires) == transient_count + 1
+        summary = f'HTTP {status}: {message}'
+        assert result['error'] == summary
+        assert result['failure_reason'] == reason and result['failure_retryable'] is False
+        guidance, detail = result['final_response'].split('\n\nProvider said: ')
+        assert detail == summary
+        assert ('Sign in again' if status == 401 else f"Model '{agent.model}' isn't available") in guidance
+        assert len(attempts) == transient_count + 1
+        _assert_codex_sends(wires, transient_count + 1, answered=(transient_count + 1,))
         interrupt.assert_not_called()
         assert agent.provider == 'openai-codex' and agent._fallback_activated is False
         assert agent._fallback_chain == []
@@ -242,10 +266,16 @@ def test_MI_036_permanent_auth_or_model_configuration_failure_keeps_native_termi
 
 
 def test_raw_native_primary_transport_recovery_exceeds_single_cycle(tmp_path, monkeypatch):
-    with _native_model(tmp_path, monkeypatch, lambda _index, request, _body: _transient('connection', request)) as (agent, config, attempts, _wires):
+    def fail_connection(_index, request, _body):
+        return _transient('connection', request)
+
+    with _native_model(tmp_path, monkeypatch, fail_connection, primary_only=True) as (agent, config, attempts, wires):
+        original = agent.client
         result = agent.run_conversation('Characterize unbound native primary recovery.')
         assert result['completed'] is False and result['failed'] is True
-        assert len(attempts) > config['agent']['api_max_retries']
+        assert agent.client is not original
+        assert len(attempts) == 2 * config['agent']['api_max_retries']
+        _assert_codex_sends(wires, len(attempts))
         assert agent._fallback_activated is False
 
 
@@ -279,16 +309,18 @@ def _notify_error(session_id, api_request_id):
 @pytest.mark.parametrize('park', ['provider', 'error_hook'])
 def test_MI_036_expired_callback_cannot_interrupt_replacement_binding_with_same_identity(tmp_path, monkeypatch, park):
     from hermes_cli.middleware import run_llm_execution_middleware
+    from hermes_scope import carry
 
     with _native_model(tmp_path, monkeypatch, None) as (agent, _config, _attempts, _wires):
-        entered, release = threading.Event(), threading.Event()
+        entered, release, delivered = threading.Event(), threading.Event(), threading.Event()
+        hook_timeout = 30
         original = ValueError('Late abandoned request failure.')
         errors, calls = [], []
         def downstream(payload):
             calls.append(payload)
             if park == 'provider':
                 entered.set()
-                assert release.wait(3)
+                assert release.wait(hook_timeout)
             raise original
         def work():
             try:
@@ -298,14 +330,15 @@ def test_MI_036_expired_callback_cannot_interrupt_replacement_binding_with_same_
                 errors.append(error)
                 if park == 'error_hook':
                     entered.set()
-                    assert release.wait(3)
+                    assert release.wait(hook_timeout)
                 _notify_error(agent.session_id, 'reused-request-id')
-        worker = threading.Thread(target=work, daemon=True)
+                delivered.set()
+        worker = threading.Thread(target=carry(work), daemon=True)
         with patch.object(agent, 'interrupt', wraps=agent.interrupt) as interrupt:
             try:
                 with _budget(agent, 1):
                     worker.start()
-                    assert entered.wait(2)
+                    assert entered.wait(hook_timeout)
                 with _budget(agent, 1):
                     current = ValueError('Current request failure.')
                     next_call = MagicMock(side_effect=current)
@@ -315,15 +348,15 @@ def test_MI_036_expired_callback_cannot_interrupt_replacement_binding_with_same_
                     assert caught.value is current
                     next_call.assert_called_once_with({})
                     release.set()
-                    worker.join(2)
-                    assert not worker.is_alive() and errors == [original]
+                    worker.join(hook_timeout)
+                    assert not worker.is_alive() and delivered.is_set() and errors == [original]
                     assert calls == [{'old': True}]
                     interrupt.assert_not_called()
                     _notify_error(agent.session_id, 'reused-request-id')
                     interrupt.assert_called_once_with(hard_cancel=True)
             finally:
                 release.set()
-                worker.join(2)
+                worker.join(hook_timeout)
 
 
 def test_MI_036_overlap_rejected_and_context_failure_releases_binding(tmp_path, monkeypatch):
@@ -399,7 +432,8 @@ def test_MI_036_native_invalid_return_and_transport_failures_share_application_b
         result = agent.run_conversation('Bound returned invalid responses and connection failures.')
         counts = f'provider entries={len(attempts)}; middleware entries={len(ids)}; HTTP wire sends={len(wires)}'
         assert len(attempts) == limit, counts
-        assert len(ids) == len(wires) == limit, counts
+        assert len(ids) == limit, counts
+        _assert_codex_sends(wires, limit, answered=(empty_at,))
         assert len(set(ids)) == 1 and all(value == attempts[0] for value in attempts)
         assert [error[:2] for error in errors] == [call[:2] for call in ids]
         assert result['completed'] is False and mission.MissionOutcome.from_native(result) == 1
@@ -424,11 +458,13 @@ def test_MI_036_mixed_native_invalid_response_allows_sixth_success_then_fresh_ca
          _budget(agent, config['agent']['api_max_retries']), _request_ids() as (ids, errors), \
          patch.object(agent, 'interrupt', wraps=agent.interrupt) as interrupt:
         first = agent.run_conversation('Preserve mixed retry conversation.')
-        assert len(attempts) == len(wires) == len(ids) == 6
+        assert len(attempts) == len(ids) == 6
+        _assert_codex_sends(wires, 6, answered=(empty_at, 6))
         assert first['completed'] is True and first['final_response'] == 'Mixed sixth success.'
         assert all(value == attempts[0] for value in attempts)
         continued = agent.run_conversation('Continue accepted conversation.', conversation_history=first['messages'])
-        assert len(attempts) == len(wires) == len(ids) == 12
+        assert len(attempts) == len(ids) == 12
+        _assert_codex_sends(wires, 12, answered=(empty_at, 6, 12))
         assert continued['completed'] is True and continued['final_response'] == 'Fresh sixth success.'
         assert len(set(ids[:6])) == len(set(ids[6:])) == 1 and ids[0] != ids[6]
         assert [error[:2] for error in errors] == [call[:2] for call in ids[:5] + ids[6:11]]

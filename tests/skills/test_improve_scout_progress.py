@@ -9,7 +9,7 @@ from unittest.mock import Mock, call
 import pytest
 
 
-pytestmark = pytest.mark.linux_only
+pytestmark = pytest.mark.platforms("linux")
 SCRIPTS = Path(__file__).resolve().parents[2] / ".agents/skills/improve-scout/scripts"
 LAUNCHER = """
 import json

@@ -79,7 +79,11 @@ def test_BR_006_format_feedback_keeps_bound_copy_and_native_failure_identity(nat
         path.unlink()
         second = dispatch(request)
         assert first == second
-        assert json.loads(first) == {**result,"data":{**result["data"],"action_reference":guide}}
+        assert json.loads(first) == {
+            **result,
+            "error": result["reason"],
+            "data": {**result["data"], "action_reference": guide},
+        }
         assert _detect_tool_failure("browser_scout", first)[0] is True
         assert "private-poison" not in first and "private-fixture-key" not in first
         assert gate.result == result and gate.requests == [request, request]
@@ -103,7 +107,8 @@ def test_BR_006_nonformat_outcomes_keep_existing_feedback(native_plugin, result)
 
 
 def test_BR_001_native_discovery_keeps_status_and_browser_separate(native_plugin):
-    from model_tools import get_tool_definitions, handle_function_call
+    from tools.calls import handle_function_call
+    from tools.schemas import get_tool_definitions
 
     definitions = get_tool_definitions(enabled_toolsets=["signal_scout_browser"], quiet_mode=True)
     assert [item["function"]["name"] for item in definitions] == ["browser_scout"]
@@ -141,7 +146,7 @@ def test_BR_002_incomplete_result_forwards_without_stop_or_redispatch(native_plu
     {"action": "snapshot", "args": {}}, {"action": "get_images", "args": {}},
     {"action": "list_tabs", "args": {}}, {"action": "switch_tab", "args": {"target_id": "actual-tab-id"}},
     {"action": "close", "args": {}},
-    {"action": "eval", "args": {"script": "must be rejected by gate"}, "extra": "unmodified"},
+    {"action": "eval", "args": {"script": "must be rejected by gate"}},
 ])
 def test_BR_002_native_forwarding_preserves_proposed_request_and_gate_result(native_plugin, proposed):
     result = {"status": "rejected", "reason": "Browser context changed.", "execution_started": False, "data": {}}
@@ -150,6 +155,20 @@ def test_BR_002_native_forwarding_preserves_proposed_request_and_gate_result(nat
     with native_plugin.bind_browser(gate, action_reference=native_plugin.load_action_reference(), on_fatal=lambda: pytest.fail("Unexpected fatal stop")):
         assert json.loads(dispatch(proposed)) == result
     assert gate.requests == [original] and proposed == original
+    assert gate.closed
+
+
+def test_BR_002_native_forwarding_refuses_extra_parameters_before_gate(native_plugin):
+    proposed = {"action": "eval", "args": {"script": "must be rejected by gate"}, "extra": "unmodified"}
+    original = deepcopy(proposed)
+    gate = FakeSession()
+    with native_plugin.bind_browser(gate, action_reference=native_plugin.load_action_reference(),
+                                    on_fatal=lambda: pytest.fail("Unexpected fatal stop")):
+        assert json.loads(dispatch(proposed)) == {
+            "error": "extra: not a parameter of browser_scout. The tool was NOT invoked. "
+                     "Valid parameters: action, args, activity."
+        }
+    assert gate.requests == [] and proposed == original
     assert gate.closed
 
 
@@ -304,32 +323,42 @@ def test_BR_001_native_model_loop_refuses_alternate_execution_routes(native_plug
         return namespace["response"]()
 
     gate = FakeSession()
-    original = gate.dispatch
-
-    def guarded(request):
-        result = original(request)
-        if request == {"script": "must never execute"}:
-            return {"status": "rejected", "reason": "Invalid browser request.",
-                    "execution_started": False, "data": {}}
-        return result
-
-    gate.dispatch = guarded
     with namespace["fake_main"](plan) as (agent, requests):
         with native_plugin.bind_browser(gate, action_reference=native_plugin.load_action_reference(), on_fatal=partial(agent.interrupt, hard_cancel=True)):
             outcome = agent.run_conversation("Inspect controlled research controls.")
         assert outcome.get("completed") and not outcome.get("interrupted")
-        assert dispatched == ["browser_scout", "browser_scout"]
-        assert gate.requests == [{"script": "must never execute"}, {"action": "snapshot", "args": {}}]
+        assert dispatched == ["browser_scout"]
+        assert gate.requests == [{"action": "snapshot", "args": {}}]
         assert len(requests) == 2
         assert requests[0]["tools"] == requests[1]["tools"]
         assert requests[0]["messages"][0] == requests[1]["messages"][0]
         replies = [message for message in outcome["messages"] if message.get("role") == "tool"]
         assert len(replies) == len(forbidden) + 1
-        repaired = next(message for message in replies if message["tool_call_id"] == "blocked-browser_exec")
-        assert namespace["model_result"](repaired) == {
-            "status": "rejected", "reason": "Invalid browser request.", "execution_started": False, "data": {}}
-        assert all("does not exist" in message["content"] for message in replies
-                   if message["tool_call_id"] not in {"allowed", "blocked-browser_exec"})
+        by_id = {message["tool_call_id"]: message for message in replies}
+        for name in forbidden:
+            assert f"Tool '{name}' does not exist" in by_id[f"blocked-{name}"]["content"]
+        assert namespace["model_result"](by_id["allowed"]) == gate.result
+
+
+def test_BR_005_wire_tool_replies_pair_names_within_each_assistant_batch():
+    namespace = {"json": json}
+    exec(FAKE_MAIN, namespace)
+    request = {"messages": [
+        {"role": "assistant", "tool_calls": [
+            {"id": "reuse", "function": {"name": "browser_scout"}},
+            {"id": "other", "function": {"name": "todo_list"}},
+        ]},
+        {"role": "tool", "tool_call_id": "other", "content": "Plan"},
+        {"role": "tool", "tool_call_id": "reuse", "content": "Snapshot"},
+        {"role": "assistant", "tool_calls": [{"id": "reuse", "function": {"name": "todo_list"}}]},
+        {"role": "tool", "tool_call_id": "reuse", "content": "Update"},
+    ]}
+    original = deepcopy(request)
+    replies = namespace["wire_tool_replies"](request)
+    assert [(item["name"], item["content"]) for item in replies] == [
+        ("todo_list", "Plan"), ("browser_scout", "Snapshot"), ("todo_list", "Update"),
+    ]
+    assert request == original
 
 
 def test_BR_005_native_model_frames_actual_tool_defangs_delimiters_and_preserves_image(native_plugin):
@@ -346,7 +375,8 @@ def test_BR_005_native_model_frames_actual_tool_defangs_delimiters_and_preserves
     def plan(index, kwargs):
         if index == 1:
             return namespace["response"]([namespace["tool"]({"action": "snapshot", "args": {}})], content="")
-        latest = [message for message in kwargs["messages"] if message.get("role") == "tool"][-1]
+        latest = namespace["wire_tool_replies"](kwargs)[-1]
+        assert latest["tool_call_id"] == ("fixture-call" if index == 2 else "image")
         framed = namespace["model_result"](latest)
         if index == 2:
             assert framed == {**observed, "data": {"snapshot": injected.replace(
@@ -375,7 +405,7 @@ def test_BR_005_native_model_frames_actual_tool_defangs_delimiters_and_preserves
 
 
 def test_BR_003_old_run_timeout_hook_cannot_revoke_reused_call_id(native_plugin):
-    from tools.interrupt import set_interrupt
+    from tools.context import set_interrupt
 
     first, second = FakeSession(), FakeSession()
     entered = [threading.Event(), threading.Event()]

@@ -33,6 +33,25 @@ def stop(environment):
                 command(['docker', 'stop', '-t', '5', item['Id']])
 
 
+def _test_runner_args(args, parser):
+    runner, pytest_plugin_args = [], []
+    remaining = iter(args)
+    for arg in remaining:
+        if arg == '--':
+            break
+        name, joined, _ = arg.partition('=')
+        if name not in {'--scout-peer-environment', '--scout-compose-file'}:
+            runner.append(arg)
+            continue
+        pytest_plugin_args.append(arg)
+        if not joined:
+            path = next(remaining, None)
+            if path is None or path.startswith('-'):
+                parser.error(f'{name} requires a path')
+            pytest_plugin_args.append(path)
+    return [*runner, '--', *pytest_plugin_args, *remaining]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('prepare', 'build', 'smoke', 'test', 'stop'))
@@ -63,7 +82,7 @@ def main(argv=None):
             test_args = test_args[1:]
         if not test_args:
             parser.error('test requires explicit test paths or selections.')
-        argv = [str(environment.source_root / 'scripts/run_tests.sh'), *test_args,
+        argv = [str(environment.source_root / 'scripts/run_tests.sh'), *_test_runner_args(test_args, parser),
                 '--scout-environment=' + str(environment.path)]
         directory = environment.path.parent / 'test-runs' / uuid.uuid4().hex
         directory.mkdir(parents=True)

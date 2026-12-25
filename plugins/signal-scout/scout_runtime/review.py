@@ -131,14 +131,16 @@ def _request(agent, case, request_id):
         raise ValueError('Unsupported completion review transport.')
     from agent.codex_responses_adapter import classify_responses_route
 
-    codex, xai, github = classify_responses_route(agent)
+    route = classify_responses_route(agent)
     transport = agent._get_transport()
     request = transport.build_kwargs(
         model=agent.model, messages=messages(case), tools=[], reasoning_config=agent.reasoning_config,
         session_id=request_id, provider=agent.provider, base_url=agent.base_url,
         timeout=agent._resolved_api_call_timeout(), max_tokens=agent.max_tokens,
-        is_codex_backend=codex, is_github_responses=github, is_xai_responses=xai)
-    return transport.preflight_kwargs(request, is_github_responses=github, sanitize_harmony_tokens=codex)
+        is_codex_backend=route.is_codex_backend, is_xai_responses=route.is_xai_responses,
+        profile_reasoning=agent._endpoint_reasoning_payload() if route.endpoint.profile_reasoning else None)
+    return transport.preflight_kwargs(request, drop_replay_item_ids=not route.endpoint.replay_item_ids,
+                                      sanitize_harmony_tokens=route.is_codex_backend)
 
 
 def _answer(agent, response):

@@ -74,10 +74,11 @@ def log_metadata(directory, volume, tag, image):
     return json.loads(value)
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_headed_google_baseline(request):
     if os.environ.get('HERMES_E2E_BROWSER') != '1':
         pytest.skip('Explicit HERMES_E2E_BROWSER=1 required for Chromium crash investigation')
+    request.getfixturevalue('native_display')
     environment = ScoutEnvironment.resolve(request.config.getoption('--scout-environment'), option='--scout-environment')
     EVIDENCE.mkdir(exist_ok=True, parents=True)
     directory = Path(tempfile.mkdtemp(prefix=CASE['name']+'-',dir=EVIDENCE))

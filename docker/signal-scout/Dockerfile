@@ -9,8 +9,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     CFLAGS='-O2 -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_COLUMN_METADATA' \
     ./configure --prefix=/opt/sqlite --disable-static && make -j2 && make install
 
-FROM ghcr.io/astral-sh/uv:0.11.6-python3.13-trixie@sha256:b3c543b6c4f23a5f2df22866bd7857e5d304b67a564f4feab6ac22044dde719b AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && \
+FROM debian:13.4@sha256:e2d08da6f42ef4b09b165d55528a12727aeed8240dc9edf888e3ec07e10ef9da AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-yaml ca-certificates curl && \
     rm -rf /var/lib/apt/lists/* && mkdir -p /opt/scout && \
     curl -fsSL https://registry.npmjs.org/agent-browser/-/agent-browser-0.26.0.tgz -o /tmp/agent-browser.tgz && \
     echo 'a5da927e3c1b152a7eaa7c256f6836ddef705ef78839f322d7dc693c0f716546f3100529e96e180598fa61b8fccf833b5a471b1830d873ea032070edf51dc40d  /tmp/agent-browser.tgz' | sha512sum -c - && \
@@ -18,22 +18,39 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     mv /opt/scout/agent-browser-linux-x64 /usr/local/bin/agent-browser && \
     rm /tmp/agent-browser.tgz
 COPY --from=sqlite /opt/sqlite/lib/libsqlite3.so.3.53.4 /usr/local/lib/
-RUN ln -sf libsqlite3.so.3.53.4 /usr/local/lib/libsqlite3.so.0 && ldconfig && \
-    python -c 'import sqlite3; assert sqlite3.sqlite_version_info >= (3, 51, 3)'
+RUN ln -sf libsqlite3.so.3.53.4 /usr/local/lib/libsqlite3.so.0 && ldconfig
 WORKDIR /opt/hermes
-ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy
-COPY pyproject.toml uv.lock README.md LICENSE ./
-RUN uv sync --frozen --no-install-project --no-dev
+ENV HERMES_RUNTIME_DIR=/opt/scout/runtime
+COPY pm/ pm/
+COPY hermes_constants.py pyproject.toml setup.py uv.lock README.md LICENSE ./
+COPY hermes_cli/__init__.py hermes_cli/runtime_state.py hermes_cli/
+RUN python3 -m pm.build_env --source . --out .venv --no-install-project --sealed && \
+    ln -s /usr/lib/python3/dist-packages/yaml yaml && \
+    .venv/bin/python -c 'import sqlite3, yaml; assert sqlite3.sqlite_version_info >= (3, 51, 3)'
 COPY *.py ./
+COPY acp_adapter/ acp_adapter/
 COPY agent/ agent/
-COPY hermes_cli/ hermes_cli/
-COPY tools/ tools/
-COPY gateway/ gateway/
+COPY approval/ approval/
+COPY bots/ bots/
+COPY browser/ browser/
 COPY cron/ cron/
-COPY providers/ providers/
+COPY gateway/ gateway/
+COPY hermes_agent/ hermes_agent/
+COPY hermes_cli/ hermes_cli/
+COPY hermes_platform/ hermes_platform/
+COPY hermes_sdk/ hermes_sdk/
+COPY hermes_secret_port/ hermes_secret_port/
+COPY locales/ locales/
+COPY persistence/ persistence/
 COPY plugins/ plugins/
-RUN uv sync --frozen --no-dev && \
-    chmod 0555 /usr/local/bin/agent-browser && \
+COPY providers/ providers/
+COPY session_rules/ session_rules/
+COPY speech/ speech/
+COPY terminal_backends/ terminal_backends/
+COPY tools/ tools/
+COPY tui_gateway/ tui_gateway/
+COPY utils/ utils/
+RUN chmod 0555 /usr/local/bin/agent-browser && \
     useradd --uid 10000 --create-home scout && \
     install -d -o scout -g scout -m 0700 /var/lib/scout /var/lib/scout/logs && \
     ln -s /opt/scout/config.yaml /var/lib/scout/config.yaml

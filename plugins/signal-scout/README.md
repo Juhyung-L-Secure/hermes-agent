@@ -60,7 +60,7 @@ Embedded checker, SC_001 through SC_006, and one-off migration helper retired. [
 
 Foreground research loads Scout's shared [role](ROLE.md), the complete browser-research skill, and the browser action reference before resolving the model provider. The role defines Scout's identity and its browser, task list, and reporting responsibilities. It stays fixed in the system instructions. The research guide and action reference stay in conversation context.
 
-The mission enables Hermes's native `todo` tool so Scout can maintain its task list. The periodic dashboard and final report show the latest accepted task descriptions and statuses.
+The mission enables Hermes's native `todo_list` tool so Scout can maintain its task list. The periodic dashboard and final report show the latest accepted task descriptions and statuses.
 
 `scout_runtime.research_context.ResearchContext` owns this live conversation. Its `turn(text)` passes the actual user text unchanged to the native loop and retains the returned native history for later turns. User amendments, cancellation and replacement remain actual user messages. Scout does not reconstruct old requests as fresh commands. Native history stays free of the projected guide, and no durable mission resume engine is added.
 

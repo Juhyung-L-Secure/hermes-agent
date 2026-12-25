@@ -11,7 +11,7 @@ def test_AG_010_SR_005_owned_replacement_continues_native_conversation(fixture_w
         original = run.container
         stack.browser_probe(SETUP + FAKE_MAIN + r'''
 import os
-from tools.browser_supervisor import SUPERVISOR_REGISTRY
+from browser.supervisor import SUPERVISOR_REGISTRY
 assert os.getuid()==10000
 assert not os.path.exists('/var/run/docker.sock')
 with Browser(config) as browser:
@@ -45,7 +45,7 @@ with Browser(config) as browser:
     def plan(index,kwargs):
         if index==1:
             return response([tool({'action':'click','args':{'ref':'css=#untrusted'}})],content='')
-        result=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1],allow_guardrail=True)
+        result=model_result(wire_tool_replies(kwargs)[-1],allow_guardrail=True)
         results.append(result)
         if index==2:
             assert result['status']=='rejected' and result['data']['error']['kind']=='request_format',result
@@ -69,7 +69,7 @@ with Browser(config) as browser:
             assert repair['action_replayed'] is False
             assert browser.endpoint!=endpoint and browser.generation==2
             assert gate._selected!=tab and ref not in gate._refs
-            assert browser._native_retired
+            assert browser._native is None
             assert browser._generation_helper.finished.wait(25)
             helper=SUPERVISOR_REGISTRY.get(browser._generation_helper.task)
             assert helper is not None and helper.cdp_url==browser.endpoint
@@ -158,7 +158,7 @@ with Browser(config) as browser:
     def plan(index,kwargs):
         if index==1:
             return response([tool({'action':'restart','args':{}},call_id='abandoned-replacement')],content='')
-        result=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1])
+        result=model_result(wire_tool_replies(kwargs)[-1])
         if index==2:
             assert parked.is_set() and result['status']=='incomplete',result
             assert result['data']['worker']['access_revoked'] is True

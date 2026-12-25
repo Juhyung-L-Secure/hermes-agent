@@ -31,7 +31,7 @@ with Browser(config) as browser:
     def plan(index,kwargs):
         if index==1:
             return response([tool({'action':'navigate','args':{'url':'http://public.test/evidence'}})],content='')
-        result=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1])
+        result=model_result(wire_tool_replies(kwargs)[-1])
         assert browser.ready and not browser.failed
         if index==2:
             assert result['status']=='incomplete',result
@@ -100,7 +100,7 @@ with Browser(config) as browser:
     def plan(index,kwargs):
         if index==1:
             return response([tool({'action':'click','args':{'ref':ref}},call_id='old')],content='')
-        result=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1])
+        result=model_result(wire_tool_replies(kwargs)[-1])
         if index==2:
             assert parked.is_set() and result['status']=='incomplete',result
             assert result['data']['worker']=={'cancel_requested':True,'access_revoked':True,'termination_confirmed':False}
@@ -154,7 +154,7 @@ with Browser(config) as browser:
     def plan(index,kwargs):
         if index==1:
             return response([tool({'action':'navigate','args':{'url':'http://public.test/evidence'}})],content='')
-        result=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1])
+        result=model_result(wire_tool_replies(kwargs)[-1])
         assert browser.endpoint==endpoint and browser.ready and not browser.failed
         if index==2:
             assert result['status']=='incomplete',result
@@ -199,7 +199,7 @@ with Browser(config) as browser:
     def plan(index,kwargs):
         if index==1:
             return response([tool({'action':'snapshot','args':{}},call_id='same-id')],content='')
-        result=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1])
+        result=model_result(wire_tool_replies(kwargs)[-1])
         if index==2:
             assert parked.is_set() and result['status']=='incomplete',result
             return response([tool({'action':'click','args':{'ref':ref}},call_id='same-id')],content='')
@@ -240,7 +240,7 @@ with Browser(config) as browser:
     def plan(index,kwargs):
         if index==1:
             return response([tool({'action':'click','args':{'ref':ref}},call_id='reused-id')],content='')
-        previous=[m for m in kwargs['messages'] if m.get('role')=='tool'][-1]
+        previous=wire_tool_replies(kwargs)[-1]
         if index==2:
             assert parked.is_set() and 'timed out after 2.0s' in previous['content'],previous
             assert old[0].revoked.is_set(), 'Native observer did not revoke abandoned authority'
@@ -289,7 +289,7 @@ with Browser(config) as browser:
     def plan(index,kwargs):
         if index==1:
             return response([tool({'action':'snapshot','args':{}},call_id='cleanup-old')],content='')
-        result=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1])
+        result=model_result(wire_tool_replies(kwargs)[-1])
         if index==2:
             assert parked.is_set() and result['status']=='incomplete',result
             assert result['data']['failure']['phase']=='cleanup'
@@ -331,7 +331,7 @@ with Browser(config) as browser:
     def plan(index,kwargs):
         if index==1:
             return response([tool({'action':'click','args':{'ref':old_ref}})],content='')
-        result=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1])
+        result=model_result(wire_tool_replies(kwargs)[-1])
         assert browser.ready and not browser.failed and browser.endpoint==endpoint and browser.task==task
         if index==2:
             assert result['status']=='incomplete',result
@@ -391,7 +391,7 @@ with Browser(config) as browser:
         if index==1:
             return response([tool({'action':'close' if case=='close' else 'snapshot','args':{}})],content='')
         assert case=='close' and index==2,'Required fatal stop allowed another model call'
-        result=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1])
+        result=model_result(wire_tool_replies(kwargs)[-1])
         assert result['status']=='incomplete' and result['data']['failure']['phase']=='cleanup',result
         assert result['data']['triage']['browser_use']=='closed',result
         assert result['data']['triage']['allowed_operations']==[],result
@@ -440,7 +440,7 @@ with Browser(config) as browser:
         if index==1:
             return response([tool({'action':'close','args':{}},call_id='completed-close')],content='')
         assert index==2,'Completed close admitted an extra model request'
-        result=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1])
+        result=model_result(wire_tool_replies(kwargs)[-1])
         assert result['status']=='success' and result['reason'] is None,result
         assert result['execution_started'] is True and result['data']['closed'] is True
         assert result['data']['triage']=={'browser_use':'closed','mission':'continue',

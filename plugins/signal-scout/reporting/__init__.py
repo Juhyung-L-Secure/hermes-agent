@@ -127,7 +127,7 @@ class _State:
             self.reviews.append(fact)
         elif isinstance(fact, _ToolFact):
             if fact.result is None:
-                self.phase = {'scout_report_blocker': 'Updating blockers', 'todo': 'Updating task list'}.get(
+                self.phase = {'scout_report_blocker': 'Updating blockers', 'todo_list': 'Updating task list'}.get(
                     fact.action, 'Working in browser')
                 return
             self.phase = 'Running'
@@ -266,12 +266,14 @@ class MissionReports:
         original = getattr(self.console, name)
 
         def receive(identifier, tool_name, args, result=None):
+            if tool_name == 'todo':
+                tool_name = 'todo_list'
             value = tool_result(result) if name == 'tool_complete' else None
-            if tool_name == 'todo' and value is not None and 'todos' in value:
+            if tool_name == 'todo_list' and value is not None and 'todos' in value:
                 self.observe(_TaskList(value['revision'], tuple(item.copy() for item in value['todos'])))
             else:
                 self.observe(_ToolFact(identifier, args.get('action', tool_name), value))
-            if tool_name != 'todo':
+            if tool_name != 'todo_list':
                 if value is None:
                     return original(identifier, tool_name, args)
                 return original(identifier, tool_name, args, value)

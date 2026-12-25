@@ -122,7 +122,7 @@ sys.modules["httpx"] = types.SimpleNamespace(get=get)
     return fake
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 @pytest.mark.parametrize("shared", [True, False])
 def test_IM_001_cli_reads_separate_subscriptions(subscription, worker, tmp_path, capsys, shared):
     account = "scout-" + PRIVATE if shared else PRIVATE
@@ -148,7 +148,7 @@ def test_IM_001_cli_reads_separate_subscriptions(subscription, worker, tmp_path,
     assert argv[-5:-1] == ["--entrypoint", "python", "mine-runtime:local", "-c"]
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 @pytest.mark.parametrize("conflict", [
     {"spendControlReached": True}, {"rateLimitReachedType": "usageLimit"}, {"limitId": "other"},
 ])
@@ -188,7 +188,7 @@ def test_IM_001_invalid_windows_do_not_estimate_from_tokens(subscription, monkey
         subscription.sample("codex", None)
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_IM_001_rpc_failure_or_partial_line_is_private_and_reaped(subscription, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(subscription, "TIMEOUT", 2)
     for response in ({"error": {"message": PRIVATE}}, {}):

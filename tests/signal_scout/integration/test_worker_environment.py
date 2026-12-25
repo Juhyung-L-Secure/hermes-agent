@@ -3,6 +3,7 @@ import ipaddress
 import json
 from pathlib import Path
 import subprocess
+from unittest.mock import Mock
 import uuid
 
 import pytest
@@ -103,6 +104,42 @@ def test_BT_007_retained_allocation_rejects_foreign_network(tmp_path, monkeypatc
     with pytest.raises(RuntimeError, match='occupied by another resource'):
         environments.prepare(descriptor, state_root=tmp_path / 'state')
     assert ScoutEnvironment.read(environment.path) == environment
+
+
+@pytest.mark.parametrize('options,passthrough,expected', [
+    ([], [], []),
+    ([], ['--', '--scout-peer-environment=peer.json'], ['--scout-peer-environment=peer.json']),
+    (
+        ['--scout-peer-environment=peer.json', '--scout-compose-file', 'first override.yaml',
+         '--scout-compose-file=second.yaml'],
+        [],
+        ['--scout-peer-environment=peer.json', '--scout-compose-file', 'first override.yaml',
+         '--scout-compose-file=second.yaml'],
+    ),
+    (
+        ['--scout-compose-file=before.yaml', '--scout-peer-environment', 'peer environment.json'],
+        ['--', '--durations', '5', '--scout-compose-file', 'after.yaml'],
+        ['--scout-compose-file=before.yaml', '--scout-peer-environment', 'peer environment.json',
+         '--durations', '5', '--scout-compose-file', 'after.yaml'],
+    ),
+])
+def test_BT_007_worker_test_forwards_scout_environment(tmp_path, monkeypatch, options, passthrough, expected):
+    import worker_env
+
+    environment = Mock(source_root=tmp_path / 'checkout', path=tmp_path / 'worker' / 'environment.json')
+    monkeypatch.setattr(worker_env, 'prepare', lambda _: environment)
+    launch = Mock(return_value=Mock(stdout=(), returncode=1))
+    monkeypatch.setattr(worker_env.subprocess, 'Popen', launch)
+    selection = ['tests/signal_scout', '-k', 'BT_007 and not absent']
+    runner = ['-j', '1', '-q', '--file-retries', '0']
+    status = worker_env.main(['test', '--worker', str(tmp_path / 'worker.json'),
+                              *selection, *options, *runner, *passthrough])
+    assert status == 1
+    assert launch.call_args.kwargs['cwd'] == environment.source_root
+    assert launch.call_args.args[0] == [
+        str(environment.source_root / 'scripts/run_tests.sh'), *selection, *runner,
+        '--', *expected, '--scout-environment=' + str(environment.path),
+    ]
 
 
 def test_BT_007_rejects_foreign_descriptor_branch(tmp_path):

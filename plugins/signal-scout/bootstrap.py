@@ -22,7 +22,7 @@ class SafeArgumentParser(argparse.ArgumentParser):
 def status():
     """Discover the installed plugin and dispatch status through Hermes."""
     from hermes_cli.plugins import discover_plugins
-    from model_tools import handle_function_call
+    from tools.calls import handle_function_call
 
     discover_plugins()
     result = json.loads(handle_function_call(

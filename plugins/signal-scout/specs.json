@@ -255,6 +255,11 @@
         {
           "layer": "unit",
           "file": "tests/signal_scout/integration/test_worker_environment.py",
+          "test": "test_BT_007_worker_test_forwards_scout_environment"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_worker_environment.py",
           "test": "test_BT_007_rejects_foreign_descriptor_branch"
         },
         {

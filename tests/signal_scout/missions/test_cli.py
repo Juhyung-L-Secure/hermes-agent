@@ -48,9 +48,8 @@ def test_MI_032_invalid_request_fails_before_docker(monkeypatch, capsys, text):
     assert "Research request must be nonempty." in capsys.readouterr().err
 
 
-def test_MI_032_full_native_skill_preload_and_disabled_failure(native_plugin, monkeypatch):
+def test_MI_032_full_native_skill_preload_and_disabled_failure(native_plugin, plugin_home, monkeypatch):
     from agent.skill_commands import build_preloaded_skills_prompt
-    from agent import skill_utils
 
     prompt, loaded, missing = build_preloaded_skills_prompt(["signal-scout:browser-research"])
     assert loaded == ["signal-scout:browser-research"] and missing == []
@@ -58,7 +57,10 @@ def test_MI_032_full_native_skill_preload_and_disabled_failure(native_plugin, mo
     owner = get_plugin_manager()._plugins['signal-scout'].module.research_context.ResearchContext()
     assert owner._good.guide == prompt
     assert owner.action_reference == native_plugin.load_action_reference()
-    monkeypatch.setattr(skill_utils, "get_disabled_skill_names", lambda: {"signal-scout:browser-research"})
+    path = plugin_home / "config.yaml"
+    config = yaml.safe_load(path.read_text())
+    config["skills"] = {"disabled": ["signal-scout:browser-research"]}
+    path.write_text(yaml.safe_dump(config))
     runner = importlib.import_module("plugins.signal-scout.missions.__main__")
     import hermes_cli.runtime_provider
 
@@ -148,7 +150,11 @@ def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(na
     assert captured['request']['messages'][1]['content'].endswith('Research fixture rice.')
     assert captured['request']['messages'][0]['content'] == captured['role']
     assert guide not in captured['role']
-    assert captured["feedback"] == {**result,"data":{**result["data"],"action_reference":guide}}
+    assert captured["feedback"] == {
+        **result,
+        "error": result["reason"],
+        "data": {**result["data"], "action_reference": guide},
+    }
     assert captured["closed"] and gate.closed
     assert set(captured["options"]["enabled_toolsets"]) == {"signal_scout_browser", "signal_scout_reporting", "todo"}
 
@@ -162,7 +168,7 @@ def test_MI_034_native_console_preserves_saved_handlers_levels_redaction_and_tra
         MissionConsole=importlib.import_module('plugins.signal-scout.missions.console').MissionConsole
         config=yaml.safe_load((Path(os.environ['HERMES_HOME'])/'config.yaml').read_text())
         runtime.configure_logging('scout',config)
-        handlers=hermes_logging.rotating_file_handlers()
+        handlers=list(hermes_logging._queued_file_handlers)
         state=[(h,h.level,h.formatter,list(h.filters),h.maxBytes,h.backupCount) for h in handlers]
         stream=io.StringIO()
         token='glpat-'+'Zx9AbCdEfGhIjKlMnOpQ'

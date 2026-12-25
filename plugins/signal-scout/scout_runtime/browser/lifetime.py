@@ -7,7 +7,7 @@ import time
 import uuid
 
 from agent.deadline import run_bounded_sync
-from tools.interrupt import is_thread_interrupted, set_interrupt
+from tools.context import is_thread_interrupted, set_interrupt
 
 from ._errors import ActionRejected, BrowserFailure, ControlUnavailable, RequestRevoked, OwnershipFailure
 from .crashes import Crash, CrashNotice

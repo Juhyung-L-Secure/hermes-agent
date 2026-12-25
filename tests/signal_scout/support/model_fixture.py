@@ -15,6 +15,24 @@ def tool(request, name='browser_scout', call_id='fixture-call'):
     return SimpleNamespace(id=call_id,type='function',
         function=SimpleNamespace(name=name,arguments=json.dumps(request,ensure_ascii=False)))
 
+def wire_tool_replies(request):
+    """Chat Completions carries the tool name on the assistant call. IDs can recur in later batches."""
+    pending = {}
+    replies = []
+    for message in request['messages']:
+        if message['role'] == 'assistant':
+            assert not pending, 'Missing result before the next assistant message'
+            for call in message.get('tool_calls') or ():
+                assert call['id'] not in pending, 'Duplicate tool call ID in one batch'
+                pending[call['id']] = call['function']['name']
+        elif message['role'] == 'tool':
+            call_id = message['tool_call_id']
+            assert call_id in pending, 'Result without a matching assistant call'
+            assert 'name' not in message and 'tool_name' not in message
+            replies.append({**message, 'name': pending.pop(call_id)})
+    assert not pending, 'Missing tool result'
+    return replies
+
 def model_result(message, *, allow_guardrail=False):
     assert message['name']=='browser_scout'
     content=message['content']
@@ -57,7 +75,7 @@ def offline_main(plan):
     client.chat.completions.create.side_effect=create
     body_error=None
     try:
-        with patch('run_agent.OpenAI',return_value=client), \
+        with patch('agent.process_bootstrap.OpenAI',return_value=client), \
              patch('agent.agent_init.fetch_model_metadata',return_value={}), \
              patch('agent.model_metadata.fetch_model_metadata',return_value={}), \
              patch('agent.auxiliary_client.resolve_provider_client',side_effect=unexpected_auxiliary):

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 owner_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser.owner')
-from tools.interrupt import set_interrupt
+from tools.context import set_interrupt
 
 cdp_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser._cdp')
 session_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser.session')

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import threading
-from tools.interrupt import is_thread_interrupted
+from tools.context import is_thread_interrupted
 
 
 _SCHEMA = {
@@ -218,7 +218,11 @@ def _handle(args, **_context):
         if not binding.active or binding.sequence != sequence or invocation is not None and invocation.revoked:
             return _unavailable('incomplete', 'Browser request authority revoked.', started=result['execution_started'])
     if result["data"].get("error", {}).get("kind") == "request_format":
-        result = {**result, "data": {**result["data"], "action_reference": binding.action_reference()}}
+        result = {
+            **result,
+            "error": result["reason"],
+            "data": {**result["data"], "action_reference": binding.action_reference()},
+        }
     if binding.control is not None:
         result = binding.control.accept(result)
     if result["status"] == "fatal":
