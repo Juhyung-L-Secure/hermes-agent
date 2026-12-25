@@ -1821,6 +1821,11 @@
         },
         {
           "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_visual_benchmark.py",
+          "test": "test_AG_011_visual_editor_scores_real_browser_changes"
+        },
+        {
+          "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_vision_integration.py",
           "test": "test_AG_011_image_required_once_bounds_and_changed_context_reject_before_input"
         },

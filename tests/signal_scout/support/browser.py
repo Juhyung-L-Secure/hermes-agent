@@ -2,6 +2,7 @@
 import ipaddress
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import selectors
 import socket
@@ -57,10 +58,12 @@ def fixture_web(scout_stack, tmp_path_factory):
         initial = {'public.test': [public4], 'v6.test': [public6], 'private.test': [scout_stack.network['proxy_address']],
                    'rebind.test': [public4], 'mixed.test': [public4, '::1'], 'missing.test': []}
         (local / 'records.json').write_text(json.dumps(initial))
-        subprocess.run(['cp', str(Path(__file__).with_name('fixture_server.py')), str(local / 'fixture_server.py')], check=True)
+        for name in ('fixture_server.py', 'visual_studio.html'):
+            shutil.copy(Path(__file__).with_name(name), local / name)
         (local / 'Dockerfile').write_text('FROM ' + scout_stack.image('proxy') + '\n'
             'COPY --chown=10000:10000 cert.pem key.pem records.json /tmp/scout-network-fixture/\n'
-            'COPY fixture_server.py /opt/fixture/server.py\nLABEL io.signal-scout.fixture=' + owner + '\n')
+            'COPY fixture_server.py /opt/fixture/server.py\n'
+            'COPY visual_studio.html /opt/fixture/visual_studio.html\nLABEL io.signal-scout.fixture=' + owner + '\n')
         docker('build', '-q', '-t', image, str(local))
         image_id = docker('image', 'inspect', image, '--format', '{{.Id}}')
         start = ("import os,subprocess,time; from pathlib import Path; "

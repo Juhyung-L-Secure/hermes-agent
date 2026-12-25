@@ -6,6 +6,7 @@ from html import escape
 import json
 import os
 from pathlib import Path
+import secrets
 import socket
 import ssl
 import struct
@@ -18,11 +19,39 @@ COUNTS = Counter()
 NAVIGATIONS = Counter()
 LOCK = threading.Lock()
 HELD = {}
+VISUAL_TASKS = {'drawing', 'tile', 'grayscale'}
+
+
+def save_visual(state):
+    (BASE / 'visual.next').write_text(json.dumps(state))
+    (BASE / 'visual.next').replace(BASE / 'visual.json')
 
 
 class Handler(BaseHTTPRequestHandler):
+    visual_path = None
+
     def log_message(self, *_):
         pass
+
+    def do_POST(self):
+        if self.headers.get('Origin') != 'http://public.test' or not self.path.startswith('/visual/'):
+            return self.send_error(403)
+        try:
+            size = int(self.headers.get('Content-Length', '0'))
+            if not 0 < size <= 128:
+                return self.send_error(413)
+            state = json.loads(self.rfile.read(size))
+        except ValueError:
+            return self.send_error(400)
+        if (not isinstance(state, dict) or state.keys() != VISUAL_TASKS
+                or not all(isinstance(value, bool) for value in state.values())):
+            return self.send_error(400)
+        with LOCK:
+            if self.path != Handler.visual_path:
+                return self.send_error(409)
+            save_visual(state)
+        self.send_response(204)
+        self.end_headers()
 
     def do_GET(self):
         resources = {'/inactivity-replay/slow-script.js': 36, '/inactivity-replay/final-script.js': 6}
@@ -99,7 +128,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         content_type = 'text/html'
         body = b'<html><body>public fixture survives<script>window.fixtureReady=true</script></body></html>'
-        if self.path == '/cli-mission':
+        if self.path == '/visual':
+            path = '/visual/' + secrets.token_hex(16)
+            with LOCK:
+                Handler.visual_path = path
+                save_visual(dict.fromkeys(VISUAL_TASKS, False))
+            body = Path(__file__).with_name('visual_studio.html').read_bytes().replace(b'__VISUAL_PATH__', path.encode())
+        elif self.path == '/cli-mission':
             body = b'<html><body><h1>Controlled research source</h1><button onclick="fetch(\'/cli-effect\')">Inspect source</button></body></html>'
         elif self.path == '/cli-effect':
             with LOCK:
@@ -224,6 +259,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(404 if self.path == '/navigation404' else 200)
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Content-Type', content_type)
+        if self.path == '/visual':
+            self.send_header('Cache-Control', 'no-store')
         if self.path.startswith('/attachment/'):
             self.send_header('Content-Disposition', 'attachment; filename="' + self.path.rsplit('/', 1)[1] + '"')
         if self.path.startswith('/attachment/fixture-control-'):

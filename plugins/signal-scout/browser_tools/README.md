@@ -38,6 +38,8 @@ The [vision actions](action-reference.md#vision-actions) operate on points in a 
 
 One image authorizes one gesture. A rejected proposal that sends no input can be corrected while the view remains current. A confirmed `mouse_down` permits further moves and a release at the last confirmed position. A fresh image replaces the view ID. Changes to the selected document, tab, browser, viewport geometry or scroll position invalidate the view. Page content can still change under a point. An element reference retains the original node identity.
 
+The [visual benchmark](../../../tests/signal_scout/browser_tools/test_visual_benchmark.py) checks a line drawing, tile placement and a grayscale edit in a local browser fixture. The offline test checks the scoring with known gestures. The optional live test gives Scout the goals, records its chosen actions and compares the result with the page state. It uses the worker's model quota. Both commands are at the top of the test file.
+
 `@s` references bind exact original tab/frame/document/loader/node. Click/type check current original node, visibility, iframe owners, projected hit point, and applicable editability/focus. Keypress retains actual focus through cross-origin frames and closed author shadow roots. Page-level key invents no element. No semantic reacquisition, replacement target, action ticket, approval baseline, or staged prepare/commit API exists.
 
 A styled radio button or checkbox can have a separate visible label. A snapshot line such as `label for radio @s1 [@s2]` lets the researcher click `@s2` explicitly. Clicking a hidden input never redirects to its label. Scout checks that the label still targets the original enabled control and that the click reaches the visible label or its text.

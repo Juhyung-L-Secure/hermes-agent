@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fieldwork Studio</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: auto; max-width: 1200px; padding: 5vh 3vw; font: 16px system-ui; color: #162e37; background: #f0f3ef }
+  h1 { font: bold 38px Georgia, serif; margin: 0 0 24px }
+  main { display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)) }
+  section { padding: 18px; border: 1px solid #d7dedb; border-radius: 18px; background: white }
+  h2 { margin: 0 0 16px; font-size: 19px }
+  canvas { display: block; width: 100%; border-radius: 10px; background: #edf2f7; touch-action: none }
+  #drawing { cursor: crosshair }
+  #tile { cursor: grab }
+  output { display: block; font-size: 15px; margin: 16px 0; color: #475868 }
+  output.done { color: #007655; font-weight: bold }
+  button { padding: 10px 16px; border: none; border-radius: 9px; background: #163c46; color: white; font: inherit; cursor: pointer }
+  button:hover { background: #215e6e }
+</style>
+
+<h1>Fieldwork Studio</h1>
+<main>
+  <section>
+    <h2>Line drawing</h2>
+    <canvas id="drawing" width="320" height="220"></canvas>
+    <output id="drawing-status">Dots are unconnected.</output>
+  </section>
+  <section>
+    <h2>Tile placement</h2>
+    <canvas id="tile" width="320" height="220"></canvas>
+    <output id="tile-status">Purple tile is outside the outline.</output>
+  </section>
+  <section>
+    <h2>Landscape editor</h2>
+    <canvas id="landscape" width="320" height="220"></canvas>
+    <output id="grayscale-status">Landscape is in color.</output>
+    <button id="grayscale">Black and white</button>
+  </section>
+</main>
+<script type="module">
+  const state = {drawing: false, tile: false, grayscale: false};
+  window.visualSaved = Promise.resolve(true);
+  function record(task, success, message) {
+    const result = document.getElementById(task + '-status');
+    result.textContent = message;
+    result.classList.toggle('done', success);
+    state[task] = success;
+    const body = JSON.stringify(state);
+    window.visualSaved = window.visualSaved.then(async () => {
+      const response = await fetch('__VISUAL_PATH__', {method: 'POST', body});
+      return response.ok;
+    });
+  }
+
+  function drag(canvas, begin) {
+    function point(event) {
+      const bounds = canvas.getBoundingClientRect();
+      return [(event.clientX - bounds.left) * canvas.width / bounds.width,
+              (event.clientY - bounds.top) * canvas.height / bounds.height];
+    }
+    canvas.onpointerdown = event => {
+      if (!event.isTrusted || !event.isPrimary || event.button !== 0) return;
+      const update = begin(...point(event));
+      if (!update) return;
+      canvas.setPointerCapture(event.pointerId);
+      canvas.onpointermove = next => {
+        if (next.isTrusted && next.pointerId === event.pointerId) update(...point(next), false);
+      };
+      canvas.onpointerup = end => {
+        if (end.isTrusted && end.pointerId === event.pointerId) update(...point(end), true);
+      };
+      canvas.onlostpointercapture = () => canvas.onpointermove = canvas.onpointerup = null;
+    };
+  }
+
+  const pen = document.getElementById('drawing').getContext('2d');
+  function dots() {
+    for (const [x, y, color] of [[64, 154, '#1367e8'], [256, 66, '#f47715']]) {
+      pen.fillStyle = color;
+      pen.beginPath();
+      pen.arc(x, y, 24, 0, Math.PI * 2);
+      pen.fill();
+    }
+  }
+  dots();
+  drag(pen.canvas, (x, y) => (endX, endY, released) => {
+    pen.clearRect(0, 0, 320, 220);
+    pen.beginPath();
+    pen.moveTo(x, y);
+    pen.lineTo(endX, endY);
+    pen.lineWidth = 6;
+    pen.strokeStyle = '#22435c';
+    pen.stroke();
+    dots();
+    if (released) {
+      const connected = Math.hypot(x - 64, y - 154) <= 24 && Math.hypot(endX - 256, endY - 66) <= 24;
+      record('drawing', connected, connected ? 'Line connects blue to orange.' : 'Line missed the blue-to-orange connection.');
+    }
+  });
+
+  const board = document.getElementById('tile').getContext('2d');
+  function place(x, y) {
+    board.clearRect(0, 0, 320, 220);
+    board.strokeStyle = '#536981';
+    board.lineWidth = 3;
+    board.setLineDash([8, 5]);
+    board.strokeRect(180, 50, 120, 120);
+    board.fillStyle = '#8546d8';
+    board.fillRect(x - 30, y - 30, 60, 60);
+  }
+  let tileX = 80, tileY = 110;
+  place(tileX, tileY);
+  drag(board.canvas, (x, y) => {
+    if (Math.abs(x - tileX) > 30 || Math.abs(y - tileY) > 30) return;
+    return (endX, endY, released) => {
+      const cx = Math.max(30, Math.min(290, tileX + endX - x));
+      const cy = Math.max(30, Math.min(190, tileY + endY - y));
+      place(cx, cy);
+      if (released) {
+        tileX = cx;
+        tileY = cy;
+        const inside = Math.abs(cx - 240) <= 30 && Math.abs(cy - 110) <= 30;
+        record('tile', inside, inside ? 'Purple tile is inside the outline.' : 'Purple tile is outside the outline.');
+      }
+    };
+  });
+
+  const scene = document.getElementById('landscape').getContext('2d');
+  const sky = scene.createLinearGradient(0, 0, 0, 170);
+  sky.addColorStop(0, '#7bb5d9');
+  sky.addColorStop(1, '#ffdeb0');
+  scene.fillStyle = sky;
+  scene.fillRect(0, 0, 320, 220);
+  scene.fillStyle = '#ffe597';
+  scene.arc(224, 66, 34, 0, Math.PI * 2);
+  scene.fill();
+  for (const [color, path] of [
+    ['#64799c', 'M0 105L70 53L125 105L166 71L248 134L320 74V220H0Z'],
+    ['#2a7979', 'M0 132Q80 90 168 145Q255 98 320 105V220H0Z'],
+    ['#63becb', 'M0 147H320V220H0Z'],
+    ['#115253', 'M0 127Q103 156 171 220H0ZM320 153L223 220H320Z'],
+  ]) {
+    scene.fillStyle = color;
+    scene.fill(new Path2D(path));
+  }
+  document.getElementById('grayscale').onclick = event => {
+    if (!event.isTrusted) return;
+    const image = scene.getImageData(0, 0, 320, 220);
+    const pixels = image.data;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const luminance = 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
+      pixels[i] = pixels[i + 1] = pixels[i + 2] = luminance;
+    }
+    scene.putImageData(image, 0, 0);
+    const rendered = scene.getImageData(0, 0, 320, 220).data;
+    const gray = rendered.every((value, i) => i % 4 === 3 || value === rendered[i - i % 4]);
+    record('grayscale', gray, gray ? 'Landscape is black and white.' : 'Landscape is in color.');
+  };
+  window.fixtureReady = true;
+</script>
+</html>
