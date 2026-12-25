@@ -50,7 +50,7 @@ def native_plugin(plugin_home):
 
 
 def dispatch(request):
-    from model_tools import handle_function_call
+    from tools.calls import handle_function_call
 
     return handle_function_call("browser_scout", request,
                                 enabled_tools=["browser_scout"], enabled_toolsets=["signal_scout_browser"])

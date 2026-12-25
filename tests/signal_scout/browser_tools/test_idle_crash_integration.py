@@ -25,7 +25,9 @@ def evaluate(session, expression):
 def plan(index, request):
     if index == 1:
         return response([tool({'action': 'click', 'args': {'ref': ref}}, call_id='original')], content='')
-    reply = request['messages'][-1]
+    assert request['messages'][-1]['role'] == 'tool'
+    replies = wire_tool_replies(request)
+    reply = replies[-1]
     if index == 2:
         result = model_result(reply)
         assert result['status'] == 'success', result
@@ -53,7 +55,7 @@ def plan(index, request):
             tool({'action': 'navigate', 'args': {'url': 'http://public.test/evidence'}}, call_id='stale-nav'),
         ], content='')
     if index == 3:
-        click, navigation = tool_replies(request)[-2:]
+        click, navigation = replies[-2:]
         assert [click['tool_call_id'], navigation['tool_call_id']] == ['stale-click', 'stale-nav']
         original, separator, page = navigation['content'].partition('\n\n' + frame)
         assert separator, navigation

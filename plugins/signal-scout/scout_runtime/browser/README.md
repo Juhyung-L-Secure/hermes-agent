@@ -12,7 +12,7 @@
 | `lifetime.py` | Native bounded requests and private repair attempts, irreversible dispatch authority, accepted state publication |
 | `crashes.py` | Listens for Chrome tab crashes during research and sends them to the browser request owner |
 | `recovery.py` | Authenticated owner RPC and validated generation/endpoint descriptors |
-| `generation.py` | Dialog supervisor lifecycle for each owned generation and native helper retirement |
+| `generation.py` | Dialog supervisor for each owned generation and the pinned operator CLI for the initial browser |
 | `sandbox.py` | Direct inspection of actual Chromium protection state at startup and replacement |
 | `_errors.py` | Ordinary rejection and required inspection-failure classes |
 | `_geometry.py` | Pure polygon clipping and coordinate projection |
@@ -38,7 +38,9 @@ Every dispatch retains existing interruption, readiness, owner discovery, and sa
 
 Session close first latches terminal, then closes `Browser`. Owner marks unavailable, disconnects session transport, and cleans native helper in `finally`. Private disconnect never calls owner close. Repeated outer owner cleanup retains native cleanup behavior. Old captured session stays terminal after native adapter unbind and cannot use another run. Host `BrowserRun` separately removes exact container/profile and restores helper state.
 
-Native `_run_browser_command` keeps supported `BROWSER_CDP_URL`, pinned driver and supervisor, per-run temporary transport, and scrubbed subprocess environment. It uses no `--session` with `--cdp`, package auto-install, global patch, or fallback browser. Temporary command output files are removed after use. Confirmed action-driver loss may reconnect the same owned browser first. The host counts each replacement against the mission allowance before it starts, retains failed and ambiguous charges and resolves pending creation before another launch. Each request and repair attempt owns its connection and state. Only a live accepted result publishes references or a new generation. Replacement verifies the actual sandbox through fenced CDP, invalidates references and reports lost tabs/session state without replay. A private owner status request lets a later explicit restart adopt an already completed owned generation without another charge. Generation is identity ordering, not attempt count. Auxiliary supervisor reconnect policy remains unchanged. Replacement starts a separate native supervisor with the captured new endpoint and task; old cleanup never resolves an endpoint from process-global environment.
+`NativeBrowser` runs the image's pinned `agent-browser` for trusted operator commands after sandbox verification. It passes the captured `BROWSER_CDP_URL` through `--cdp` and never selects a local session or installs software. Each browser has a private temporary directory. The driver receives only its home directory, socket directory, and idle timeout. Command output stays in an anonymous temporary file. Cleanup verifies the daemon's executable, socket directory, and process start time before stopping it.
+
+Confirmed action-driver loss may reconnect the same owned browser first. The host counts each replacement against the mission allowance before it starts, retains failed and ambiguous charges and resolves pending creation before another launch. Each request and repair attempt owns its connection and state. Only a live accepted result publishes references or a new generation. Replacement verifies the actual sandbox through fenced CDP, invalidates references and reports lost tabs and session state without replay. A private owner status request lets a later explicit restart adopt an already completed owned generation without another charge. The replacement starts its own Hermes supervisor with the new endpoint and task. Scout detaches the initial driver before publishing the replacement and retires it separately.
 
 ## Recovering an unresponsive page
 

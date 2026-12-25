@@ -414,6 +414,11 @@
       "coverage": [
         {
           "layer": "unit",
+          "file": "tests/signal_scout/integration/test_settings.py",
+          "test": "test_SR_005_trusted_commands_reattach_supervisor_after_transient_failure"
+        },
+        {
+          "layer": "unit",
           "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
           "test": "test_BR_007_AG_010_SR_005_rearm_after_replacement_or_disconnect"
         },

@@ -48,16 +48,14 @@ def observe(event, **fields):
         pass
 
 
-def _state(task=None):
-    from tools import browser_tool
-    from tools.browser_supervisor import SUPERVISOR_REGISTRY
+def _state(native=None):
+    from browser.supervisor import SUPERVISOR_REGISTRY
+    from hermes_cli.config import DEFAULT_CONFIG
 
-    if task is None and _browser is not None:
-        task = _browser.task
-    if task is None:
-        task = next(iter(browser_tool._active_sessions), None)
-    last = browser_tool._session_last_activity.get(task)
-    supervisor = SUPERVISOR_REGISTRY.get(task)
+    if native is None and _browser is not None:
+        native = _browser._native
+    directory = None if native is None else native.directory
+    supervisor = None if _browser is None else SUPERVISOR_REGISTRY.get(_browser.task)
     thread = getattr(supervisor, "_thread", None)
     daemons = []
     for path in Path('/proc').iterdir():
@@ -73,19 +71,20 @@ def _state(task=None):
                                 "argument_count": len([part for part in command if part])})
         except (OSError, ProcessLookupError):
             pass
-    return {"native_present": task in browser_tool._active_sessions,
-            "native_age": None if last is None else round(time.time() - last, 3),
-            "inactivity_timeout": browser_tool.BROWSER_SESSION_INACTIVITY_TIMEOUT,
+    return {"native_present": directory is not None,
+            "native_age": None if directory is None else round(time.time() - directory.stat().st_mtime, 3),
+            "inactivity_timeout": DEFAULT_CONFIG['browser']['inactivity_timeout'],
             "supervisor_present": supervisor is not None,
+            "supervisor_active": supervisor is not None and supervisor.snapshot().active,
             "supervisor_thread_alive": bool(thread and thread.is_alive()),
             "browser_ready": None if _browser is None else _browser.ready,
             "browser_failed": None if _browser is None else _browser.failed,
             "native_daemons": daemons}
 
 
-def state(task=None):
+def state(native=None):
     try:
-        return _state(task)
+        return _state(native)
     except Exception as error:
         return {"observer_error": type(error).__name__}
 
@@ -137,20 +136,20 @@ def install_observers():
     if _installed:
         return
     _installed = True
-    from tools import browser_tool
+    native_class = importlib.import_module('plugins.signal-scout.scout_runtime.browser.generation').NativeBrowser
     gate_class = importlib.import_module('plugins.signal-scout.scout_runtime.browser.session').BrowserSession
     cdp_class = importlib.import_module('plugins.signal-scout.scout_runtime.browser._cdp')._CDP
-    cleanup = browser_tool._cleanup_single_browser_session
+    cleanup = native_class.close
     native_request = gate_class.request
     exchange = cdp_class.command
     observed_effect = cdp_class.observe
 
-    def record_cleanup(task):
-        observe("native-cleanup-start", **state(task))
+    def record_cleanup(self):
+        observe("native-cleanup-start", **state(self))
         try:
-            return cleanup(task)
+            return cleanup(self)
         finally:
-            observe("native-cleanup-end", **state(task))
+            observe("native-cleanup-end", **state(self))
 
     def record_request(self, proposal, *, call_id='', on_terminal=None):
         global _browser
@@ -184,7 +183,7 @@ def install_observers():
                     connection=id(self.connection), **state())
         return result
 
-    browser_tool._cleanup_single_browser_session = record_cleanup
+    native_class.close = record_cleanup
     gate_class.request = record_request
     def record_observation(self, *args, **kwargs):
         self.observation_timeout = 60
@@ -209,12 +208,15 @@ def send(self, request, **kwargs):
     install_observers()
     body = json.loads(request.content)
     if not body.get('tools'):
-        case = json.loads(body['input'][0]['content'])
+        item, = body['input']
+        part, = item['content']
+        assert item['role'] == 'user' and part['type'] == 'input_text'
+        case = json.loads(part['text'])
         final = next(row for row in case['evidence'] if row.get('call_id') == 'call-final-source')
         decision = {'verdict': 'complete', 'support': [{'id': final['id'], 'quote': 'Observed final source'}]}
         return _reply(request, body, [_message(json.dumps(decision))])
     with _lock:
-        assert {tool['name'] for tool in body['tools']} == {'browser_scout', 'scout_report_blocker', 'todo'}
+        assert {tool['name'] for tool in body['tools']} == {'browser_scout', 'scout_report_blocker', 'todo_list'}
         step = MAIN[_main_calls]
         _main_calls += 1
     observe('response-start', step=step.name, delay=step.delay, expected=step.expected, **state())

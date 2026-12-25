@@ -357,7 +357,11 @@ def test_MI_037_BR_006_corrective_reference_reads_last_good_snapshot(context, na
         agent.prepare_history = rewritten
         owner.turn('Replacement task.')
         feedback = json.loads(dispatch({'action': 'click', 'args': {}}))
-        assert feedback == {**malformed, 'data': {**malformed['data'], 'action_reference': 'Complete reference two.'}}
+        assert feedback == {
+            **malformed,
+            'error': malformed['reason'],
+            'data': {**malformed['data'], 'action_reference': 'Complete reference two.'},
+        }
         assert agent.wires[-1]['messages'][1]['content'] == fresh.render() + 'Replacement task.'
 
 

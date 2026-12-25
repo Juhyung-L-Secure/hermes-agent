@@ -8,6 +8,8 @@ import time
 
 from websockets.exceptions import ConnectionClosed
 
+from hermes_sdk.providers import interrupted
+
 from ._cdp import EVIDENCE_WORLD, _CDP, _DocumentKey, _NavigationOutcome, _ObservedEffect, _Page, _ProtocolError
 from ._errors import ActionRejected, BrowserFailure, _RequiredFrameUnavailable, RequestRevoked, OwnershipFailure, ControlUnavailable
 from ._geometry import _clip, _project
@@ -234,15 +236,13 @@ class BrowserSession:
 
 
     def _live(self):
-        from tools.interrupt import is_interrupted
-
         if self._authority is not None:
             self._authority.check()
         if self._terminal:
             raise _Stopped(self._fatal_reason)
         if not self._browser.ready or self._browser.failed:
             raise _Stopped("Browser control unavailable.")
-        if is_interrupted():
+        if interrupted():
             raise _Stopped("Browser action interrupted.")
 
 

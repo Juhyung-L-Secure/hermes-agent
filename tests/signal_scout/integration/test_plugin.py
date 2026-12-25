@@ -9,7 +9,8 @@ import yaml
 
 def test_BT_001_native_status_discovery_dispatch_and_invalid_inputs(plugin_home):
     from hermes_cli.plugins import discover_plugins, get_plugin_manager
-    from model_tools import get_tool_definitions, handle_function_call
+    from tools.calls import handle_function_call
+    from tools.schemas import get_tool_definitions
 
     discover_plugins()
     manifest = next(p for p in get_plugin_manager().list_plugins() if p["name"] == "signal-scout")
@@ -33,7 +34,8 @@ def test_BT_001_disabled_plugin_is_unavailable(plugin_home):
         "plugins": {"enabled": [], "disabled": ["signal-scout"]},
     }))
     from hermes_cli.plugins import discover_plugins
-    from model_tools import get_tool_definitions, handle_function_call
+    from tools.calls import handle_function_call
+    from tools.schemas import get_tool_definitions
 
     discover_plugins()
     assert get_tool_definitions(enabled_toolsets=["signal_scout"], quiet_mode=True) == []

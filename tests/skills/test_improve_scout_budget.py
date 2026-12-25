@@ -287,7 +287,7 @@ time.sleep(8)
     return environment.path, request, tmp_path / "trial"
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_IM_002_live_limit_interrupts_and_reaps_the_launcher(trial, mission, budget, probe, tmp_path):
     environment, request, out = mission
     state = budget.create(["scout.weekly=3"], [])
@@ -318,7 +318,7 @@ def test_IM_002_expired_deadline_after_preflight_prevents_launch(trial, mission,
     assert start.call_args_list == []
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_IM_002_slow_probe_cannot_extend_the_mission_deadline(trial, mission, tmp_path, monkeypatch):
     environment, request, out = mission
     monkeypatch.setattr(trial, "time", SimpleNamespace(time=lambda: RESET, monotonic=time.monotonic))
@@ -342,7 +342,7 @@ def test_IM_002_slow_probe_cannot_extend_the_mission_deadline(trial, mission, tm
     assert (out / "mission.stderr").read_text() == "SIGINT\n"
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 @pytest.mark.parametrize("trigger, expected, code", [
     ("operator stop", "interrupt", 130),
     ("deadline", "timeout", 124),

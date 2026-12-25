@@ -131,7 +131,8 @@ def test_RP_033_RP_034_periodic_intervals_pending_usage_and_terminal_order(repor
 
 
 @pytest.mark.parametrize('outcome', ['completed', 'cancelled', 'failed'])
-def test_RP_037_preserves_the_accepted_native_list_in_both_reports(reporting, outcome):
+@pytest.mark.parametrize('tool_name', ['todo_list', 'todo'])
+def test_RP_037_preserves_the_accepted_native_list_in_both_reports(reporting, outcome, tool_name):
     from tools.todo_tool import TodoStore, todo_tool
 
     tasks = [
@@ -143,10 +144,10 @@ def test_RP_037_preserves_the_accepted_native_list_in_both_reports(reporting, ou
     store = TodoStore()
     with reporting.MissionReports('Research rice.', settings(), Console()) as reports:
         complete = reports.callback('tool_complete')
-        complete('write', 'todo', {'todos': tasks}, todo_tool(todos=tasks, store=store))
+        complete('write', tool_name, {'todos': tasks}, todo_tool(todos=tasks, store=store))
         first_name, first = wait_dashboard(reports, lambda value: value.get('tasks') == tasks)
-        complete('read', 'todo', {}, todo_tool(store=store))
-        complete('invalid', 'todo', {'todos': 'invalid'}, todo_tool(todos='invalid', store=store))
+        complete('read', tool_name, {}, todo_tool(store=store))
+        complete('invalid', tool_name, {'todos': 'invalid'}, todo_tool(todos='invalid', store=store))
         unrelated = todo_tool(todos=[], store=TodoStore())
         complete('unrelated', 'browser_scout', {'action': 'snapshot'}, unrelated)
         reports.model(('session', 'after-updates', 1), 'started')
@@ -156,7 +157,7 @@ def test_RP_037_preserves_the_accepted_native_list_in_both_reports(reporting, ou
 
         expected = tasks
         if outcome == 'completed':
-            complete('clear', 'todo', {'todos': []}, todo_tool(todos=[], store=store))
+            complete('clear', tool_name, {'todos': []}, todo_tool(todos=[], store=store))
             newer_name, _ = wait_dashboard(reports, lambda value: value.get('tasks') == [], after=first_name)
             expected = []
         assert reports.finish(outcome)
@@ -175,7 +176,7 @@ def test_RP_037_preserves_the_accepted_native_list_in_both_reports(reporting, ou
 
 
 def test_RP_035_registered_blocker_tool_separates_runtime_and_researcher(reporting):
-    from model_tools import handle_function_call
+    from tools.calls import handle_function_call
 
     def call(args, session='blockers'):
         return json.loads(handle_function_call('scout_report_blocker', args, session_id=session,

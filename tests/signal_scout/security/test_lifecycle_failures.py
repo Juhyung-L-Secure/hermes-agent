@@ -95,15 +95,15 @@ def test_SR_005_create_then_start_failure_removes_only_attempted_owner(scout_sta
     ('net::ERR_PROXY_CONNECTION_FAILED', False),
 ])
 def test_SR_005_driver_transport_failure_is_terminal_with_healthy_discovery(monkeypatch, error, terminal):
-    from tools import browser_tool
     monkeypatch.setenv('BROWSER_CDP_URL', 'owned-endpoint')
     browser = browser_module.Browser({'browser': {'command_timeout': 30}})
+    browser.ready = True
     monkeypatch.setattr(browser, 'verify_control', lambda: None)
     calls = []
     def command(*args, **kwargs):
         calls.append(args)
         return {'success': False, 'error': error} if len(calls) == 1 else {'success': True, 'data': {'result': True}}
-    monkeypatch.setattr(browser_tool, '_run_browser_command', command)
+    monkeypatch.setattr(browser._native, 'command', command)
     with pytest.raises(RuntimeError):
         browser.command('open', 'https://example.com')
     assert browser.failed is terminal
@@ -122,7 +122,7 @@ def test_SR_005_live_driver_reset_is_terminal_with_healthy_discovery(scout_stack
         code = """
 import http.client, importlib, json, os, signal, socket, threading, time
 from pathlib import Path
-from tools import browser_tool
+import psutil
 from websockets.sync.client import connect
 signal.alarm(60)
 Browser = importlib.import_module('plugins.signal-scout.scout_runtime.browser.owner').Browser
@@ -130,11 +130,11 @@ config = importlib.import_module('plugins.signal-scout.scout_runtime.settings').
 importlib.import_module('plugins.signal-scout.scout_runtime.runtime_logging').configure_logging('scout', config)
 with Browser(config) as browser:
     assert browser.command('eval','true')['result'] is True
-    session = browser_tool._active_sessions[browser.task]
-    directory = Path(browser_tool._socket_safe_tmpdir()) / ('agent-browser-' + session['session_name'])
+    directory = browser._native.directory
     pid_files = list(directory.glob('*.pid'))
     assert len(pid_files) == 1
     pid = int(pid_files[0].read_text())
+    driver = psutil.Process(pid)
     assert Path(f'/proc/{pid}/exe').resolve() == Path('/usr/local/bin/agent-browser')
     environment = Path(f'/proc/{pid}/environ').read_bytes().split(bytes([0]))
     assert ('AGENT_BROWSER_SOCKET_DIR=' + str(directory)).encode() in environment
@@ -186,6 +186,8 @@ with Browser(config) as browser:
         assert str(error) == 'Browser control unavailable.'
     else:
         raise AssertionError('Action resumed after driver loss')
+driver.wait(timeout=5)
+assert not directory.exists(), 'Native driver socket directory survived browser teardown'
 print('terminal; discovery healthy', flush=True)
 """
         env = [value for key, setting in run.scout_environment().items() for value in ('-e', key + '=' + setting)]

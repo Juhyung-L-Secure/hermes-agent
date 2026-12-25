@@ -37,7 +37,7 @@ def test_SR_003_native_diagnostics_redact_rotate_and_honor_settings(tmp_path):
             assert record.session_tag == ' [research-session]' and record.exc_info is exception
             assert record.stack_info == 'Stack (most recent call last): native-stack-context'
         hermes_logging.flush_log_queue()  # Deterministic test read, not runtime acknowledgment.
-        handlers = hermes_logging.rotating_file_handlers()
+        handlers = list(hermes_logging._queued_file_handlers)
         assert all(h.maxBytes == 1024**2 and h.backupCount == 2 for h in handlers)
         assert all('Rotating' in type(h).__name__ for h in handlers)
         assert {Path(h.baseFilename).name: h.level for h in handlers} == {
@@ -80,7 +80,7 @@ def test_SR_003_native_write_failure_has_fixed_diagnostic_and_keeps_events_safe(
         config = yaml.safe_load((Path(os.environ['HERMES_HOME']) / 'config.yaml').read_text())
         runtime.configure_logging('scout', config)
         import hermes_logging
-        for handler in hermes_logging.rotating_file_handlers():
+        for handler in list(hermes_logging._queued_file_handlers):
             def fail(*_):
                 raise OSError('secret-error-poison')
             handler.doRollover = fail
@@ -109,7 +109,7 @@ def test_SR_003_partial_native_log_open_failure_preserves_redacted_diagnostics(t
             'https://example.test/research', token)
         import hermes_logging
         hermes_logging.flush_log_queue()
-        handler, = hermes_logging.rotating_file_handlers()
+        handler, = hermes_logging._queued_file_handlers
         assert handler.maxBytes == 1024**2 and handler.backupCount == 2
         assert handler.level == logging.INFO
     """)
@@ -136,7 +136,7 @@ def test_SR_022_browser_failure_uses_saved_native_logs_redaction_and_best_effort
         if write_failure:
             def fail(*_):
                 raise OSError('fixture sink failure')
-            for handler in hermes_logging.rotating_file_handlers():
+            for handler in list(hermes_logging._queued_file_handlers):
                 handler.doRollover = fail
                 handler.shouldRollover = lambda _: True
         token = 'glpat-' + 'Zx9AbCdEfGhIjKlMnOpQ'
@@ -169,7 +169,7 @@ def test_SR_022_browser_failure_uses_saved_native_logs_redaction_and_best_effort
         assert closed == [] and not gate._terminal and browser.ready and not browser.failed
         assert 'native browser detail' not in repr(result) + repr(gate)
         hermes_logging.flush_log_queue()
-        handlers = hermes_logging.rotating_file_handlers()
+        handlers = list(hermes_logging._queued_file_handlers)
         assert {Path(h.baseFilename).name:h.level for h in handlers} == {
             'agent.log':logging.INFO, 'errors.log':logging.WARNING}
         assert all(h.maxBytes == 1024**2 and h.backupCount == 2 for h in handlers)

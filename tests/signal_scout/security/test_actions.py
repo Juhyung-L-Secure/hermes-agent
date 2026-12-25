@@ -8,7 +8,7 @@ import pytest
 owner_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser.owner')
 import yaml
 
-from tools.interrupt import set_interrupt
+from tools.context import set_interrupt
 from tests.signal_scout.support.unit_browser import page_transport, transport
 
 session_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser.session')
@@ -327,18 +327,14 @@ def test_AG_006_failed_session_discovery_stays_attached_for_owner_cleanup(monkey
 
 
 def test_AG_006_direct_owner_close_retains_session_control_reason(monkeypatch):
-    from tools import browser_tool
-    owner = importlib.import_module('plugins.signal-scout.scout_runtime.browser.owner')
-    browser = owner.Browser.__new__(owner.Browser)
-    browser.ready, browser.failed, browser.task = True, False, 'test-session-owner'
-    browser._generation_helper, browser._native_retired = None, False
-    browser.endpoint = 'ws://owned-offline'
+    monkeypatch.setenv('BROWSER_CDP_URL', 'ws://owned-offline')
+    browser = owner_module.Browser(settings.load_settings(CONFIG))
+    browser.ready = True
     session = session_module.BrowserSession(browser)
     browser._session = session
     events = []
     session._cdp = SimpleNamespace(close=lambda: events.append(('disconnect', browser.ready, session._terminal)))
-    monkeypatch.setattr(browser_tool, '_active_sessions', {})
-    monkeypatch.setattr(owner, 'event', lambda *args: events.append(args))
+    monkeypatch.setattr(owner_module, 'event', lambda *args: events.append(args))
     browser.close()
     assert browser._session is session and session._cdp is None and not session._terminal
     assert events == [('disconnect', False, False), ('scout', 'closed')]

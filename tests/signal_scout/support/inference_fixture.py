@@ -10,6 +10,7 @@ _native_send = httpx.Client.send
 _main_calls = 0
 _scenario = None
 _retry_body = None
+_attempt_awaiting_reconnect = None
 _REPORT_TASKS = [
     {'id': 'sources', 'content': 'Find sources.', 'status': 'completed'},
     {'id': 'read', 'content': 'Read a source.', 'status': 'in_progress'},
@@ -29,6 +30,14 @@ class BrokenStream(httpx.SyncByteStream):
 
 def _broken(request):
     return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=BrokenStream(request), request=request)
+
+
+def _current_attempt():
+    from hermes_cli.plugins import get_plugin_manager
+    guard = get_plugin_manager()._plugins['signal-scout'].module.model_requests
+    attempt = guard._request_attempt.get()
+    assert attempt is not None and attempt.binding.max_attempts == 6
+    return attempt
 
 
 def _reply(request, body, items):
@@ -74,16 +83,23 @@ def _result(body):
 
 
 def _send(self, request, **kwargs):
+    global _attempt_awaiting_reconnect
     global _main_calls, _scenario, _retry_body
     if request.url.host != "chatgpt.com" or request.url.path != "/backend-api/codex/responses":
         if request.url.host in {"127.0.0.1", "localhost"}:
             return _native_send(self, request, **kwargs)
         raise AssertionError("Unexpected external HTTP request in offline CLI fixture")
     body = json.loads(request.content)
+    if _attempt_awaiting_reconnect is not None:
+        assert _current_attempt() is _attempt_awaiting_reconnect and body == _retry_body
+        _attempt_awaiting_reconnect = None
+        return _broken(request)
     if not body.get('tools'):
         item, = body['input']
-        case = json.loads(item['content'])
-        assert item['role'] == 'user' and case['goal'] == 'CLI fixture ' + _scenario
+        part, = item['content']
+        assert item['role'] == 'user' and part['type'] == 'input_text'
+        case = json.loads(part['text'])
+        assert case['goal'] == 'CLI fixture ' + _scenario
         if _scenario == 'blocked':
             record = next(row for row in case['evidence'] if row['action'] == 'navigate')
             assert record['status'] == 'rejected' and not record['execution_started']
@@ -95,7 +111,7 @@ def _send(self, request, **kwargs):
         return _reply(request, body, [_message(json.dumps(decision))])
     _main_calls += 1
     names = {item["name"] for item in body["tools"]}
-    assert names == {"browser_scout", "scout_report_blocker", "todo"}, names
+    assert names == {"browser_scout", "scout_report_blocker", "todo_list"}, names
     if _main_calls == 1:
         assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0), "Research inherited a process alarm"
         initial = json.dumps(body["input"], ensure_ascii=False)
@@ -106,8 +122,8 @@ def _send(self, request, **kwargs):
                 break
         assert _scenario is not None
         if _scenario in {'exhaust', 'budgetsuccess', 'budgetexhaust'}:
-            import agent.conversation_loop
-            agent.conversation_loop.jittered_backoff = lambda *_args, **_kwargs: 0
+            import agent.retry_utils
+            agent.retry_utils.jittered_backoff = lambda *_args, **_kwargs: 0
         if _scenario == "startupfail":
             return httpx.Response(401, json={"error": {"message": "Offline fixture authentication failure", "type": "invalid_request_error"}}, request=request)
         logger = logging.getLogger("tools.cli_fixture")
@@ -142,19 +158,19 @@ def _send(self, request, **kwargs):
             return _reply(request, body, [
                 _function_call('scout_report_blocker', 'blocker-set', {
                     'operation': 'set', 'key': 'editor-login', 'message': 'Editor login required.'}),
-                _function_call('todo', 'task-write', {'todos': _REPORT_TASKS}),
+                _function_call('todo_list', 'task-write', {'todos': _REPORT_TASKS}),
             ])
         if _main_calls == 3:
             assert json.loads(_output_text(body, 'blocker-set'))['status'] == 'success'
             assert json.loads(_output_text(body, 'task-write'))['todos'] == _REPORT_TASKS
             return _reply(request, body, [
                 _function_call('scout_report_blocker', 'blocker-clear', {'operation': 'clear', 'key': 'editor-login'}),
-                _function_call('todo', 'task-read', {}),
+                _function_call('todo_list', 'task-read', {}),
             ])
         if _main_calls == 4:
             assert json.loads(_output_text(body, 'blocker-clear'))['status'] == 'success'
             assert json.loads(_output_text(body, 'task-read'))['todos'] == _REPORT_TASKS
-            return _reply(request, body, [_function_call('todo', 'task-clear', {'todos': []})])
+            return _reply(request, body, [_function_call('todo_list', 'task-clear', {'todos': []})])
         assert _main_calls == 5 and json.loads(_output_text(body, 'task-clear'))['todos'] == []
         return _reply(request, body, [_message('Controlled rice findings. Irrigation and cultivation supported staple use.')])
     latest = _result(body)
@@ -176,10 +192,7 @@ def _send(self, request, **kwargs):
         reference = matches[0].rsplit("[", 1)[1][:-1]
         return _reply(request, body, [_tool("click", {"ref": reference}, "Inspect controlled source control")])
     if _scenario in {'exhaust', 'budgetsuccess', 'budgetexhaust'}:
-        from hermes_cli.plugins import get_plugin_manager
-        guard = get_plugin_manager()._plugins['signal-scout'].module.model_requests
-        attempt = guard._request_attempt.get()
-        assert attempt is not None and attempt.binding.max_attempts == 6
+        attempt = _current_attempt()
         assert attempt.number == _main_calls - 2
         if _main_calls == 3:
             _retry_body = deepcopy(body)
@@ -191,18 +204,18 @@ def _send(self, request, **kwargs):
             return _reply(request, body, [])
         if _scenario == 'budgetsuccess' and attempt.number == 6:
             return _reply(request, body, [_message('Controlled sixth native attempt succeeded.')])
+        _attempt_awaiting_reconnect = attempt
         return _broken(request)
     outputs = [item for item in body["input"] if item.get("type") == "function_call_output"]
     assert len(outputs) == (3 if _main_calls == 5 else 2)
     if _main_calls == 3:
         _retry_body = deepcopy(body)
+        _attempt_awaiting_reconnect = _current_attempt()
         return _broken(request)
     if _main_calls == 5:
         assert _scenario == "success"
         return _reply(request, body, [_message("Controlled research complete. One navigation and one click retained across native retry.")])
     assert _main_calls == 4 and body == _retry_body, "Native retry changed completed history"
-    if _scenario == "exhaust":
-        return _broken(request)
     return _reply(request, body, [_tool("snapshot", {}, "Observe research result after native retry")])
 
 

@@ -29,7 +29,10 @@ def inactivity_stack(cli_stack, cli_images, tmp_path_factory):
         'COPY --chown=10000:10000 sitecustomize.py inference_helpers.py /opt/fixture/\n')
     lifecycle.checked(['docker', 'build', '-q', '-t', image, str(directory)], timeout=120)
     override = directory / 'inactivity.yaml'
-    override.write_text(yaml.safe_dump({'services': {'scout': {'image': image}}}))
+    # The Codex ceiling applies after model and context floors, before the 101s loopback reply.
+    override.write_text(yaml.safe_dump({'services': {'scout': {
+        'image': image, 'environment': {'HERMES_CODEX_HARD_TIMEOUT_SECONDS': '90'},
+    }}}))
     try:
         yield stack, [*command, '--compose-file', str(override)], counts, baseline, image
     finally:
@@ -143,8 +146,14 @@ def test_active_mission_keeps_native_session_through_inactivity_replay(inactivit
     assert helper_state(stack) == before
     assert child.returncode == 0, text
     assert stdout.read_text().strip() == 'Controlled inactivity replay completed.', text
-    assert [event['status'] for event in events if event['event'] == 'dispatch-end'] == [
-        'incomplete', 'success', 'success', 'success'], text
+    assert [(event['action'], event['status']) for event in events if event['event'] == 'dispatch-end'] == [
+        ('navigate', 'incomplete'), ('navigate', 'success'), ('scroll', 'success'), ('navigate', 'success')], text
+    activity = [event for event in events if event['event'] in {'dispatch-start', 'dispatch-end', 'before-final-response'}
+                or (event['event'] == 'response-start' and event['step'] == 'native-retry')]
+    pair = ['dispatch-start', 'dispatch-end']
+    assert [event['event'] for event in activity] == pair * 2 + ['response-start'] + pair * 2 + ['before-final-response'], text
+    assert activity[-1]['elapsed'] - activity[0]['elapsed'] > 120, activity
+    assert all(event['supervisor_active'] and event['supervisor_thread_alive'] for event in activity), activity
     assert [event['outcome'] for event in events if event['event'] == 'document-observed' and event['explicit']] == ['observation_timeout', 'ready', 'ready'], text
     assert 'Non-streaming API call stale for 90s (threshold 90s)' in text, text
     assert text.count('Retrying API call in') == 1, text
@@ -154,6 +163,7 @@ def test_active_mission_keeps_native_session_through_inactivity_replay(inactivit
                         if event['event'] in {'document-observation-start', 'document-observed'}
                         and event['explicit']][-2:]
     assert final_navigation[1]['elapsed'] - final_navigation[0]['elapsed'] >= 7.2, text
-    premature = [event for event in events if event['event'] == 'native-cleanup-start'
-                 and event['thread'] == 'browser-cleanup' and event['browser_ready'] is True]
+    cleanup = [event for event in events if event['event'] == 'native-cleanup-start']
+    assert cleanup and cleanup[-1]['browser_ready'] is False, text
+    premature = [event for event in cleanup if event['browser_ready'] is True]
     assert premature == [], 'Active mission lost native session to natural inactivity cleanup: ' + json.dumps(premature)

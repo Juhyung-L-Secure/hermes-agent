@@ -178,9 +178,10 @@ def test_SR_003_SR_023_MI_034_native_redaction_configured_levels_and_bounded_del
     render_pending(result)
     sink = b''.join(result.queues['sink']).decode()
     console = b''.join(result.queues['console']).decode()
-    assert token not in sink + console and 'glpat-...' in sink + console
-    assert 'native error' in sink and '\\nDO NOT EXECUTE' in console
-    assert console.count('\n') == 1
+    assert token not in sink + console
+    assert 'native error glpat-...nOpQ DO NOT EXECUTE' in console
+    assert sink.count('\n') == console.count('\n') == 1
+    assert json.loads(sink) + '\n' == console
     assert result.owner.run in sink and 'origin=browser' in sink
     result.level = logging.ERROR
     result._enqueue(diagnostics._Record('stderr', 'native_output', logging.INFO, 'hidden-info', {}, time.time()))
@@ -206,12 +207,14 @@ def test_SR_023_missing_native_formatter_has_no_raw_fallback(monkeypatch):
     assert not result.queues['sink'] and not result.queues['console']
 
 
-@pytest.mark.parametrize('text,secret,hidden', [
-    ('{"password":"fixture-opaque-password-value"}', 'fixture-opaque-password-value', True),
-    ('native first line\npassword=fixture-opaque-assignment-value', 'fixture-opaque-assignment-value', True),
-    ('https://example.test/path?token=fixture-opaque-query-value', 'fixture-opaque-query-value', False),
+@pytest.mark.parametrize('text,secret,redacted', [
+    ('{"password":"fixture-opaque-password-value"}', 'fixture-opaque-password-value', '{"password": "***"}'),
+    ('native first line\npassword=fixture-opaque-assignment-value', 'fixture-opaque-assignment-value',
+     'native first line password=fixtur...alue'),
+    ('https://example.test/path?token=fixture-opaque-query-value', 'fixture-opaque-query-value',
+     'https://example.test/path?token=***'),
 ])
-def test_SR_003_SR_023_native_context_redacts_before_single_line_encoding(text, secret, hidden):
+def test_SR_003_SR_023_native_context_redacts_before_single_line_encoding(text, secret, redacted):
     result = observer(verbose=True)
     result._enqueue(diagnostics._Record('stderr', 'native_output', logging.INFO, text, {}, time.time()))
     actual = subprocess.run([sys.executable, str(Path(diagnostics.__file__)), '--redact', str(result.limit)],
@@ -221,7 +224,10 @@ def test_SR_003_SR_023_native_context_redacts_before_single_line_encoding(text, 
         result._deliver(line)
     saved = b''.join(result.queues['sink']).decode()
     console = b''.join(result.queues['console']).decode()
-    assert (secret not in saved + console) is hidden
+    assert secret not in saved + console
+    assert json.dumps(redacted) in console
+    assert saved.count('\n') == console.count('\n') == 1
+    assert json.loads(saved) + '\n' == console
     assert 'event=native_output' in saved and 'component=stderr' in console
 
 

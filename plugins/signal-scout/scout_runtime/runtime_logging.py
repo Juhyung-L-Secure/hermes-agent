@@ -49,13 +49,17 @@ def configure_logging(component, config):
     try:
         if component == "scout":
             import hermes_logging
+            from hermes_constants import get_hermes_home
 
+            directory = get_hermes_home() / "logs"
             try:
                 hermes_logging.setup_logging(log_level=settings["level"],
                                              max_size_mb=settings["max_size_mb"],
                                              backup_count=settings["backup_count"])
             finally:
-                handlers = hermes_logging.rotating_file_handlers()
+                files = {directory / "agent.log", directory / "errors.log"}
+                handlers = [handler for handler in hermes_logging._queued_file_handlers
+                            if isinstance(handler, RotatingFileHandler) and Path(handler.baseFilename) in files]
         else:
             handler = _rotating_handler(component, config)
             handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))

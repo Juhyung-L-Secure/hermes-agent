@@ -198,7 +198,7 @@ def test_AG_008_load_error_then_timeout_returns_timeout_observation(boundary, mo
 @pytest.mark.parametrize('failure', ['snapshot','frames','control','missing_connection','changed_connection',
     'interrupt_before','interrupt_after','connection_after','browser_after'])
 def test_AG_008_timeout_observation_distinguishes_control_loss_and_terminal_identity(boundary, monkeypatch, failure):
-    from tools.interrupt import set_interrupt
+    from tools.context import set_interrupt
     request=recovery_boundary(boundary,monkeypatch,['observation_timeout','ready'],4)
     native_execute=boundary.session._execute
     def broken(*args):
@@ -427,17 +427,20 @@ def test_AG_008_long_replay_instrumentation_installs_against_current_private_api
     replay=importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules,spec.name,replay)
     spec.loader.exec_module(replay)
-    from tools import browser_tool
+    NativeBrowser = importlib.import_module('plugins.signal-scout.scout_runtime.browser.generation').NativeBrowser
     monkeypatch.setattr(replay,'_installed',False)
     events=[]
     monkeypatch.setattr(replay,'observe',lambda event,**values: events.append((event,values)))
     monkeypatch.setattr(replay,'state',lambda *args,**kwargs: {})
-    monkeypatch.setattr(browser_tool,'_cleanup_single_browser_session',lambda _: None)
+    monkeypatch.setattr(NativeBrowser,'close',NativeBrowser.close)
     native_command=cdp_module._CDP.command;native_observe=cdp_module._CDP.observe
     monkeypatch.setattr(cdp_module._CDP,'command',native_command)
     monkeypatch.setattr(cdp_module._CDP,'observe',native_observe)
     monkeypatch.setattr(session_module.BrowserSession,'request',session_module.BrowserSession.request)
     replay.install_observers()
+    NativeBrowser('ws://owned-offline').close()
+    assert [name for name, _ in events if name.startswith('native-cleanup-')] == [
+        'native-cleanup-start', 'native-cleanup-end']
     cdp,_=transport([reply(loaderId='current'),load()])
     assert navigation(cdp).value=='ready' and cdp.observation_timeout==60
     observations=[(event,values) for event,values in events if event.startswith('document-observ')]
@@ -697,7 +700,7 @@ def test_AG_008_explicit_observation_deadline_starts_at_navigation_reply(
 
 @pytest.mark.parametrize('change', ['blocked', 'control', 'connection', 'interrupt'])
 def test_AG_008_retry_rejection_and_control_loss_return_facts_terminal_identity_stops(boundary, monkeypatch, change):
-    from tools.interrupt import set_interrupt
+    from tools.context import set_interrupt
     request = recovery_boundary(boundary, monkeypatch, ['loading_error', 'ready'])
     native = boundary.session._execute
     def execute(action, args, invoke):

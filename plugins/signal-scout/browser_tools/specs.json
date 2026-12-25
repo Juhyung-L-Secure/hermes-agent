@@ -50,6 +50,11 @@
         {
           "layer": "unit",
           "file": "tests/signal_scout/browser_tools/test_adapter.py",
+          "test": "test_BR_002_native_forwarding_refuses_extra_parameters_before_gate"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_adapter.py",
           "test": "test_BR_002_incomplete_result_forwards_without_stop_or_redispatch"
         },
         {
@@ -1540,6 +1545,11 @@
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_settings.py",
+          "test": "test_AG_010_command_retired_during_reattach_cannot_restart_old_browser"
+        },
         {
           "layer": "unit",
           "file": "tests/signal_scout/browser_tools/test_idle_crash.py",

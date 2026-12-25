@@ -14,9 +14,7 @@ def main_fixture(native_plugin):
 
 
 def test_callback_assertion_escapes_native_retries_after_cleanup(main_fixture, monkeypatch):
-    import agent.conversation_loop
-
-    monkeypatch.setattr(agent.conversation_loop, 'jittered_backoff', lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr('agent.retry_utils.jittered_backoff', lambda *_args, **_kwargs: 0)
     first = AssertionError('First callback check failed')
     later = AssertionError('Later callback check failed')
     closed = []

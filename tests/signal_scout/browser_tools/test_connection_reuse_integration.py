@@ -26,7 +26,7 @@ with Browser(config) as browser:
     def action(name,args=None): return response([tool({'action':name,'args':args or {}})],content='')
     def plan(index,kwargs):
         if index==1: return action('snapshot')
-        result=model_result([m for m in kwargs['messages'] if m.get('role')=='tool'][-1]);results.append(result)
+        result=model_result(wire_tool_replies(kwargs)[-1]);results.append(result)
         if index==2:
             assert result['status']=='success',result
             refs.append(reference(result['data']['snapshot'],'Below fold'))

@@ -17,7 +17,7 @@ CONFIG = Path(__file__).resolve().parents[3] / 'docker/signal-scout/config.yaml'
                                           ('connection', 2), ('authentication', 1)])
 def test_BT_005_native_model_retry_preserves_completed_action(native_plugin, tmp_path, failure, count):
     config = yaml.safe_load(CONFIG.read_text())
-    config['agent']['api_max_retries'] = 2
+    config['agent'].update(api_max_retries=2, offline_wait_minutes=0, auto_recovery_cycles=0)
     (tmp_path / 'config.yaml').write_text(yaml.safe_dump(config))
     namespace = {'json': json}
     exec(FAKE_MAIN, namespace)
@@ -29,7 +29,7 @@ def test_BT_005_native_model_retry_preserves_completed_action(native_plugin, tmp
     def plan(index, kwargs):
         if index == 1:
             return namespace['response']([namespace['tool'](proposal)], content='')
-        previous = [item for item in kwargs['messages'] if item.get('role') == 'tool']
+        previous = namespace['wire_tool_replies'](kwargs)
         assert len(previous) == 1
         assert namespace['model_result'](previous[0])['data']['snapshot'] == '- heading "Click completed"'
         if index <= count + 1:

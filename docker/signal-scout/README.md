@@ -52,7 +52,7 @@ docker compose -f docker/signal-scout/compose.yaml build scout browser proxy
 
 One command owns one foreground mission. Normal stderr shows browser startup, model steps, proposed actions and activities, browser results, native recoverable warnings, and the outcome. Stdout contains a final answer on success or a labeled partial report on incomplete research. Exit codes are `0` for completed research with a nonempty answer, `1` for execution or cleanup failure, `2` for invalid input, and `130` for handled Ctrl+C. Closing the last Chromium window can trigger automatic browser replacement while a mission is running. Use Ctrl+C in the mission terminal to stop Scout. This stops the owned browser, closes diagnostic observers and restores helpers to their initial state while retaining auth and log volumes.
 
-The researcher has three tools, `browser_scout`, `todo` and `scout_report_blocker`. Scout loads the registered `signal-scout:browser-research` skill before inference. Missing or disabled guidance stops startup.
+The researcher has three tools, `browser_scout`, `todo_list`, and `scout_report_blocker`. Hermes exposes `todo_list` through the `todo` toolset. Scout loads the registered `signal-scout:browser-research` skill before inference. Missing or disabled guidance stops startup.
 
 Before accepting a final answer, Scout makes a separate [completion review](../../plugins/signal-scout/README.md#how-scout-decides-when-to-finish) request with the configured model and no tools. The reviewer can ask Hermes to continue in the same browser. Set `scout_mission.max_review_rounds` to control how many times research can resume. The default is two. Zero keeps the review and prevents follow-up rounds.
 
@@ -78,7 +78,7 @@ Configure `scout_reporting.interval_seconds`, `page_timeout_seconds`, and `shutd
 
 Host helper locks one run, rejects existing containers, starts healthy helpers and creates one run-labelled browser. Exact Docker ID/project/service/run labels and newly owned Chromium listener are checked before passing endpoint to Scout. Launcher checks its child listener and sets main-window contents before readiness. Scout checks discovery and actual sandbox before browsing. Redirects and wrong or stale endpoints fail closed. Create/start failure cleanup resolves exact attempted name/project/service/run, verifies full ID and removes only current owner; foreign collisions/old runs remain untouched.
 
-Native owner retains pinned Hermes helper and private action session. [Browser runtime mechanics](../../plugins/signal-scout/scout_runtime/browser/README.md#native-owner-and-action-session) describe startup, control checks, and cleanup. Confirmed action-driver loss may reconnect the same owned browser. Scout may replace a lost browser or one that fails the [fresh-tab check](../../plugins/signal-scout/scout_runtime/browser/README.md#recovering-an-unresponsive-page). Automatic and explicit restarts share the same host and mission limits. Missing replies and ordinary page failures return facts to Hermes. Existing auxiliary-supervisor reconnect policy remains unchanged.
+Scout owns the pinned `agent-browser` driver for operator commands and a private CDP session for browser actions. Hermes supplies the browser supervisor. [Browser runtime mechanics](../../plugins/signal-scout/scout_runtime/browser/README.md#native-owner-and-action-session) describe startup, control checks, and cleanup. Confirmed action-driver loss may reconnect the same owned browser. Scout may replace a lost browser or one that fails the [fresh-tab check](../../plugins/signal-scout/scout_runtime/browser/README.md#recovering-an-unresponsive-page). Automatic and explicit restarts share the same host and mission limits. Missing replies and ordinary page failures return facts to Hermes. Existing auxiliary-supervisor reconnect policy remains unchanged.
 
 One run uses one fresh anonymous default context for tabs/popups; no incognito/additional contexts. Fresh container/process/profile every run and after owned replacement. Replacement invalidates all references and loses tabs and session state; the interrupted action is never replayed. Normal/fatal end removes only owned browser/temporary state. Helpers/images/volumes remain; browser has no Hermes runtime/credentials or shared writable artifact mount.
 
@@ -203,7 +203,15 @@ The [browser contracts](../../plugins/signal-scout/browser_tools/specs.json) cov
 
 Follow the [pstack base worker instructions](/home/juhyu/skills/pstack/agents/base.md) for checkout ownership, delegation, and integration. This section owns Scout's environment commands. The original checkout is called `main`. Named workers use their operator-supplied names. An absent `PSTACK_WORKER_DESCRIPTOR` alone does not identify `main`.
 
-Use an existing development Python with PyYAML installed. In the commands below, replace `python` with that interpreter's absolute path. Git worktrees omit ignored `.venv` directories. For test operations, reuse an existing compatible development environment through the canonical runner's existing `HERMES_PYTHON=/absolute/dev/.venv/bin/python` setting. The adapter does not install dependencies.
+Use a development interpreter with PyYAML for the host tools and tests. The worker adapter does not install dependencies. Set `HERMES_PYTHON` to the absolute path of that interpreter and use it for the `python` commands below.
+
+To prepare a fresh environment in a linked worktree, run the following commands from the checkout with the Hermes bootstrap Python. The current Hermes lock includes PyYAML through the `trace-upload` extra. Installing the extra does not enable uploads.
+
+```bash
+python -m pm.build_env --source . --out .venv --group dev --group test --extra all --extra trace-upload --no-install-project
+export HERMES_PYTHON="$PWD/.venv/bin/python"
+"$HERMES_PYTHON" -c 'import yaml, pytest'
+```
 
 Use the worker created by the operator. `PSTACK_WORKER_DESCRIPTOR` is already set inside `pstack worker run NAME`. Outside that session, pass `--worker FILE` to each command. Match the descriptor's worktree and branch to the assigned checkout before choosing the environment. The adapter follows the descriptor's worktree, even if the current directory is different. A delegate editing another checkout needs that checkout's own descriptor and environment.
 

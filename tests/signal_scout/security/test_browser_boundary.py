@@ -12,9 +12,10 @@ def test_SR_001_SR_005_owned_start_without_native_browser_driver(scout_stack):
     scout_stack.browser_probe(IMPORT + """
 from unittest.mock import patch
 
-from tools.browser_supervisor import SUPERVISOR_REGISTRY
+from browser.supervisor import SUPERVISOR_REGISTRY
 
-with patch('tools.browser_tool._run_browser_command', side_effect=RuntimeError('Native driver unavailable')):
+NativeBrowser = importlib.import_module('plugins.signal-scout.scout_runtime.browser.generation').NativeBrowser
+with patch.object(NativeBrowser, 'command', side_effect=RuntimeError('Native driver unavailable')):
     with Browser(config) as browser:
         for label in ('PID namespaces', 'Network namespaces', 'Seccomp-BPF sandbox'):
             assert label + '\\tYes' in browser.sandbox_status
