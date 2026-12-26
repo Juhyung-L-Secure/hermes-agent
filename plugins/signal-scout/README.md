@@ -74,9 +74,7 @@ Scout chooses a guide by what the user wants to do. On a store's website, for ex
 | [A required sign-in](skills/login-required/SKILL.md) | Leave sign-in to the user on the site and report any work that needs access. |
 | [A CAPTCHA](skills/captcha/SKILL.md) | Skip real or uncertain human verification and access checks. Try another permitted source or report the block. Never ask a person to complete the check. |
 
-Only an explicit user request for a standalone public practice form permits practice. Scout reads `signal-scout:captcha` first. Set `scout_mission.max_captcha_practice_attempts` in [docker/signal-scout/config.yaml](../../docker/signal-scout/config.yaml) to a nonnegative integer. The default is three submissions per form, including the first. Zero skips practice.
-
-Scout receives the limit at startup and after compaction. The guide tells Scout to keep the count in `todo_list` across refreshes and compaction and retry only after an explicit rejection with attempts left. The limit is advisory. Browser permissions and navigation retries stay unchanged.
+Scout reads `signal-scout:captcha` before working on a standalone public practice form that the user explicitly requested. The guide tells Scout to stop on success or uncertainty and mark a form complete only after the page confirms success. The usual mission time and model request limits apply.
 
 To add a behavior, create `skills/<name>/SKILL.md` with a matching `name` and a short `description` of when to use it. Put the procedure in the body. Rebuild the Scout image and start a new mission. The plugin registers each packaged skill at startup.
 

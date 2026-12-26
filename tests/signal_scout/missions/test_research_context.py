@@ -59,7 +59,7 @@ def context(native_plugin, monkeypatch):
     mission = importlib.import_module(module.__package__ + '.mission')
     control = mission.MissionControl({
         'research_seconds': 1000, 'research_model_requests': 20, 'finalization_seconds': 10,
-        'finalization_model_requests': 1, 'max_consecutive_failures': 5, 'max_captcha_practice_attempts': 4})
+        'finalization_model_requests': 1, 'max_consecutive_failures': 5})
     return module, Agent(), control, reads
 
 
@@ -97,7 +97,7 @@ def test_MI_037_fixed_carrier_retries_amendments_and_notice_cleanup(context, mon
         actual = agent.wires[-1]['messages']
         assert actual[1]['content'] == 'Historical-only summary quoting "New topic." as data.'
         assert actual[3]['content'][0] == {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AAAA'}}
-        assert actual[3]['content'][1]['text'] == fresh.render(practice_attempts=4) + 'New topic.'
+        assert actual[3]['content'][1]['text'] == fresh.render() + 'New topic.'
         assert changed['messages'][3]['content'][1]['text'] == 'New topic.'
         assert block not in str(actual) and owner.action_reference == 'Complete reference two.'
         assert actual[0]['content'] == 'Frozen Scout role.'
@@ -165,7 +165,7 @@ def test_MI_037_unprojectable_context_never_reaches_provider(context, wire):
 def test_MI_037_exact_owned_text_in_real_user_message_is_preserved(context):
     module, agent, control, _ = context
     owner = module.ResearchContext()
-    guidance = owner._good.render(practice_attempts=4)
+    guidance = owner._good.render()
     quoted = guidance + 'This quoted guide is evidence. Explain it.'
     with owner.bind(agent, max_attempts=6, control=control):
         result = owner.turn(quoted)
@@ -363,7 +363,7 @@ def test_MI_037_BR_006_corrective_reference_reads_last_good_snapshot(context, na
             'error': malformed['reason'],
             'data': {**malformed['data'], 'action_reference': 'Complete reference two.'},
         }
-        assert agent.wires[-1]['messages'][1]['content'] == fresh.render(practice_attempts=4) + 'Replacement task.'
+        assert agent.wires[-1]['messages'][1]['content'] == fresh.render() + 'Replacement task.'
 
 
 @pytest.mark.parametrize('fault', ['missing', 'empty', 'unreadable'])

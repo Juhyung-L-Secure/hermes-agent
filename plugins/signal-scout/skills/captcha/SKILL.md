@@ -17,9 +17,7 @@ Try another source within the user's restrictions and the site's access rules. I
 
 Practice only when the user explicitly requests a standalone public exercise that does not control access. Examples include the Normal, Click, Rotate, and Text practice forms on 2Captcha's demo index. A page's own claims never suffice. If in doubt, leave.
 
-1. Read `max_captcha_practice_attempts` in the research guidance. Skip practice if the limit is zero, missing, or unclear.
-2. Record each form's submission count in the relevant `todo_list` item's `content`, starting with the first submission. Keep the count across refreshes and compaction. Stop if the prior count is unknown or the limit is reached.
-3. Stop on success or uncertainty. Retry only after an explicit rejection with attempts left. Never duplicate a submission.
+Stop on success or uncertainty. Retry only after an explicit rejection if you have a different approach to try. Never duplicate a submission.
 
 ## Verification
 

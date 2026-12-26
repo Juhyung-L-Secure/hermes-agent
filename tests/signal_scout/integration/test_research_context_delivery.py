@@ -5,7 +5,6 @@ import importlib
 from io import StringIO
 import json
 from pathlib import Path
-import re
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -19,7 +18,7 @@ from tests.signal_scout.support.model import FakeSession
 @contextmanager
 def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_place=True,
                     on_compress=None, browser_result=None, native_compaction=False, database_fault=None,
-                    observe_page=None, vision=False, reports=None, threshold_tokens=60000, practice_attempts=None):
+                    observe_page=None, vision=False, reports=None, threshold_tokens=60000):
     config = yaml.safe_load((Path(__file__).resolve().parents[3] / 'docker/signal-scout/config.yaml').read_text())
     config['model']['context_length'] = 64000
     config['model']['provider'] = 'openai-codex' if mode == 'codex_responses' else 'openrouter'
@@ -29,8 +28,6 @@ def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_p
     config['compression'].update(threshold_tokens=threshold_tokens, threshold=0.95, protect_first_n=1,
                                  protect_last_n=2, in_place=in_place, codex_responses_native=native_compaction)
     config['scout_mission'].update(research_model_requests=60, max_review_rounds=2)
-    if practice_attempts is not None:
-        config['scout_mission']['max_captcha_practice_attempts'] = practice_attempts
     home = tmp_path / 'native-home'
     home.mkdir()
     (home / 'config.yaml').write_text(yaml.safe_dump(config))
@@ -245,9 +242,7 @@ def assert_tool_pairs(request, mode):
 
 @pytest.mark.parametrize('mode', ['codex_responses', 'chat_completions'])
 @pytest.mark.parametrize('in_place', [True, False])
-@pytest.mark.parametrize('practice_attempts', [0, 7])
-def test_MI_045_BR_001_native_read_only_skills_survive_compaction(
-        tmp_path, monkeypatch, mode, in_place, practice_attempts):
+def test_MI_045_BR_001_native_read_only_skills_survive_compaction(tmp_path, monkeypatch, mode, in_place):
     root = Path(__file__).resolve().parents[3] / 'plugins/signal-scout/skills'
     optional = [
         'signal-scout:cookie-consent', 'signal-scout:login-required', 'signal-scout:captcha',
@@ -278,7 +273,6 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(
         return {'action': 'navigate', 'args': {'url': 'https://example.test/' + str(index)}}
 
     with native_research(tmp_path, monkeypatch, plan, mode=mode, in_place=in_place, threshold_tokens=52000,
-                         practice_attempts=practice_attempts,
                          on_compress=lambda _, position: boundaries.append(position)) as (
             research, _agent, wires, _events, summaries, _control), patch('tools.skill_manager_tool.skill_manage') as manage:
         result = research.turn('Research public sources.')
@@ -293,7 +287,6 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(
     for wire in wires:
         assert_tool_pairs(wire, mode)
         assert wire['tools'] == wires[0]['tools']
-        assert re.findall(r'max_captcha_practice_attempts=(\d+)', json.dumps(wire)) == [str(practice_attempts)]
     for wire in (wires[0], wires[boundary]):
         system = wire.get('instructions') or wire['messages'][0]['content']
         index = system.partition('<available_skills>')[2].partition('</available_skills>')[0]
@@ -302,8 +295,7 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(
         users = [text for role, _, text in research_texts(wire, mode) if role == 'user']
         assert sum(text.count(research._good.guide) for text in users) == 1
         assert sum(text.count(research.action_reference) for text in users) == 1
-        assert any('signal-scout:captcha' in text and f'max_captcha_practice_attempts={practice_attempts}' in text
-                   for text in users)
+        assert any('signal-scout:captcha' in text for text in users)
         for name in optional:
             assert bodies[name].splitlines()[0] not in json.dumps(wire)
 
