@@ -169,7 +169,8 @@ def _send(self, request, **kwargs):
     if _main_calls == 1:
         assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0), "Research inherited a process alarm"
         index = body["instructions"].partition("<available_skills>")[2].partition("</available_skills>")[0]
-        for skill in ("browser-research", "cookie-consent", "login-required", "captcha"):
+        for skill in ("browser-research", "cookie-consent", "login-required", "captcha",
+                      "image-editors", "online-shopping", "articles-and-reference", "unfamiliar-site"):
             assert f"signal-scout:{skill}: " in index, skill
         initial = json.dumps(body["input"], ensure_ascii=False)
         for scenario in ("success", "exhaust", "fatal", "interrupted", "blocked", "cancel", "headed",

@@ -249,7 +249,11 @@ def assert_tool_pairs(request, mode):
 def test_MI_045_BR_001_native_read_only_skills_survive_compaction(
         tmp_path, monkeypatch, mode, in_place, practice_attempts):
     root = Path(__file__).resolve().parents[3] / 'plugins/signal-scout/skills'
-    optional = ['signal-scout:cookie-consent', 'signal-scout:login-required', 'signal-scout:captcha']
+    optional = [
+        'signal-scout:cookie-consent', 'signal-scout:login-required', 'signal-scout:captcha',
+        'signal-scout:image-editors', 'signal-scout:online-shopping', 'signal-scout:articles-and-reference',
+        'signal-scout:unfamiliar-site',
+    ]
     descriptions, bodies = {}, {}
     for name in ['signal-scout:browser-research', *optional]:
         source = (root / name.split(':')[1] / 'SKILL.md').read_text()
@@ -258,23 +262,20 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(
         bodies[name] = body.strip()
         assert descriptions[name] and bodies[name]
     boundaries = []
-    edit = 'skill_manage', {'action': 'create', 'name': 'unrequested', 'content': 'Unexpected guide.'}
+    calls = [
+        ('skills_list', {}),
+        *(('skill_view', {'name': name}) for name in optional),
+        ('skill_manage', {'action': 'create', 'name': 'unrequested', 'content': 'Unexpected guide.'}),
+    ]
 
     def plan(index, _body):
-        if index == 1:
-            return 'skills_list', {}
-        if index <= len(optional) + 1:
-            return 'skill_view', {'name': optional[index - 2]}
-        if index == len(optional) + 2:
-            return edit
-        if not boundaries:
-            assert index <= 18, 'No native compaction after reading the guides and browsing'
-            return {'action': 'navigate', 'args': {'url': 'https://example.test/' + str(index)}}
-        if index <= boundaries[0] + len(optional):
-            return 'skill_view', {'name': optional[index - boundaries[0] - 1]}
-        if index == boundaries[0] + len(optional) + 1:
-            return edit
-        return 'Read-only research complete.'
+        position = index - 1 - (boundaries[0] if boundaries else 0)
+        if position < len(calls):
+            return calls[position]
+        if boundaries:
+            return 'Read-only research complete.'
+        assert index <= len(calls) + 13, 'No native compaction after reading the guides and browsing'
+        return {'action': 'navigate', 'args': {'url': 'https://example.test/' + str(index)}}
 
     with native_research(tmp_path, monkeypatch, plan, mode=mode, in_place=in_place, threshold_tokens=52000,
                          practice_attempts=practice_attempts,
@@ -311,17 +312,17 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(
         assert item.get('call_id', item.get('tool_call_id')) == f'call_{number}'
         return item.get('output', item.get('content'))
 
-    listing = json.loads(reply(1))
-    assert listing['success']
-    catalog = {row['name']: row['description'] for row in listing['skills']}
-    assert descriptions.items() <= catalog.items()
-    for number, name in [*enumerate(optional, start=2), *enumerate(optional, start=boundary + 1)]:
-        # Hermes can append a repeat-result warning when a skill is reopened.
-        view, _ = json.JSONDecoder().raw_decode(reply(number))
-        assert view['success'] and view['name'] == name and bodies[name] in view['content']
-        assert all(bodies[other] not in view['content'] for other in optional if other != name)
-    for number in (len(optional) + 2, boundary + len(optional) + 1):
-        assert "Tool 'skill_manage' does not exist" in reply(number)
+    for start in (0, boundary):
+        # Hermes can append a repeat-result warning when a tool is called again.
+        listing, _ = json.JSONDecoder().raw_decode(reply(start + 1))
+        assert listing['success']
+        catalog = {row['name']: row['description'] for row in listing['skills']}
+        assert descriptions.items() <= catalog.items()
+        for number, name in enumerate(optional, start=start + 2):
+            view, _ = json.JSONDecoder().raw_decode(reply(number))
+            assert view['success'] and view['name'] == name and bodies[name] in view['content']
+            assert all(bodies[other] not in view['content'] for other in optional if other != name)
+        assert "Tool 'skill_manage' does not exist" in reply(start + len(calls))
 
 
 @pytest.mark.parametrize('mode', ['codex_responses', 'chat_completions'])

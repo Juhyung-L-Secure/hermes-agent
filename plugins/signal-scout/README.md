@@ -62,8 +62,14 @@ Foreground research loads Scout's shared [role](ROLE.md), the complete browser-r
 
 Hermes includes the names and descriptions of available skills in the system instructions, including after compaction. Scout can call `skills_list` to see the catalog and `skill_view` with a full name such as `signal-scout:cookie-consent` to read the procedure. It can reopen a guide if the conversation summary omits the details. Scout cannot edit skills.
 
-| When Scout encounters | Guidance |
+Scout chooses a guide by what the user wants to do. On a store's website, for example, Scout can use the shopping guide to compare prices and the article guide to check a claim in a buying guide.
+
+| Task or obstacle | Guidance |
 | --- | --- |
+| [Image editing](skills/image-editors/SKILL.md) | Check the active tool, layer and selection. Verify the result on the canvas. |
+| [Online shopping](skills/online-shopping/SKILL.md) | Match variants and quantities, then compare the full cost and flag unknown fees. |
+| [Articles and reference material](skills/articles-and-reference/SKILL.md) | Read claims in context and trace shared sources. |
+| [Unfamiliar controls](skills/unfamiliar-site/SKILL.md) | Try a reversible action, inspect the result and record useful findings. Leave the task open if no safe step can tell Scout more. |
 | [A cookie banner](skills/cookie-consent/SKILL.md) | Reject optional cookies. |
 | [A required sign-in](skills/login-required/SKILL.md) | Leave sign-in to the user on the site and report any work that needs access. |
 | [A CAPTCHA](skills/captcha/SKILL.md) | Skip real or uncertain human verification and access checks. Try another permitted source or report the block. Never ask a person to complete the check. |
