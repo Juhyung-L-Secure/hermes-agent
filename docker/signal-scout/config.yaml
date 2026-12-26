@@ -1,6 +1,6 @@
 model:
   provider: openai-codex
-  default: gpt-6-luna
+  default: gpt-6.2-sol
 agent:
   max_turns: 3
   reasoning_effort: medium
