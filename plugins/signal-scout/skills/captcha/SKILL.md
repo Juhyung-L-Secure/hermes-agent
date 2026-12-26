@@ -15,7 +15,18 @@ Leave any real or possible human verification or access check without attempting
 
 Try another source within the user's restrictions and the site's access rules. If the check blocks progress, record it with `scout_report_blocker`.
 
-Practice only when the user explicitly requests a standalone public exercise that does not control access. Examples include the Normal, Click, Rotate, and Text practice forms on 2Captcha's demo index. A page's own claims never suffice. If in doubt, leave.
+Practice only when the user explicitly requests a standalone public exercise that does not control access. A page's own claims never suffice. If in doubt, leave.
+
+## Standalone practice forms
+
+Read only the reference that matches the form. Pass its link path to `skill_view`, as in `skill_view(name="signal-scout:captcha", file_path="references/text.md")`.
+
+| What the form asks for | Reference |
+| --- | --- |
+| Characters from an image or a written answer to a question | [Text](references/text.md) |
+| A selection of whole tiles | [Image grid](references/image-grid.md) |
+| Points within a single image | [Image click](references/image-click.md) |
+| A change in the orientation of an image | [Rotation](references/rotation.md) |
 
 Stop on success or uncertainty. Retry only after an explicit rejection if you have a different approach to try. Never duplicate a submission.
 

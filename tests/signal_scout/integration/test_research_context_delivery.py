@@ -244,6 +244,9 @@ def assert_tool_pairs(request, mode):
 @pytest.mark.parametrize('in_place', [True, False])
 def test_MI_045_BR_001_native_read_only_skills_survive_compaction(tmp_path, monkeypatch, mode, in_place):
     root = Path(__file__).resolve().parents[3] / 'plugins/signal-scout/skills'
+    paths = ('references/text.md', 'references/image-grid.md', 'references/image-click.md', 'references/rotation.md')
+    references = {path: (root / 'captcha' / path).read_text().strip() for path in paths}
+    selected = 'references/image-grid.md'
     optional = [
         'signal-scout:cookie-consent', 'signal-scout:login-required', 'signal-scout:captcha',
         'signal-scout:image-editors', 'signal-scout:online-shopping', 'signal-scout:articles-and-reference',
@@ -260,6 +263,7 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(tmp_path, monk
     calls = [
         ('skills_list', {}),
         *(('skill_view', {'name': name}) for name in optional),
+        ('skill_view', {'name': 'signal-scout:captcha', 'file_path': selected}),
         ('skill_manage', {'action': 'create', 'name': 'unrequested', 'content': 'Unexpected guide.'}),
     ]
 
@@ -296,8 +300,10 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(tmp_path, monk
         assert sum(text.count(research._good.guide) for text in users) == 1
         assert sum(text.count(research.action_reference) for text in users) == 1
         assert any('signal-scout:captcha' in text for text in users)
+        wire_text = json.dumps(wire, ensure_ascii=False)
         for name in optional:
-            assert bodies[name].splitlines()[0] not in json.dumps(wire)
+            assert bodies[name].splitlines()[0] not in wire_text
+        assert all(body.splitlines()[0] not in wire_text for body in references.values())
 
     def reply(number):
         item = content(wires[number], mode)[-1]
@@ -314,6 +320,12 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(tmp_path, monk
             view, _ = json.JSONDecoder().raw_decode(reply(number))
             assert view['success'] and view['name'] == name and bodies[name] in view['content']
             assert all(bodies[other] not in view['content'] for other in optional if other != name)
+            if name == 'signal-scout:captcha':
+                assert references.keys() <= set(view['linked_files']['references'])
+                assert all(body not in view['content'] for body in references.values())
+        reference, _ = json.JSONDecoder().raw_decode(reply(start + len(calls) - 1))
+        assert reference['success'] and reference['file'] == selected
+        assert reference['content'].strip() == references[selected]
         assert "Tool 'skill_manage' does not exist" in reply(start + len(calls))
 
 

@@ -76,6 +76,8 @@ Scout chooses a guide by what the user wants to do. On a store's website, for ex
 
 Scout reads `signal-scout:captcha` before working on a standalone public practice form that the user explicitly requested. The guide tells Scout to stop on success or uncertainty and mark a form complete only after the page confirms success. The usual mission time and model request limits apply.
 
+The guide links to separate notes for [text](skills/captcha/references/text.md), [image grids](skills/captcha/references/image-grid.md), [points within one image](skills/captcha/references/image-click.md) and [rotation](skills/captcha/references/rotation.md). Hermes lists the paths when Scout opens the guide. Scout can read one file with `skill_view(name="signal-scout:captcha", file_path="references/rotation.md")` and reopen it after compaction.
+
 To add a behavior, create `skills/<name>/SKILL.md` with a matching `name` and a short `description` of when to use it. Put the procedure in the body. Rebuild the Scout image and start a new mission. The plugin registers each packaged skill at startup.
 
 The mission enables Hermes's native `todo_list` tool so Scout can maintain its task list. The periodic dashboard and final report show the latest accepted task descriptions and statuses. The optional [Discord controller](../../docker/signal-scout/README.md#control-a-mission-from-discord) also renders changes as a live task board.
