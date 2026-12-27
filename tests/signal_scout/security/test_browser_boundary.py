@@ -1,14 +1,28 @@
+from __future__ import annotations
 
-from tests.signal_scout.support.browser import docker, IMPORT
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.signal_scout.support.browser import (
+    IMPORT,
+    assert_SR_001_native_chromium_sandbox_and_anonymous_identity,
+    assert_SR_002_background_http_websocket_cannot_control_cdp,
+    assert_SR_019_public_http_https_tls_and_forbidden_main_redirects,
+    docker,
+)
 
-def test_SR_001_native_chromium_sandbox_and_anonymous_identity(fixture_web):
+if TYPE_CHECKING:
+    from tests.signal_scout.support.browser import WebFixture
+    from tests.signal_scout.support.stack import ScoutStack
+
+
+def test_SR_001_native_chromium_sandbox_and_anonymous_identity(fixture_web: WebFixture) -> None:
     assert_SR_001_native_chromium_sandbox_and_anonymous_identity(fixture_web)
 
 
-def test_SR_001_SR_005_owned_start_without_native_browser_driver(scout_stack):
+def test_SR_001_SR_005_owned_start_without_native_browser_driver(scout_stack: ScoutStack) -> None:
     scout_stack.browser_probe(IMPORT + """
 from unittest.mock import patch
 
@@ -26,7 +40,7 @@ with patch.object(NativeBrowser, 'command', side_effect=RuntimeError('Native dri
 """)
 
 
-def test_SR_001_unavailable_namespace_sandbox_prevents_start(scout_stack, tmp_path):
+def test_SR_001_unavailable_namespace_sandbox_prevents_start(scout_stack: ScoutStack, tmp_path: Path) -> None:
     override = tmp_path / 'default-seccomp.yaml'
     override.write_text('services:\n  browser:\n    security_opt: !override [no-new-privileges:true]\n')
     run = scout_stack.browser_run(compose_files=(*scout_stack.browser_compose_files, override))
@@ -38,11 +52,11 @@ def test_SR_001_unavailable_namespace_sandbox_prevents_start(scout_stack, tmp_pa
                       '--filter', 'label=com.docker.compose.project=' + scout_stack.project)
 
 
-def test_SR_019_public_http_https_tls_and_forbidden_main_redirects(fixture_web):
+def test_SR_019_public_http_https_tls_and_forbidden_main_redirects(fixture_web: WebFixture) -> None:
     assert_SR_019_public_http_https_tls_and_forbidden_main_redirects(fixture_web)
 
 
-def test_SR_019_dns_rebinding_rechecks_new_connections(fixture_web):
+def test_SR_019_dns_rebinding_rechecks_new_connections(fixture_web: WebFixture) -> None:
     stack, _, counts, baseline = fixture_web
     stack.browser_probe(IMPORT + """
 with Browser(config) as browser:
@@ -59,8 +73,6 @@ with Browser(config) as browser:
     assert counts()[stack.network['proxy_address']+':80'] == baseline[stack.network['proxy_address']+':80']
 
 
-def test_SR_002_background_http_websocket_cannot_control_cdp(fixture_web):
+def test_SR_002_background_http_websocket_cannot_control_cdp(fixture_web: WebFixture) -> None:
     'SR_019 also: background denial leaves allowed main document alive.'
     assert_SR_002_background_http_websocket_cannot_control_cdp(fixture_web)
-
-from tests.signal_scout.support.browser import assert_SR_001_native_chromium_sandbox_and_anonymous_identity, assert_SR_019_public_http_https_tls_and_forbidden_main_redirects, assert_SR_002_background_http_websocket_cannot_control_cdp

@@ -1,4 +1,3 @@
-
 import asyncio
 import importlib
 import socket
@@ -19,12 +18,12 @@ proxy = importlib.import_module("plugins.signal-scout.scout_runtime.network.prox
     "https://public.test/%", "https://%31%32%37.0.0.1/", "http://public.test/\x7f",
     'http://public".test/', 'http://public{.test/',
 ])
-def test_SR_019_raw_url_rejected_before_navigation(raw):
+def test_SR_019_raw_url_rejected_before_navigation(raw: str | None) -> None:
     with pytest.raises(ValueError, match="Invalid HTTP"):
         urls.validate_url(raw)
 
 
-def test_SR_019_input_validation_has_no_dns_or_ip_policy(monkeypatch):
+def test_SR_019_input_validation_has_no_dns_or_ip_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(socket, "getaddrinfo", lambda *_args, **_kw: pytest.fail("Input layer resolved DNS"))
     for raw in ("http://127.1/", "http://2130706433/", "https://[::1]/", "http://public.test:8080/",
                 "https://public.test/path?query=value#fragment"):
@@ -38,11 +37,11 @@ def test_SR_019_input_validation_has_no_dns_or_ip_policy(monkeypatch):
     "::", "::1", "::ffff:127.0.0.1", "64:ff9b::a00:1", "64:ff9b:1::a00:1", "100::1",
     "2001::1", "2001:db8::1", "2002:a00:1::", "3ffe::1", "3fff::1", "fc00::1", "fe80::1", "fec0::1", "ff02::1",
 ])
-def test_SR_019_proxy_denies_forbidden_address_classes(ip):
+def test_SR_019_proxy_denies_forbidden_address_classes(ip: str) -> None:
     assert not proxy.public_address(ip)
 
 
-def test_SR_019_proxy_public_addresses_and_destination_ports():
+def test_SR_019_proxy_public_addresses_and_destination_ports() -> None:
     for address in ("1.1.1.1", "93.184.216.34", "2606:4700:4700::1111"):
         assert proxy.public_address(address)
     for target in ("CONNECT public.test:80", "CONNECT public.test:8443", "CONNECT public.test:443/path",
@@ -54,19 +53,19 @@ def test_SR_019_proxy_public_addresses_and_destination_ports():
         assert proxy.parse_request(request)[2] in {80, 443}
 
 
-def test_SR_019_dns_failure_and_mixed_answers_connect_nowhere(monkeypatch):
-    async def scenario():
+def test_SR_019_dns_failure_and_mixed_answers_connect_nowhere(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scenario() -> None:
         loop = asyncio.get_running_loop()
-        async def cannot_connect(*_):
+        async def cannot_connect(*_: object) -> None:
             pytest.fail("Forbidden DNS answer reached connect")
         monkeypatch.setattr(loop, "sock_connect", cannot_connect)
-        async def mixed(*_args, **_kw):
+        async def mixed(*_args: object, **_kw: object) -> list[tuple[int, int, int, str, tuple[str, int]]]:
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 80))
                     for ip in ("1.1.1.1", "127.0.0.1")]
         monkeypatch.setattr(loop, "getaddrinfo", mixed)
         with pytest.raises(proxy.Denied, match="private_destination"):
             await proxy.connect_public("mixed.test", 80, {"dns_timeout": 1, "connect_timeout": 1})
-        async def failed(*_args, **_kw):
+        async def failed(*_args: object, **_kw: object) -> None:
             raise socket.gaierror("sensitive resolver error")
         monkeypatch.setattr(loop, "getaddrinfo", failed)
         with pytest.raises(proxy.Denied, match="^dns_failed$"):
@@ -74,7 +73,7 @@ def test_SR_019_dns_failure_and_mixed_answers_connect_nowhere(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_SR_001_launch_adapter_configures_anonymous_sandboxed_browser():
+def test_SR_001_launch_adapter_configures_anonymous_sandboxed_browser() -> None:
     chromium = importlib.import_module('plugins.signal-scout.scout_runtime.browser.chromium')
     settings = importlib.import_module('plugins.signal-scout.scout_runtime.settings')
     config = settings.load_settings(Path(__file__).resolve().parents[3] / 'docker/signal-scout/config.yaml')
@@ -90,28 +89,30 @@ def test_SR_001_launch_adapter_configures_anonymous_sandboxed_browser():
                                         '--disable-namespace')) for value in command)
 
 
-def test_SR_019_numeric_connection_pinned_and_peer_checked(monkeypatch):
-    async def scenario():
+def test_SR_019_numeric_connection_pinned_and_peer_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scenario() -> None:
         loop = asyncio.get_running_loop()
         resolutions = []
         connects = []
         class Connection:
             closed = False
             peer = ('1.1.1.1', 80)
-            def setblocking(self, _):
+            def setblocking(self, _: object) -> None:
                 pass
-            def getpeername(self):
+            def getpeername(self) -> tuple[str, int]:
                 return self.peer
-            def close(self):
+            def close(self) -> None:
                 self.closed = True
         connection = Connection()
-        async def resolve(host, port, **_):
+        async def resolve(
+            host: str, port: int, **_: object
+        ) -> list[tuple[int, int, int, str, tuple[str, int]]]:
             resolutions.append((host, port))
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('1.1.1.1', 80))]
-        async def connect(sock, target):
+        async def connect(sock: object, target: tuple[str, int]) -> None:
             assert sock is connection
             connects.append(target)
-        async def opened(**kwargs):
+        async def opened(**kwargs: object) -> tuple[str, str]:
             assert kwargs == {'sock': connection}
             return 'reader', 'writer'
         monkeypatch.setattr(loop, 'getaddrinfo', resolve)

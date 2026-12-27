@@ -1,8 +1,15 @@
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, cast
 
 from ._cdp import EVIDENCE_WORLD, _DocumentKey
 from ._errors import BrowserFailure, OwnershipFailure, RequestRevoked
 from .facts import Intent
+
+
+if TYPE_CHECKING:
+    from .mouse import View, Viewport
+    from .results import BrowserResult
+    from .session import BrowserSession, _Frame
 
 
 PAGE_OBSERVATION = object()
@@ -83,8 +90,8 @@ class PageObservation:
     png: bytes | None = None
     changes: tuple[str, ...] = ()
     note: str | None = None
-    failure: dict | None = None
-    viewport: dict | None = None
+    failure: "BrowserResult | None" = None
+    viewport: "Viewport | None" = None
 
 
 @dataclass(frozen=True)
@@ -101,7 +108,7 @@ class _Cursor:
     sequence: int
 
 
-def _read(session, root):
+def _read(session: "BrowserSession", root: "_Frame") -> tuple[str, int, list[tuple[int, str]], bool]:
     state = session._evaluate(root, 'globalThis.__scoutPageChanges?.()', intent=Intent.READ).get('value')
     if (not isinstance(state, dict) or not isinstance(state.get('id'), str) or not state['id']
             or type(state.get('blank')) is not bool):
@@ -113,17 +120,17 @@ def _read(session, root):
                 or record[0] != position or not isinstance(record[1], str) or len(record[1]) > 512
                 for position, record in enumerate(records, sequence - len(records) + 1))):
         raise BrowserFailure('Invalid selected page observations.')
-    return state['id'], sequence, records, state['blank']
+    return state['id'], sequence, [(number, text) for number, text in records], state['blank']
 
 
-def _root(session, target):
+def _root(session: "BrowserSession", target: str) -> "tuple[_DocumentKey, _Frame]":
     frames = session._frames(target, root_only=True).frames
     key = session._document_key(frames)
     return key, frames[key.frame]
 
 
-def enroll(session, root):
-    scripts = session._cdp._connection.observers
+def enroll(session: "BrowserSession", root: "_Frame") -> None:
+    scripts = session._transport.owned.observers
     if root.session not in scripts:
         session._command('Page.enable', session=root.session)
         session._command('Page.addScriptToEvaluateOnNewDocument', {
@@ -132,8 +139,8 @@ def enroll(session, root):
         scripts.add(root.session)
 
 
-def collect_page(session):
-    target = session._selected
+def collect_page(session: "BrowserSession") -> PageObservation | None:
+    target = session._target
     key, root = _root(session, target)
     enroll(session, root)
     identity, sequence, records, blank = _read(session, root)
@@ -178,5 +185,5 @@ def collect_page(session):
         session._view.verify(session, current=(final_key, final_root))
     session._page_cursor = _Cursor(document, sequence)
     if snapshot is not None or changes or note:
-        return PageObservation(snapshot, png, changes, note, viewport=session._view.public() if png else None)
+        return PageObservation(snapshot, png, changes, note, viewport=cast("View", session._view).public() if png else None)
     return None

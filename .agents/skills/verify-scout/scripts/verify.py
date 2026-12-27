@@ -2,6 +2,7 @@
 """Record existing Scout operator journeys without changing runtime behavior."""
 
 import argparse
+from collections.abc import Sequence
 import fcntl
 import hashlib
 import importlib.util
@@ -11,38 +12,86 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[4]
 COMPOSE = ["docker", "compose", "-f", str(ROOT / "docker/signal-scout/compose.yaml")]
-spec = importlib.util.spec_from_file_location("scout_verify_lifecycle", ROOT / "docker/signal-scout/browser_run.py")
-lifecycle = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(lifecycle)
+if TYPE_CHECKING:
+    import browser_run as lifecycle
+else:
+    spec = importlib.util.spec_from_file_location("scout_verify_lifecycle", ROOT / "docker/signal-scout/browser_run.py")
+    if spec is None or spec.loader is None:
+        raise ImportError("Could not load Scout browser lifecycle.")
+    lifecycle = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lifecycle)
 from environment import ScoutEnvironment
 
 
-def command(args, timeout=lifecycle.DOCKER_COMMAND_TIMEOUT):
+class Container(TypedDict):
+    id: str
+    service: str | None
+    running: bool
+    health: str | None
+    image: str
+    ports: dict[str, list[dict[str, str]]]
+
+
+class Preflight(TypedDict):
+    ok: bool
+    project: str
+    images: dict[str, str]
+    containers: list[Container]
+    helpers_needing_start: list[str]
+    provider_auth_checked: bool
+    provider_auth_required: bool
+
+
+class Provenance(TypedDict):
+    git_head: str
+    tracked_diff_sha256: str
+    host_source_sha256: dict[str, str]
+
+
+class _Receipt(Provenance):
+    feature: str
+    entry_point: str
+    command: list[str]
+    images: dict[str, str]
+    before: list[Container]
+    original_volumes: list[str]
+    exit_code: NotRequired[int]
+    result: NotRequired[dict[str, object]]
+    elapsed_seconds: NotRequired[float]
+    after: NotRequired[list[Container]]
+    cleanup_checks: NotRequired[dict[str, bool]]
+    stopped_helper_ids: NotRequired[list[str]]
+    verified: NotRequired[bool]
+    failure: NotRequired[str | None]
+
+
+def command(args: Sequence[str], timeout: float = lifecycle.DOCKER_COMMAND_TIMEOUT) -> str:
     return lifecycle.checked(args, timeout=timeout)
 
 
-def inventory(project):
+def inventory(project: str) -> list[Container]:
     identifiers = command(["docker", "ps", "-aq", "--no-trunc", "--filter",
                            "label=com.docker.compose.project=" + project]).splitlines()
     if not identifiers:
         return []
-    records = json.loads(command(["docker", "inspect", *identifiers]))
+    records: list[lifecycle.ContainerInfo] = json.loads(command(["docker", "inspect", *identifiers]))
     return [{"id": item["Id"], "service": item["Config"]["Labels"].get("com.docker.compose.service"),
              "running": item["State"]["Running"], "health": item["State"].get("Health", {}).get("Status"),
              "image": item["Image"], "ports": item["HostConfig"].get("PortBindings") or {}}
             for item in records]
 
 
-def volumes(project):
+def volumes(project: str) -> list[str]:
     return sorted(command(["docker", "volume", "ls", "-q", "--filter",
                            "label=com.docker.compose.project=" + project]).splitlines())
 
 
-def check_locks(environment, *, own_test_lock=False):
+def check_locks(environment: ScoutEnvironment, *, own_test_lock: bool = False) -> None:
     paths = [Path(tempfile.gettempdir()) / (environment.project + ".browser.lock")]
     if not own_test_lock:
         paths.append(environment.test_lock)
@@ -52,7 +101,7 @@ def check_locks(environment, *, own_test_lock=False):
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-def doctor(environment=None, *, own_test_lock=False):
+def doctor(environment: ScoutEnvironment | None = None, *, own_test_lock: bool = False) -> Preflight:
     environment = environment or ScoutEnvironment.default()
     if environment.worker_id:
         environment.check_networks()
@@ -78,7 +127,7 @@ def doctor(environment=None, *, own_test_lock=False):
             "provider_auth_checked": False, "provider_auth_required": False}
 
 
-def provenance(root=ROOT):
+def provenance(root: Path = ROOT) -> Provenance:
     names = command(["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard", "--",
                      "docker/signal-scout", "plugins/signal-scout", "tests/signal_scout",
                      "scripts/run_tests.sh", "scripts/run_tests_parallel.py",
@@ -90,11 +139,11 @@ def provenance(root=ROOT):
             "tracked_diff_sha256": hashlib.sha256(diff).hexdigest(), "host_source_sha256": hashes}
 
 
-def save(path, value):
+def save(path: Path, value: Preflight | _Receipt) -> None:
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
 
 
-def prove(args, environment):
+def prove(args: argparse.Namespace, environment: ScoutEnvironment) -> int:
     root = environment.source_root
     directory = args.evidence_dir.resolve() if args.evidence_dir else Path(tempfile.mkdtemp(prefix="scout-verification-"))
     directory.mkdir(parents=True, exist_ok=True)
@@ -114,9 +163,11 @@ def prove(args, environment):
         operation = ([str(python), str(root / "docker/signal-scout/browser_smoke.py"),
                       *(["--environment", str(environment.path)] if environment.path else []), args.url]
                      if args.action == "smoke" else environment.compose + ["run", "--rm", "--no-deps", "-T", "scout", "status"])
-        receipt = {"feature": "browser-smoke" if args.action == "smoke" else "runtime-status",
-                   "entry_point": "operator-cli", "command": operation, "images": preflight["images"],
-                   "before": before, "original_volumes": original_volumes, **provenance(root)}
+        receipt: _Receipt = {
+            "feature": "browser-smoke" if args.action == "smoke" else "runtime-status",
+            "entry_point": "operator-cli", "command": operation, "images": preflight["images"],
+            "before": before, "original_volumes": original_volumes, **provenance(root),
+        }
         save(directory / "receipt.json", receipt)
         started = time.monotonic()
         failure = None
@@ -168,7 +219,7 @@ def prove(args, environment):
         return 0 if receipt["verified"] else 1
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("doctor", "status", "smoke"))
     parser.add_argument("--environment", type=Path, help="Prepared worker environment.")

@@ -8,6 +8,7 @@
 | --- | --- |
 | `owner.py` | `Browser`, startup, native operator commands, cached `session()`, cleanup |
 | `session.py` | `BrowserSession.dispatch()` and `close()`, selected page, exact refs, frame scans, focus, native effects, observations, terminal state |
+| [`results.py`](results.py) | What Scout returns after a browser action, including status, page data, errors and recovery details |
 | `request.py` | Closed request grammar and sanitized format rules |
 | `mouse.py` | Binds vision actions to a viewport screenshot, converts PNG pixels to browser coordinates and tracks the held mouse button |
 | `observation.py` | Captures the selected document and delivers the navigation image and later page changes |
@@ -19,6 +20,7 @@
 | `_errors.py` | Ordinary rejection and required inspection-failure classes |
 | `_geometry.py` | Pure polygon clipping and coordinate projection |
 | `_cdp.py` | Private CDP transport, command acknowledgment, document observation |
+| [`cdp_types.py`](cdp_types.py) | The fields Chromium sends in Chrome DevTools Protocol (CDP) replies and events |
 | `chromium.py` | Owned Chromium child/profile/listener, initial window sizing, relay |
 | `control.py` | Exact host/port/browser UUID endpoint validation and non-redirecting discovery |
 | `wayland.py` | Validated local WSLg socket grant, fixed container endpoint and private child display environment |

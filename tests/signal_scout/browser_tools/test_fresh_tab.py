@@ -1,34 +1,49 @@
+from __future__ import annotations
+
 import importlib
 import json
 import threading
+from collections.abc import Iterator
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, TypeAlias
 
 import pytest
 
 from tests.signal_scout.support.unit_browser import cdp_module
+
+if TYPE_CHECKING:
+    from scout_runtime.browser.lifetime import RequestAuthority, _RequestBrowser
+    from scout_runtime.browser.owner import Browser
+    from scout_runtime.browser.session import BrowserSession
+
+    from tests.signal_scout.support.model import JsonObject
+    from tests.signal_scout.support.unit_browser import BrowserBoundary
+
+    Renderer: TypeAlias = tuple[BrowserSession, "Chromium"]
+    OwnedRenderer: TypeAlias = tuple[BrowserSession, "Chromium", SimpleNamespace]
 
 lifetime = importlib.import_module('plugins.signal-scout.scout_runtime.browser.lifetime')
 mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
 
 
 class Chromium:
-    def __init__(self):
+    def __init__(self) -> None:
         self.pages = {'owned-page': 'https://public.test/'}
         self.commands = []
         self.connections = []
         self.events = []
         self.activation_events = []
-        self.missing = []
+        self.missing: list[tuple[str | None, str, str | None]] = []
         self.marker = True
         self.create_error = None
         self.protocol_failure = None
 
-    def connect(self, *_, **__):
+    def connect(self, *_: object, **__: object) -> SimpleNamespace:
         pending = []
         wire = SimpleNamespace(closed=False, pending=pending)
         self.connections.append(wire)
 
-        def send(raw):
+        def send(raw: str) -> None:
             packet = json.loads(raw)
             method, params = packet['method'], packet['params']
             session = packet.get('sessionId')
@@ -53,18 +68,18 @@ class Chromium:
             reply = self.reply(tab, method, params)
             pending.append({'id': packet['id'], 'sessionId': session, 'result': reply})
 
-        def recv(**_):
+        def recv(**_: object) -> str:
             if not pending:
                 raise TimeoutError('Missing renderer reply.')
             return json.dumps(pending.pop(0))
 
-        def close():
+        def close() -> None:
             wire.closed = True
 
         wire.send, wire.recv, wire.close_socket, wire.close = send, recv, close, close
         return wire
 
-    def reply(self, tab, method, params):
+    def reply(self, tab: str, method: str, params: JsonObject) -> JsonObject:
         if method == 'Target.getTargets':
             return {'targetInfos': [{'targetId': key, 'type': 'page', 'url': url, 'title': ''}
                                     for key, url in self.pages.items()]}
@@ -100,14 +115,14 @@ class Chromium:
             return {'nodes': [{'frameId': params['frameId'], 'nodeId': '1', 'role': {'value': 'RootWebArea'}}]}
         return {}
 
-    def effects(self):
+    def effects(self) -> list[tuple[str, JsonObject]]:
         return [(method, params) for _, method, params in self.commands
                 if method in {'Target.createTarget', 'Target.activateTarget', 'Target.closeTarget',
                               'Page.navigate', 'Page.reload'} or method.startswith('Input.')]
 
 
 @pytest.fixture
-def renderer(boundary, monkeypatch):
+def renderer(boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch) -> Iterator[Renderer]:
     gate = boundary.session
     del gate._execute, gate._tabs, gate._snapshot, gate._run
     gate._cdp = None
@@ -127,10 +142,12 @@ CLOSE = ('Target.closeTarget', {'targetId': 'fresh'})
 
 @pytest.mark.parametrize('events', [[], [CRASH, CRASH],
     [{'method': 'Target.targetCrashed', 'params': {'targetId': 'owned-page'}}]])
-def test_BR_003_AG_004_AG_010_acknowledged_navigate_recovers_without_replay(renderer, events):
+def test_BR_003_AG_004_AG_010_acknowledged_navigate_recovers_without_replay(
+    renderer: Renderer, monkeypatch: pytest.MonkeyPatch, events: list[JsonObject]
+) -> None:
     gate, chrome = renderer
-    gate._refs['@s1'] = SimpleNamespace(tab='owned-page')
-    gate._page_cursor = object()
+    monkeypatch.setitem(gate._refs, '@s1', SimpleNamespace(tab='owned-page'))
+    monkeypatch.setattr(gate, "_page_cursor", object())
     chrome.events = list(events)
     chrome.missing = [('owned-page', 'Page.createIsolatedWorld', 'root'), ROOT]
     url = 'https://public.test/third-source'
@@ -151,7 +168,7 @@ def test_BR_003_AG_004_AG_010_acknowledged_navigate_recovers_without_replay(rend
     assert gate.request({'action': 'snapshot', 'args': {}})['data']['target_id'] == 'fresh'
 
 
-def test_AG_004_AG_010_live_document_after_one_timeout_keeps_selection(renderer):
+def test_AG_004_AG_010_live_document_after_one_timeout_keeps_selection(renderer: Renderer) -> None:
     gate, chrome = renderer
     chrome.missing = [ROOT]
     chrome.events = [{'method': 'Inspector.targetCrashed', 'sessionId': 'foreign'},
@@ -169,7 +186,9 @@ def test_AG_004_AG_010_live_document_after_one_timeout_keeps_selection(renderer)
     (ROOT, [{'method': 'Page.javascriptDialogOpening', 'sessionId': 'session-owned-page'}]),
     (ROOT, [CRASH, {'method': 'Target.detachedFromTarget', 'params': {'sessionId': 'session-owned-page'}}]),
 ])
-def test_AG_004_AG_010_unrelated_timeout_is_not_a_page_crash(renderer, missing, events):
+def test_AG_004_AG_010_unrelated_timeout_is_not_a_page_crash(
+    renderer: Renderer, missing: tuple[str, str, str | None], events: list[JsonObject]
+) -> None:
     gate, chrome = renderer
     chrome.missing = [missing, ROOT]
     chrome.events = list(events)
@@ -180,14 +199,14 @@ def test_AG_004_AG_010_unrelated_timeout_is_not_a_page_crash(renderer, missing, 
 
 
 @pytest.fixture
-def owned(renderer):
+def owned(renderer: Renderer, monkeypatch: pytest.MonkeyPatch) -> OwnedRenderer:
     gate, chrome = renderer
     browser = gate._browser
     browser.settings['scout_recovery']['restart_attempts'] = 3
     host = SimpleNamespace(status='ready', reason=None, pending=False, restarts=[], limit=2, lose_reply=False,
                            endpoint=browser.endpoint, generation=1)
 
-    def request(operation, generation, authority, timeout):
+    def request(operation: str, generation: int, authority: RequestAuthority, timeout: float) -> JsonObject:
         authority.check()
         if operation == 'restart':
             host.restarts.append(generation)
@@ -199,12 +218,12 @@ def owned(renderer):
                 'owned': SimpleNamespace(generation=host.generation, endpoint=host.endpoint),
                 'budget': {'pending': host.pending, 'remaining_replacements': host.limit - len(host.restarts)}}
 
-    def accept(replacement):
+    def accept(replacement: Browser) -> None:
         browser.endpoint, browser.generation = replacement.endpoint, replacement.generation
         browser.sandbox_status = replacement.sandbox_status
 
-    browser.accept_replacement = accept
-    browser.recovery = host
+    monkeypatch.setattr(browser, "accept_replacement", accept)
+    monkeypatch.setattr(browser, "recovery", host)
     host.request = request
     return gate, chrome, host
 
@@ -213,7 +232,9 @@ FRESH_ROOT = ('fresh', 'Page.getFrameTree', None)
 
 
 @pytest.mark.parametrize('failure', ['host', 'fresh', 'create', 'lost_reply'])
-def test_BR_003_AG_010_SR_005_unusable_browser_gets_one_verified_replacement(owned, failure):
+def test_BR_003_AG_010_SR_005_unusable_browser_gets_one_verified_replacement(
+    owned: OwnedRenderer, failure: str
+) -> None:
     gate, chrome, host = owned
     if failure == 'host':
         host.status = 'unavailable'
@@ -230,12 +251,13 @@ def test_BR_003_AG_010_SR_005_unusable_browser_gets_one_verified_replacement(own
     assert data['recovery']['kind'] == 'restarted' and data['recovery']['session_state_lost']
     assert data['recovery']['action_replayed'] is False
     assert data['triage']['browser_use'] == 'ready' and data['triage']['operational_failure']
+    assert gate._browser.sandbox_status is not None
     assert data['target_id'] == 'new' and 'Seccomp-BPF sandbox Yes' in gate._browser.sandbox_status
     assert gate.request({'action': 'snapshot', 'args': {}})['data']['target_id'] == 'new'
 
 
 @pytest.mark.parametrize('denied', ['permission', 'strategy', 'replacements'])
-def test_BR_003_AG_010_unusable_browser_respects_replacement_limits(owned, denied):
+def test_BR_003_AG_010_unusable_browser_respects_replacement_limits(owned: OwnedRenderer, denied: str) -> None:
     gate, chrome, host = owned
     policy = gate._browser.settings['scout_recovery']
     if denied == 'permission':
@@ -253,7 +275,9 @@ def test_BR_003_AG_010_unusable_browser_respects_replacement_limits(owned, denie
 
 @pytest.mark.parametrize('reason', ['sibling', 'slow_sibling', 'crash_error', 'no_permission', 'marker',
                                     'ambiguous', 'refused', 'read_error'])
-def test_BR_003_AG_004_AG_010_inconclusive_or_usable_browser_stays_owned(owned, reason):
+def test_BR_003_AG_004_AG_010_inconclusive_or_usable_browser_stays_owned(
+    owned: OwnedRenderer, reason: str
+) -> None:
     gate, chrome, host = owned
     chrome.missing = [ROOT, ROOT]
     expected = [CREATE, CLOSE]
@@ -285,6 +309,7 @@ def test_BR_003_AG_004_AG_010_inconclusive_or_usable_browser_stays_owned(owned, 
     assert host.restarts == [] and gate._selected == 'owned-page'
     assert chrome.effects() == expected
     page = gate.take_page_observation()
+    assert page is not None
     assert page.note and page.failure is None and control.failures == 1
     if 'sibling' in chrome.pages:
         switched = gate.request({'action': 'switch_tab', 'args': {'target_id': 'sibling'}})
@@ -295,7 +320,9 @@ def test_BR_003_AG_004_AG_010_inconclusive_or_usable_browser_stays_owned(owned, 
     ('unavailable', None, True, 1), ('unavailable', 'closing', False, 1),
     ('unavailable', None, False, 2), ('busy', 'repair_in_progress', True, 1),
     ('failed', 'repair_failed', False, 1)])
-def test_AG_010_SR_005_no_replacement_from_ambiguous_owner_status(owned, status, reason, pending, generation):
+def test_AG_010_SR_005_no_replacement_from_ambiguous_owner_status(
+    owned: OwnedRenderer, status: str, reason: str | None, pending: bool, generation: int
+) -> None:
     gate, chrome, host = owned
     host.status, host.reason, host.pending, host.generation = status, reason, pending, generation
     result = gate.request({'action': 'snapshot', 'args': {}})
@@ -304,13 +331,15 @@ def test_AG_010_SR_005_no_replacement_from_ambiguous_owner_status(owned, status,
 
 
 @pytest.mark.parametrize('lost_during', ['observation', 'navigation', 'ownership_change'])
-def test_BR_003_AG_010_SR_005_verify_exact_owner_loss_after_failed_reconnect(owned, monkeypatch, lost_during):
+def test_BR_003_AG_010_SR_005_verify_exact_owner_loss_after_failed_reconnect(
+    owned: OwnedRenderer, monkeypatch: pytest.MonkeyPatch, lost_during: str
+) -> None:
     gate, chrome, host = owned
     reply = chrome.reply
     connect = chrome.connect
     url = 'https://public.test/third-source'
 
-    def losing_control(tab, method, params):
+    def losing_control(tab: str, method: str, params: JsonObject) -> JsonObject:
         if tab == 'owned-page' and method == ('Page.navigate' if lost_during == 'navigation' else 'Page.getFrameTree'):
             if lost_during == 'ownership_change':
                 host.endpoint = 'ws://wrong-owner'
@@ -319,7 +348,7 @@ def test_BR_003_AG_010_SR_005_verify_exact_owner_loss_after_failed_reconnect(own
             raise OSError('Owned browser exited.')
         return reply(tab, method, params)
 
-    def open_browser(*args, **kwargs):
+    def open_browser(*args: object, **kwargs: object) -> SimpleNamespace:
         if host.status == 'unavailable' or host.endpoint == 'ws://wrong-owner':
             raise OSError('Connection refused.')
         return connect(*args, **kwargs)
@@ -342,7 +371,9 @@ def test_BR_003_AG_010_SR_005_verify_exact_owner_loss_after_failed_reconnect(own
         assert data['triage']['browser_use'] == 'unavailable'
 
 
-def test_AG_004_AG_010_recovered_root_supersedes_queued_crash_before_child_timeout(owned):
+def test_AG_004_AG_010_recovered_root_supersedes_queued_crash_before_child_timeout(
+    owned: OwnedRenderer,
+) -> None:
     gate, chrome, host = owned
     assert gate.request({'action': 'snapshot', 'args': {}})['status'] == 'success'
     chrome.connections[0].pending.append(CRASH)
@@ -352,11 +383,13 @@ def test_AG_004_AG_010_recovered_root_supersedes_queued_crash_before_child_timeo
     assert host.restarts == chrome.effects() == [] and gate._selected == 'owned-page'
 
 
-def test_BR_003_AG_010_refuse_probe_activation_and_cleanup_after_ownership_loss(owned, monkeypatch):
+def test_BR_003_AG_010_refuse_probe_activation_and_cleanup_after_ownership_loss(
+    owned: OwnedRenderer, monkeypatch: pytest.MonkeyPatch
+) -> None:
     gate, chrome, host = owned
     chrome.missing = [ROOT, ROOT]
 
-    def verify(self):
+    def verify(self: _RequestBrowser) -> None:
         if 'fresh' in chrome.pages:
             raise lifetime.OwnershipFailure('Endpoint changed.')
 
@@ -367,13 +400,15 @@ def test_BR_003_AG_010_refuse_probe_activation_and_cleanup_after_ownership_loss(
     assert gate._selected == 'owned-page'
 
 
-def test_BR_003_AG_010_abandoned_probe_cannot_select_or_close_late_target(owned, monkeypatch):
+def test_BR_003_AG_010_abandoned_probe_cannot_select_or_close_late_target(
+    owned: OwnedRenderer, monkeypatch: pytest.MonkeyPatch
+) -> None:
     gate, chrome, host = owned
     chrome.missing = [ROOT, ROOT]
     creating, release = threading.Event(), threading.Event()
     reply = chrome.reply
 
-    def park(tab, method, params):
+    def park(tab: str, method: str, params: JsonObject) -> JsonObject:
         result = reply(tab, method, params)
         if method == 'Target.createTarget':
             creating.set()
@@ -386,6 +421,7 @@ def test_BR_003_AG_010_abandoned_probe_cannot_select_or_close_late_target(owned,
     thread.start()
     try:
         assert creating.wait(5)
+        assert thread.ident is not None
         gate.abandon(thread.ident, 'cancelled')
         current = gate.request({'action': 'snapshot', 'args': {}})
         assert current['status'] == 'success' and current['data']['target_id'] == 'owned-page'
@@ -398,7 +434,9 @@ def test_BR_003_AG_010_abandoned_probe_cannot_select_or_close_late_target(owned,
 
 
 @pytest.mark.parametrize('eligible', [True, False])
-def test_BR_003_AG_010_passive_observation_never_restarts_or_charges_twice(owned, eligible):
+def test_BR_003_AG_010_passive_observation_never_restarts_or_charges_twice(
+    owned: OwnedRenderer, eligible: bool
+) -> None:
     gate, chrome, host = owned
     if not eligible:
         gate._permissions['restart'] = 'blocked'
@@ -406,6 +444,7 @@ def test_BR_003_AG_010_passive_observation_never_restarts_or_charges_twice(owned
     host.status = 'unavailable'
     control = mission.MissionControl(gate._browser.settings['scout_mission'])
     page = gate.take_page_observation()
+    assert page is not None
     assert page.note and host.restarts == chrome.effects() == []
     if eligible:
         assert page.failure is None
@@ -423,7 +462,9 @@ def test_BR_003_AG_010_passive_observation_never_restarts_or_charges_twice(owned
 @pytest.mark.parametrize('event', [
     {'method': 'Inspector.targetCrashed', 'sessionId': 'session-fresh'},
     {'method': 'Target.detachedFromTarget', 'params': {'sessionId': 'session-fresh'}}])
-def test_AG_004_AG_010_renderer_lost_during_activation_is_not_published(owned, event):
+def test_AG_004_AG_010_renderer_lost_during_activation_is_not_published(
+    owned: OwnedRenderer, event: JsonObject
+) -> None:
     gate, chrome, host = owned
     chrome.missing = [ROOT, ROOT]
     chrome.activation_events = [event]
@@ -434,7 +475,7 @@ def test_AG_004_AG_010_renderer_lost_during_activation_is_not_published(owned, e
 
 
 @pytest.mark.parametrize('method', ['Runtime.evaluate', 'DOM.describeNode'])
-def test_AG_010_second_root_document_reply_missing_opens_one_tab(owned, method):
+def test_AG_010_second_root_document_reply_missing_opens_one_tab(owned: OwnedRenderer, method: str) -> None:
     gate, chrome, host = owned
     chrome.missing = [ROOT, ('owned-page', method, None)]
     result = gate.request({'action': 'snapshot', 'args': {}})
@@ -444,11 +485,13 @@ def test_AG_010_second_root_document_reply_missing_opens_one_tab(owned, method):
 
 
 @pytest.mark.parametrize('fault', [TimeoutError, lifetime.OwnershipFailure])
-def test_AG_010_SR_005_transient_failure_allows_explicit_verified_adoption(owned, monkeypatch, fault):
+def test_AG_010_SR_005_transient_failure_allows_explicit_verified_adoption(
+    owned: OwnedRenderer, monkeypatch: pytest.MonkeyPatch, fault: type[Exception]
+) -> None:
     gate, chrome, host = owned
     host.status = 'unavailable'
 
-    def fail(*args, **kwargs):
+    def fail(*args: object, **kwargs: object) -> None:
         raise fault('Replacement connection failed.')
 
     with monkeypatch.context() as block:
@@ -466,12 +509,14 @@ def test_AG_010_SR_005_transient_failure_allows_explicit_verified_adoption(owned
 
 
 @pytest.mark.parametrize('transient', [True, False])
-def test_AG_010_SR_005_last_admission_allows_one_verification_retry(owned, monkeypatch, transient):
+def test_AG_010_SR_005_last_admission_allows_one_verification_retry(
+    owned: OwnedRenderer, monkeypatch: pytest.MonkeyPatch, transient: bool
+) -> None:
     gate, chrome, host = owned
     host.status, host.limit = 'unavailable', 1
     connections = []
 
-    def connect(endpoint, **kwargs):
+    def connect(endpoint: str, **kwargs: object) -> SimpleNamespace:
         connections.append(endpoint)
         if len(connections) == 1 or not transient:
             raise TimeoutError('Replacement handshake timed out.')

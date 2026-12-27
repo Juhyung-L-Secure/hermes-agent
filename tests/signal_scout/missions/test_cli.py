@@ -1,20 +1,30 @@
+from __future__ import annotations
+
 import fcntl
 import importlib
 import io
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
 import threading
 import uuid
+from pathlib import Path
+from types import ModuleType
+from typing import TYPE_CHECKING, TextIO
 from unittest.mock import Mock
 
 import pytest
 import yaml
 
-from tests.signal_scout.support.model import FakeSession, dispatch
 from tests.signal_scout.support.diagnostics import isolated
+from tests.signal_scout.support.model import FakeSession, dispatch
+
+if TYPE_CHECKING:
+    from browser_run import BrowserRun
+    from signal_scout.missions.console import NetworkCursor
+
+    from tests.signal_scout.support.model import JsonObject
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "docker/signal-scout"))
@@ -35,12 +45,14 @@ runtime = importlib.import_module("plugins.signal-scout.scout_runtime.runtime_lo
     ({"completed": True, "final_response": None}, 1),
     ({}, 1),
 ])
-def test_MI_035_native_outcome_requires_complete_nonempty_answer(value, expected):
+def test_MI_035_native_outcome_requires_complete_nonempty_answer(value: JsonObject, expected: int) -> None:
     assert mission.MissionOutcome.from_native(value) == expected
 
 
 @pytest.mark.parametrize("text", ["", " \n\t"])
-def test_MI_032_invalid_request_fails_before_docker(monkeypatch, capsys, text):
+def test_MI_032_invalid_request_fails_before_docker(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], text: str
+) -> None:
     monkeypatch.setattr(host, "BrowserRun", lambda *_args, **_kwargs: pytest.fail("Invalid request reached Docker"))
     with pytest.raises(SystemExit) as exit:
         host.main(["--config", str(ROOT / "docker/signal-scout/config.yaml"), text])
@@ -48,13 +60,17 @@ def test_MI_032_invalid_request_fails_before_docker(monkeypatch, capsys, text):
     assert "Research request must be nonempty." in capsys.readouterr().err
 
 
-def test_MI_032_full_native_skill_preload_and_disabled_failure(native_plugin, plugin_home, monkeypatch):
+def test_MI_032_full_native_skill_preload_and_disabled_failure(
+    native_plugin: ModuleType, plugin_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from agent.skill_commands import build_preloaded_skills_prompt
 
     prompt, loaded, missing = build_preloaded_skills_prompt(["signal-scout:browser-research"])
     assert loaded == ["signal-scout:browser-research"] and missing == []
     from hermes_cli.plugins import get_plugin_manager
-    owner = get_plugin_manager()._plugins['signal-scout'].module.research_context.ResearchContext()
+    plugin = get_plugin_manager()._plugins['signal-scout'].module
+    assert plugin is not None
+    owner = plugin.research_context.ResearchContext()
     assert owner._good.guide == prompt
     assert owner.action_reference == native_plugin.load_action_reference()
     path = plugin_home / "config.yaml"
@@ -70,7 +86,9 @@ def test_MI_032_full_native_skill_preload_and_disabled_failure(native_plugin, pl
 
 
 @pytest.mark.parametrize("fault", ["missing", "unreadable", "empty"])
-def test_MI_032_BR_006_missing_reference_prevents_provider_and_inference(native_plugin, monkeypatch, tmp_path, fault):
+def test_MI_032_BR_006_missing_reference_prevents_provider_and_inference(
+    native_plugin: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str
+) -> None:
     import hermes_cli.runtime_provider
     import run_agent
 
@@ -81,7 +99,7 @@ def test_MI_032_BR_006_missing_reference_prevents_provider_and_inference(native_
         path.write_text(" \n" if fault == "empty" else "Required guidance.")
     if fault == "unreadable":
         original = Path.read_text
-        def read(current, *args, **kwargs):
+        def read(current: Path, *args: str | None, **kwargs: str | None) -> str:
             if current == path:
                 raise PermissionError("private-file-poison")
             return original(current, *args, **kwargs)
@@ -93,7 +111,9 @@ def test_MI_032_BR_006_missing_reference_prevents_provider_and_inference(native_
         runner.research(mission.MissionRequest("Research rice."), {}, None)
 
 
-def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(native_plugin, monkeypatch, tmp_path):
+def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(
+    native_plugin: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     from contextlib import nullcontext
     from types import SimpleNamespace
     from hermes_cli.plugins import get_plugin_manager
@@ -112,7 +132,9 @@ def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(na
     result = {"status":"rejected", "reason":"args for click must contain exactly: ref.", "execution_started":False,
               "data":{"error":{"kind":"request_format","code":"args_fields","field":"args"}}}
     gate = FakeSession(result)
-    review = get_plugin_manager()._plugins['signal-scout'].module.research_context.review
+    plugin = get_plugin_manager()._plugins['signal-scout'].module
+    assert plugin is not None
+    review = plugin.research_context.review
     monkeypatch.setattr(review, 'review', lambda *_a, **_kw: review.Partial('rice', 'Source blocked.'))
     captured = {}
     monkeypatch.setattr(hermes_cli.runtime_provider, "resolve_runtime_provider", lambda **_: {
@@ -122,16 +144,18 @@ def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(na
     class Agent:
         session_id = 'fixture-agent'
         run_budget_seconds = None
-        def __init__(self, *, enabled_toolsets, **kwargs):
+        def __init__(self, *, enabled_toolsets: list[str], **kwargs: object) -> None:
             definitions = get_tool_definitions(enabled_toolsets=enabled_toolsets, quiet_mode=True)
             self.tools = definitions
             self.valid_tool_names = {tool["function"]["name"] for tool in definitions}
             captured["agent"] = self
             self._todo_store = TodoStore()
             reference_path.unlink()
-        def interrupt(self, **kwargs):
+        def interrupt(self, **kwargs: object) -> None:
             pytest.fail("Format rejection stopped mission")
-        def run_conversation(self, text, *, system_message, conversation_history):
+        def run_conversation(
+            self, text: str, *, system_message: str, conversation_history: list[JsonObject] | None
+        ) -> JsonObject:
             from hermes_cli.middleware import run_llm_execution_middleware
             captured["text"] = text
             captured['role'] = system_message
@@ -141,7 +165,7 @@ def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(na
                 session_id=self.session_id, api_request_id='startup')
             captured["feedback"] = json.loads(dispatch({"action":"click","args":{}}))
             return {"completed":True,"final_response":"Fixture answer."}
-        def close(self):
+        def close(self) -> None:
             captured["closed"] = True
     monkeypatch.setattr(run_agent, "AIAgent", Agent)
     with console_module.MissionConsole(config, stream=io.StringIO()) as console:
@@ -164,7 +188,7 @@ def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(na
         "browser_scout", "scout_report_blocker", "todo_list", "skills_list", "skill_view"}
 
 
-def test_MI_034_native_console_preserves_saved_handlers_levels_redaction_and_traceback(tmp_path):
+def test_MI_034_native_console_preserves_saved_handlers_levels_redaction_and_traceback(tmp_path: Path) -> None:
     result = isolated(tmp_path, r'''
         import importlib, io, logging, os, sys, yaml
         from pathlib import Path
@@ -205,7 +229,7 @@ def test_MI_034_native_console_preserves_saved_handlers_levels_redaction_and_tra
     assert result.stdout.strip() == "native-console-contract-verified"
 
 
-def test_MI_034_network_cursor_current_only_append_replace_truncate_and_late_create(tmp_path):
+def test_MI_034_network_cursor_current_only_append_replace_truncate_and_late_create(tmp_path: Path) -> None:
     path = tmp_path / "proxy.log"
     path.write_text("previous-run\n")
     stream = io.StringIO()
@@ -226,7 +250,7 @@ def test_MI_034_network_cursor_current_only_append_replace_truncate_and_late_cre
     assert stream.getvalue() == "current\nTraceback detail\nreplacement\nshort\nnew-file\n"
 
 
-def bare_run(monkeypatch):
+def bare_run(monkeypatch: pytest.MonkeyPatch) -> BrowserRun:
     run = lifecycle.BrowserRun.__new__(lifecycle.BrowserRun)
     run.config = yaml.safe_load((ROOT / "docker/signal-scout/config.yaml").read_text())
     run.project = "scout-unit-" + uuid.uuid4().hex
@@ -242,7 +266,9 @@ def bare_run(monkeypatch):
     return run
 
 
-def test_MI_035_lock_rejects_second_owner_without_reading_or_restoring_helpers(monkeypatch):
+def test_MI_035_lock_rejects_second_owner_without_reading_or_restoring_helpers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     run = bare_run(monkeypatch)
     path = Path(tempfile.gettempdir()) / (run.project + ".browser.lock")
     with path.open("w") as lock:
@@ -256,12 +282,14 @@ def test_MI_035_lock_rejects_second_owner_without_reading_or_restoring_helpers(m
 
 @pytest.mark.parametrize("existing", ["browser", "scout"])
 @pytest.mark.parametrize('restore_helpers', [True, False])
-def test_MI_035_existing_resource_rejection_never_changes_helpers(monkeypatch, existing, restore_helpers):
+def test_MI_035_existing_resource_rejection_never_changes_helpers(
+    monkeypatch: pytest.MonkeyPatch, existing: str, restore_helpers: bool
+) -> None:
     run = bare_run(monkeypatch)
     run.restore_helpers = restore_helpers
     calls = []
 
-    def checked(command, **_kwargs):
+    def checked(command: list[str], **_kwargs: object) -> str:
         calls.append(command)
         if command[:3] == ["docker", "ps", "-aq"]:
             return "existing" if "label=com.docker.compose.service=" + existing in command else ""
@@ -273,15 +301,15 @@ def test_MI_035_existing_resource_rejection_never_changes_helpers(monkeypatch, e
     assert len(calls) == (1 if existing == "browser" else 2)
 
 
-def test_MI_035_partial_helper_start_restores_state_before_unlock(monkeypatch):
+def test_MI_035_partial_helper_start_restores_state_before_unlock(monkeypatch: pytest.MonkeyPatch) -> None:
     run = bare_run(monkeypatch)
     state = {"firewall": False, "proxy": True}
     events = []
 
-    def info(service):
+    def info(service: str) -> JsonObject:
         return {"Id": service * 8, "State": {"Running": state[service]}}
 
-    def checked(command, **_kwargs):
+    def checked(command: list[str], **_kwargs: object) -> str:
         if command[:3] == ["docker", "ps", "-aq"]:
             return ""
         if command[:3] == ["docker", "stop", "-t"]:
@@ -292,7 +320,7 @@ def test_MI_035_partial_helper_start_restores_state_before_unlock(monkeypatch):
             return ""
         pytest.fail(str(command))
 
-    def start():
+    def start() -> None:
         state["firewall"] = True
         raise RuntimeError("Partial helper startup failed")
 
@@ -308,7 +336,9 @@ def test_MI_035_partial_helper_start_restores_state_before_unlock(monkeypatch):
 @pytest.mark.parametrize("running,exit_code,cleanup_failed,expected", [
     (False, 0, False, 0), (False, 1, False, 1), (True, 0, False, 1), (False, 0, True, 1),
 ])
-def test_MI_035_attach_status_cannot_override_native_exit_or_cleanup(monkeypatch, running, exit_code, cleanup_failed, expected):
+def test_MI_035_attach_status_cannot_override_native_exit_or_cleanup(
+    monkeypatch: pytest.MonkeyPatch, running: bool, exit_code: int, cleanup_failed: bool, expected: int
+) -> None:
     from types import SimpleNamespace
 
     browser = SimpleNamespace(project="test", run="owned", compose=["compose"],
@@ -324,7 +354,7 @@ def test_MI_035_attach_status_cannot_override_native_exit_or_cleanup(monkeypatch
     monkeypatch.setattr(host.subprocess, "Popen", lambda *_args, **_kwargs: SimpleNamespace(stdin=io.StringIO(), wait=lambda **_: 0))
     operations = []
 
-    def checked(command, **_kwargs):
+    def checked(command: list[str], **_kwargs: object) -> str:
         operations.append(command)
         if cleanup_failed and command[:2] == ["docker", "rm"]:
             raise RuntimeError("Injected cleanup failure")
@@ -335,7 +365,9 @@ def test_MI_035_attach_status_cannot_override_native_exit_or_cleanup(monkeypatch
     assert ["docker", "rm", "a" * 64] in operations
 
 
-def test_MI_032_bootstrap_retains_explicit_native_bounds(native_plugin, monkeypatch):
+def test_MI_032_bootstrap_retains_explicit_native_bounds(
+    native_plugin: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import hermes_cli.runtime_provider
     import run_agent
 
@@ -349,10 +381,10 @@ def test_MI_032_bootstrap_retains_explicit_native_bounds(native_plugin, monkeypa
         valid_tool_names = {"signal_scout"}
         model = bootstrap.MODEL
 
-        def __init__(self, **kwargs):
+        def __init__(self, **kwargs: object) -> None:
             captured.update(kwargs)
 
-        def run_conversation(self, _text):
+        def run_conversation(self, _text: str) -> JsonObject:
             return {"completed": True, "final_response": "Bootstrap ready.", "api_calls": 1,
                 "messages": [{"role": "assistant", "tool_calls": [{"id": "status", "function": {
                     "name": "signal_scout", "arguments": '{"action":"status"}'}}]},
@@ -365,12 +397,14 @@ def test_MI_032_bootstrap_retains_explicit_native_bounds(native_plugin, monkeypa
 
 
 @pytest.mark.parametrize("fault,expected", [("create-error", 1), ("cancel", 130), ("cancel-browser", 130)])
-def test_MI_035_creation_failure_and_deferred_cancel_clean_attempted_owner(monkeypatch, fault, expected):
+def test_MI_035_creation_failure_and_deferred_cancel_clean_attempted_owner(
+    monkeypatch: pytest.MonkeyPatch, fault: str, expected: int
+) -> None:
     import signal
     from types import SimpleNamespace
 
     closed = []
-    def enter():
+    def enter() -> None:
         if fault == "cancel-browser":
             os.kill(os.getpid(), signal.SIGINT)
 
@@ -383,7 +417,7 @@ def test_MI_035_creation_failure_and_deferred_cancel_clean_attempted_owner(monke
     owner = host.MissionRun(mission.MissionRequest("Research rice."))
     looked_up = []
 
-    def scout():
+    def scout() -> JsonObject | None:
         looked_up.append("lookup")
         return None if fault == "cancel-browser" else {"Id": "a" * 64, "State": {"Running": True, "ExitCode": 0}}
 
@@ -391,7 +425,7 @@ def test_MI_035_creation_failure_and_deferred_cancel_clean_attempted_owner(monke
     monkeypatch.setattr(host.subprocess, "Popen", lambda *_args, **_kwargs: pytest.fail("Interrupted create reached attach"))
     operations = []
 
-    def checked(command, **_kwargs):
+    def checked(command: list[str], **_kwargs: object) -> str:
         operations.append(command)
         if command[:2] == ["compose", "run"]:
             if fault == "create-error":
@@ -412,19 +446,21 @@ def test_MI_035_creation_failure_and_deferred_cancel_clean_attempted_owner(monke
         assert ["docker", "rm", "a" * 64] in operations
 
 
-def test_MI_035_browser_create_then_start_failure_removes_only_exact_attempt(monkeypatch):
+def test_MI_035_browser_create_then_start_failure_removes_only_exact_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     run = bare_run(monkeypatch)
     state = {"firewall": False, "proxy": False}
     removed = []
     own, foreign = "a" * 64, "b" * 64
 
-    def helper(service):
+    def helper(service: str) -> JsonObject:
         return {"Id": service * 8, "State": {"Running": state[service]}}
 
-    def start():
+    def start() -> None:
         state.update(firewall=True, proxy=True)
 
-    def checked(command, **_kwargs):
+    def checked(command: list[str], **_kwargs: object) -> str:
         if command[:3] == ["docker", "ps", "-aq"]:
             return own if "label=" + lifecycle.RUN_LABEL + "=" + run.run in command else ""
         if command[:2] == ["docker", "inspect"]:
@@ -456,21 +492,23 @@ def test_MI_035_browser_create_then_start_failure_removes_only_exact_attempt(mon
     assert run.container is None and run.lock is None
 
 
-def test_MI_034_file_observer_failure_is_visible_and_stops_without_changing_actions(monkeypatch, tmp_path):
+def test_MI_034_file_observer_failure_is_visible_and_stops_without_changing_actions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     config = yaml.safe_load((ROOT / "docker/signal-scout/config.yaml").read_text())
     stream = io.StringIO()
     (tmp_path / "proxy.log").write_text("prior run\n")
     repeated = threading.Event()
 
     class FailedRead:
-        def __init__(self, file):
+        def __init__(self, file: TextIO) -> None:
             self.file = file
             self.attempts = 0
 
-        def __getattr__(self, name):
+        def __getattr__(self, name: str) -> object:
             return getattr(self.file, name)
 
-        def read(self):
+        def read(self) -> str:
             self.attempts += 1
             if self.attempts >= 2:
                 repeated.set()
@@ -478,10 +516,10 @@ def test_MI_034_file_observer_failure_is_visible_and_stops_without_changing_acti
 
     native_open = console_module.NetworkCursor._open
 
-    def open_cursor(cursor, **kwargs):
+    def open_cursor(cursor: NetworkCursor, **kwargs: bool) -> None:
         native_open(cursor, **kwargs)
         if cursor.path.name == "proxy.log" and cursor.file is not None:
-            cursor.file = FailedRead(cursor.file)
+            monkeypatch.setattr(cursor, "file", FailedRead(cursor.file))
 
     monkeypatch.setattr(console_module.NetworkCursor, "_open", open_cursor)
     with console_module.MissionConsole(config, verbose=True, stream=stream, log_dir=tmp_path) as console:
@@ -493,7 +531,7 @@ def test_MI_034_file_observer_failure_is_visible_and_stops_without_changing_acti
     assert all(cursor.file is None for cursor in console.cursors)
 
 
-def test_MI_033_model_action_and_result_progress_at_error_level():
+def test_MI_033_model_action_and_result_progress_at_error_level() -> None:
     config = yaml.safe_load((ROOT / 'docker/signal-scout/config.yaml').read_text())
     config['logging']['level'] = 'ERROR'
     stream = io.StringIO()
@@ -507,7 +545,9 @@ def test_MI_033_model_action_and_result_progress_at_error_level():
         'Scout browser result navigate rejected. Browser action is blocked.\n')
 
 
-def test_MI_035_host_absolute_deadline_bounds_attach_and_calls_owned_cleanup(monkeypatch, capsys):
+def test_MI_035_host_absolute_deadline_bounds_attach_and_calls_owned_cleanup(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     from types import SimpleNamespace
 
     events = []
@@ -518,7 +558,7 @@ def test_MI_035_host_absolute_deadline_bounds_attach_and_calls_owned_cleanup(mon
     monkeypatch.setattr(host, 'RecoveryServer', lambda _: SimpleNamespace(start=lambda: None, scout_options=lambda: []))
     monkeypatch.setattr(host, 'checked', lambda *_args, **_kwargs: '')
     monkeypatch.setattr(host.time, 'monotonic', lambda: 0)
-    def wait(**kwargs):
+    def wait(**kwargs: float) -> None:
         events.append(('wait', kwargs))
         raise host.subprocess.TimeoutExpired('docker attach', kwargs['timeout'])
     monkeypatch.setattr(host.subprocess, 'Popen', lambda *_args, **_kwargs: SimpleNamespace(stdin=io.StringIO(), wait=wait))
@@ -530,15 +570,17 @@ def test_MI_035_host_absolute_deadline_bounds_attach_and_calls_owned_cleanup(mon
     assert 'Research incomplete. Absolute mission deadline reached.' in capsys.readouterr().out
 
 
-def test_MI_032_MI_035_host_reads_only_captured_configuration_after_browser_entry(monkeypatch):
+def test_MI_032_MI_035_host_reads_only_captured_configuration_after_browser_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from types import SimpleNamespace
 
     class CapturedBrowser:
         project, run, compose = 'test', 'owned', ['compose']
-        def __enter__(self):
+        def __enter__(self) -> None:
             self.config = {'scout_mission': {'research_seconds': 3, 'finalization_seconds': 1},
                            'browser': {'mode': 'headless'}}
-        def scout_environment(self):
+        def scout_environment(self) -> dict[str, str]:
             return {}
     browser = CapturedBrowser()
     monkeypatch.setattr(host, 'BrowserRun', lambda *_args, **_kwargs: browser)

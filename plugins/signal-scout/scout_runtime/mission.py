@@ -1,5 +1,17 @@
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import IntEnum
+from typing import TYPE_CHECKING, Literal, cast
+
+if TYPE_CHECKING:
+    from .browser.results import BrowserResult
+    from .browser.session import BrowserSession
+    from .goals import GoalChanges
+    from .hermes import ConversationResult
+    from .settings import MissionSettings
+
+
+MissionMode = Literal['research', 'report_only', 'stopped']
 
 
 @dataclass(frozen=True)
@@ -7,9 +19,17 @@ class MissionRequest:
     text: str
     control: str | None = field(default=None, repr=False)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if not isinstance(self.text, str) or not self.text.strip():
             raise ValueError("Research request must be nonempty.")
+
+
+def completed_answer(result: "ConversationResult") -> str | None:
+    if (result.get("completed") is True and not result.get("failed")
+            and not result.get("interrupted") and not result.get("scout_incomplete")
+            and isinstance(answer := result.get("final_response"), str) and answer.strip()):
+        return answer
+    return None
 
 
 class MissionOutcome(IntEnum):
@@ -18,57 +38,52 @@ class MissionOutcome(IntEnum):
     CANCELLED = 130
 
     @classmethod
-    def from_native(cls, result):
-        if (result.get("completed") is True and not result.get("failed")
-                and not result.get("interrupted") and not result.get("scout_incomplete")
-                and isinstance(result.get("final_response"), str)
-                and result["final_response"].strip()):
-            return cls.SUCCESS
-        return cls.FAILURE
+    def from_native(cls, result: "ConversationResult") -> "MissionOutcome":
+        return cls.SUCCESS if completed_answer(result) is not None else cls.FAILURE
 
 
 class MissionControl:
-    def __init__(self, policy, *, clock=None):
+    def __init__(self, policy: "MissionSettings", *, clock: Callable[[], float] | None = None) -> None:
         import time
 
         self.policy = policy
         self.clock = clock or time.monotonic
         self.started = self.clock()
-        self.mode = 'research'
-        self.reason = None
-        self.reporting_started = None
-        self.requests = {}
+        self.mode: MissionMode = 'research'
+        self.reason: str | None = None
+        self.reporting_started: float | None = None
+        self.requests: dict[str, MissionMode] = {}
         self.failures = 0
-        self.browser = None
+        self.browser: BrowserSession | None = None
         self.hard_stopped = False
-        self.goals = None
+        self.goals: GoalChanges | None = None
 
-    def require_report(self, reason):
+    def require_report(self, reason: str) -> None:
         if self.mode == 'research':
             self.mode = 'report_only'
             self.reason = reason
             self.reporting_started = self.clock()
 
-    def check(self):
+    def check(self) -> MissionMode:
         if self.browser is not None and self.browser.containment_failed():
             self.mode = 'stopped'
             self.hard_stopped = True
             self.reason = 'Browser execution containment failed.'
         if self.mode == 'research' and self.clock() - self.started >= self.policy['research_seconds']:
             self.require_report('Research time allowance reached.')
-        if self.mode == 'report_only' and self.clock() - self.reporting_started >= self.policy['finalization_seconds']:
+        if self.mode == 'report_only' and self.remaining_report_seconds() <= 0:
             self.mode = 'stopped'
         return self.mode
 
-    def can_research(self):
+    def can_research(self) -> bool:
         if self.check() == 'research' and len(self.requests) >= self.policy['research_model_requests']:
             self.require_report('Research model request allowance reached.')
         return self.mode == 'research'
 
-    def remaining_research_seconds(self):
+    def remaining_research_seconds(self) -> float:
         return max(0, self.policy['research_seconds'] - (self.clock() - self.started))
 
-    def before_model_request(self, request_id, *, reclassify=False, research_only=False):
+    def before_model_request(self, request_id: str, *, reclassify: bool = False, research_only: bool = False) -> bool:
         self.check()
         if self.goals is not None and self.goals.delivering() is not None:
             research_only = True
@@ -83,14 +98,14 @@ class MissionControl:
         self.requests[request_id] = self.mode
         return True
 
-    def remaining_report_seconds(self):
-        return max(0, self.policy['finalization_seconds'] - (self.clock() - self.reporting_started))
+    def remaining_report_seconds(self) -> float:
+        return max(0, self.policy['finalization_seconds'] - (self.clock() - cast(float, self.reporting_started)))
 
-    def expire_report(self):
+    def expire_report(self) -> None:
         self.mode = 'stopped'
         self.reason = (self.reason or 'Research incomplete.') + ' Finalization time allowance reached.'
 
-    def accept(self, result):
+    def accept(self, result: "BrowserResult") -> "BrowserResult":
         decision = result['data'].get('triage', {})
         if result['status'] == 'fatal' or decision.get('mission') == 'stop':
             self.mode = 'stopped'
@@ -115,7 +130,7 @@ class MissionControl:
                 **decision, **feedback['data']['triage']}}}
         return result
 
-    def feedback(self):
+    def feedback(self) -> "BrowserResult":
         self.check()
         if self.hard_stopped:
             return {'status': 'fatal', 'reason': self.reason, 'execution_started': False,
@@ -124,28 +139,30 @@ class MissionControl:
                 'execution_started': False, 'data': {'triage': {'mission': 'report_only',
                     'allowed_operations': [], 'stop_reason': self.reason}}}
 
-    def finish(self, result=None, *, unverified=None, recover_history=True):
+    def finish(
+        self, result: "ConversationResult | None" = None, *, unverified: str | None = None, recover_history: bool = True,
+    ) -> "ConversationResult":
         result = {} if result is None else result
         self.check()
-        has_answer = MissionOutcome.from_native(result) == MissionOutcome.SUCCESS
-        if result.get('scout_incomplete') or (self.mode == 'research' and has_answer):
+        answer = completed_answer(result)
+        if result.get('scout_incomplete') or (self.mode == 'research' and answer is not None):
             return result
-        answer = result.get('final_response')
         if unverified:
             answer = 'Unverified draft. Some claims may be incomplete or unsupported.\n\n' + unverified
-        elif not has_answer:
+        elif answer is None:
             messages = result.get('messages', []) if recover_history else []
             # Hermes can close a tool sequence with a diagnostic or an interruption placeholder.
             match messages[-2:]:
                 case [{'role': 'tool'}, {'role': 'assistant', 'content': content}]:
-                    response = answer.strip() if isinstance(answer, str) else ''
+                    response = result.get('final_response')
+                    response = response.strip() if isinstance(response, str) else ''
                     error = result.get('error')
                     if ((result.get('interrupted') and (not response or content == response))
                             or (isinstance(error, str) and content == error.strip())):
                         messages = messages[:-1]
-            findings = [message['content'] for message in messages
+            findings = [text for message in messages
                         if message.get('role') == 'assistant' and not message.get('tool_calls')
-                        and isinstance(message.get('content'), str) and message['content'].strip()]
+                        and isinstance(text := message.get('content'), str) and text.strip()]
             answer = findings[-1] if findings else 'No completed findings available.'
         reason = self.reason or 'Native model conversation could not complete.'
         return {**result, 'completed': False,

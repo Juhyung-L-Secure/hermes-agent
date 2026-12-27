@@ -1,11 +1,20 @@
+from __future__ import annotations
+
 import subprocess
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import yaml
 
 from tests.signal_scout.support.browser_policy import OBSERVE, settings
 
+if TYPE_CHECKING:
+    from tests.signal_scout.support.stack import ScoutStack
 
-def test_SR_007_SR_008_SR_009_changed_configuration_reaches_real_window_and_scale(scout_stack, tmp_path):
+
+def test_SR_007_SR_008_SR_009_changed_configuration_reaches_real_window_and_scale(
+    scout_stack: ScoutStack, tmp_path: Path
+) -> None:
     config = settings.load_settings(scout_stack.browser_config_path)
     config['browser']['viewport'] = {'width':960, 'height':600, 'device_scale_factor':2}
     path = tmp_path / 'configured-window.yaml'

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+from typing import IO, TypedDict, cast
 
 
 logger = logging.getLogger(__name__)
@@ -23,18 +24,25 @@ class Destination:
     channel: str
     expires_at: float
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if (not isinstance(self.token, str) or not re.fullmatch(r'[A-Za-z0-9._-]+', self.token)
                 or not isinstance(self.channel, str) or not re.fullmatch(r'[1-9][0-9]*', self.channel)
                 or type(self.expires_at) not in (int, float) or not math.isfinite(self.expires_at)):
             raise ValueError('Invalid Discord destination.')
 
 
-def _post(token, channel, text, outcome):
+class _PostBody(TypedDict, total=False):
+    json: dict[str, object]
+    data: dict[str, str]
+    files: dict[str, tuple[str, bytes, str]]
+
+
+def _post(token: str, channel: str, text: str, outcome: str | None) -> int:
     import httpx
 
     url = f'https://discord.com/api/v10/channels/{channel}/messages'
-    payload = {'allowed_mentions': {'parse': []}, 'flags': 4}
+    body: _PostBody
+    payload: dict[str, object] = {'allowed_mentions': {'parse': []}, 'flags': 4}
     if outcome is None and len(text.encode('utf-16-le')) <= 4000:
         body = {'json': dict(payload, content=text)}
     else:
@@ -53,20 +61,20 @@ def _post(token, channel, text, outcome):
 
 
 class Delivery:
-    def __init__(self, destination, *, verbose=False):
+    def __init__(self, destination: Destination, *, verbose: bool = False) -> None:
         self._destination = destination
         self._reserve = _LOG_DRAIN + (_VERBOSE_CONSOLE_DRAIN if verbose else 0) + _EXIT_RESERVE
         self._deadline = time.monotonic() + (destination.expires_at - time.time()) - self._reserve
         self._condition = threading.Condition()
-        self._pending = None
-        self._active = None
+        self._pending: tuple[str, str | None] | None = None
+        self._active: tuple[subprocess.Popen[bytes], str | None] | None = None
         self._closed = False
-        self._worker = None
+        self._worker: threading.Thread | None = None
 
-    def stop_after(self, grace):
+    def stop_after(self, grace: float) -> None:
         self._deadline = min(self._deadline, time.monotonic() + grace - self._reserve)
 
-    def offer(self, text, outcome=None):
+    def offer(self, text: str, outcome: str | None = None) -> None:
         with self._condition:
             if self._closed:
                 return
@@ -80,7 +88,7 @@ class Delivery:
         if replaced:
             logger.warning('Scout Discord dashboard skipped. A newer report is ready.')
 
-    def close(self, deadline):
+    def close(self, deadline: float) -> None:
         with self._condition:
             self._closed = True
             self._deadline = min(self._deadline, deadline)
@@ -104,7 +112,7 @@ class Delivery:
                     active[0].kill()
                 logger.warning('Scout Discord delivery unconfirmed at shutdown.')
 
-    def _run(self):
+    def _run(self) -> None:
         while True:
             with self._condition:
                 self._condition.wait_for(lambda: self._pending is not None or self._closed)
@@ -120,7 +128,7 @@ class Delivery:
                 logger.warning('Scout Discord %s delivery unconfirmed (%s).',
                                'dashboard' if outcome is None else 'report', error)
 
-    def _send(self, text, outcome):
+    def _send(self, text: str, outcome: str | None) -> str | None:
         message = json.dumps([self._destination.token, self._destination.channel, text, outcome]).encode()
         if time.monotonic() >= self._deadline:
             return 'deadline reached'
@@ -146,7 +154,7 @@ class Delivery:
             if child.poll() is None:
                 child.kill()
                 child.wait(timeout=0.2)
-            child.stdin.close()
+            cast(IO[bytes], child.stdin).close()
 
 
 if __name__ == '__main__':

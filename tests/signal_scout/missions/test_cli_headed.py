@@ -1,25 +1,37 @@
+from __future__ import annotations
+
 import json
 import os
 import signal
 import subprocess
 import sys
 import uuid
+from collections.abc import Iterator
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 import yaml
 
-from tests.signal_scout.support.stack import lifecycle
 from tests.signal_scout.support.mission import CLI, assert_clean, receipt, wait_for_text
 from tests.signal_scout.support.native_window import NativeWindow
+from tests.signal_scout.support.stack import lifecycle
+
+if TYPE_CHECKING:
+    from browser_run import BrowserRun
+
+    from tests.signal_scout.support.stack import Project, ScoutStack
 
 
-def mission_container(configured):
+def mission_container(configured: Project) -> str:
     return lifecycle.checked(["docker", "ps", "-q", "--no-trunc", "--filter",
         "label=com.docker.compose.project=" + configured.project, "--filter", "label=io.signal-scout.mission-run"])
 
 
 @pytest.fixture(scope="module")
-def headed_cli(scout_stack, cli_images, tmp_path_factory, native_display):
+def headed_cli(
+    scout_stack: ScoutStack, cli_images: Path, tmp_path_factory: pytest.TempPathFactory, native_display: Path
+) -> Iterator[tuple[BrowserRun, list[str]]]:
     directory = tmp_path_factory.mktemp("scout-cli-headed")
     original = scout_stack.browser_run()
     running = set(lifecycle.checked(original.compose + ["ps", "--services", "--status", "running"]).splitlines())
@@ -63,11 +75,15 @@ def headed_cli(scout_stack, cli_images, tmp_path_factory, native_display):
             lifecycle.checked(["docker", "volume", "rm", volume])
 
 
-def test_MI_032_MI_033_MI_034_MI_035_actual_native_headed_error_logs_and_rotation(headed_cli, tmp_path):
+def test_MI_032_MI_033_MI_034_MI_035_actual_native_headed_error_logs_and_rotation(
+    headed_cli: tuple[BrowserRun, list[str]], tmp_path: Path
+) -> None:
     configured, command = headed_cli
     environment = dict(os.environ)
-    def probe(code):
-        return lifecycle.checked(["docker", "exec", "-u", "10000:10000", configured.inspect_helper('proxy')['Id'], "python3", "-c", code])
+    def probe(code: str) -> str:
+        proxy = configured.inspect_helper('proxy')
+        assert proxy is not None
+        return lifecycle.checked(["docker", "exec", "-u", "10000:10000", proxy['Id'], "python3", "-c", code])
 
     probe("from pathlib import Path; p=Path('/var/log/scout/proxy.log'); p.write_text('CLI previous-run marker\\n')")
     child = subprocess.Popen([*command, "--verbose", "CLI fixture headed"], env=environment,

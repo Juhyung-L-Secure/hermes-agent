@@ -1,5 +1,5 @@
-from email.parser import BytesParser
-from email.policy import default
+from __future__ import annotations
+
 import importlib
 import io
 import json
@@ -7,14 +7,24 @@ import subprocess
 import sys
 import threading
 import time
+from email.parser import BytesParser
+from email.policy import default
+from pathlib import Path
+from subprocess import Popen
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, Unpack
 from unittest.mock import Mock
 
 import httpx
+import mission_run as host
 import pytest
 import yaml
 
-import mission_run as host
+if TYPE_CHECKING:
+    from scout_runtime.mission import MissionRequest
+
+    from tests.signal_scout.support.model import JsonObject
+    from tests.signal_scout.support.stack import PipeOptions
 
 reporting = importlib.import_module('plugins.signal-scout.reporting')
 discord = importlib.import_module('plugins.signal-scout.reporting.discord')
@@ -24,29 +34,37 @@ CHANNEL = '12345678'
 TEXT = '@everyone <@123> https://example.invalid/ MEDIA:/etc/passwd\n\n농업 🌱\n'
 
 
-def test_RP_040_local_settings_never_expand_or_inherit_tokens(tmp_path, monkeypatch, capsys):
+def test_RP_040_local_settings_never_expand_or_inherit_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     env, config = tmp_path / '.env.local', tmp_path / 'config.yaml'
     monkeypatch.setenv('DISCORD_BOT_TOKEN', 'ambient')
     config.write_text(yaml.safe_dump({'platforms': {'discord': {'home_channel': {'chat_id': CHANNEL}}}}))
     env.write_text('OTHER=value')
     assert host.discord_settings(env, config) is None
     env.write_text('DISCORD_BOT_TOKEN=${DISCORD_BOT_TOKEN}')
-    assert host.discord_settings(env, config).destination(123) is None
+    settings = host.discord_settings(env, config)
+    assert settings is not None and settings.destination(123) is None
     env.write_text('DISCORD_BOT_TOKEN=' + TOKEN)
     settings = host.discord_settings(env, config)
+    assert settings is not None
     destination = settings.destination(123)
+    assert destination is not None
     assert (destination.token, destination.channel) == (TOKEN, CHANNEL)
     assert TOKEN not in repr(settings) + repr(destination)
     for value in (None, 123, True, '0', '-1', '１２', '1/../../webhooks'):
         config.write_text(yaml.safe_dump({'platforms': {'discord': {'home_channel': {'chat_id': value}}}}))
-        assert host.discord_settings(env, config).destination(123) is None
+        settings = host.discord_settings(env, config)
+        assert settings is not None and settings.destination(123) is None
     config.write_text('[' + TOKEN)
     assert host.discord_settings(env, config) is None
     messages = capsys.readouterr().err
     assert 'Scout Discord' in messages and TOKEN not in messages and 'ambient' not in messages
 
 
-def test_RP_040_only_regular_settings_files_need_dotenv(tmp_path, monkeypatch, capsys):
+def test_RP_040_only_regular_settings_files_need_dotenv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     env, config = tmp_path / '.env.local', tmp_path / 'config.yaml'
     monkeypatch.setitem(sys.modules, 'dotenv', None)
     assert host.discord_settings(env, config) is None
@@ -65,7 +83,9 @@ def test_RP_040_only_regular_settings_files_need_dotenv(tmp_path, monkeypatch, c
     (['--environment', 'foreign'], False), (['--no-discord'], False),
     (['--compose-file', 'override'], False),
 ])
-def test_RP_040_only_operator_missions_in_this_checkout_can_read_credentials(monkeypatch, options, enabled):
+def test_RP_040_only_operator_missions_in_this_checkout_can_read_credentials(
+    monkeypatch: pytest.MonkeyPatch, options: list[str], enabled: bool
+) -> None:
     import environment
 
     monkeypatch.setattr(host.signal, 'signal', lambda *_: None)
@@ -79,7 +99,9 @@ def test_RP_040_only_operator_missions_in_this_checkout_can_read_credentials(mon
     assert read.call_count == int(enabled)
 
 
-def test_RP_040_mission_captures_recipient_before_browser_startup(tmp_path, monkeypatch):
+def test_RP_040_mission_captures_recipient_before_browser_startup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(host, '__file__', str(tmp_path / 'mission_run.py'))
     monkeypatch.setenv('HOME', str(tmp_path))
     monkeypatch.setattr(host.signal, 'signal', lambda *_: None)
@@ -90,7 +112,7 @@ def test_RP_040_mission_captures_recipient_before_browser_startup(tmp_path, monk
     clock = SimpleNamespace(time=lambda: 900, monotonic=lambda: 100)
     monkeypatch.setattr(host, 'time', clock)
 
-    def startup():
+    def startup() -> None:
         env.write_text('DISCORD_BOT_TOKEN=new-token')
         config.write_text("platforms: {discord: {home_channel: {chat_id: '98765'}}}")
         clock.monotonic = lambda: 107
@@ -114,14 +136,18 @@ def test_RP_040_mission_captures_recipient_before_browser_startup(tmp_path, monk
     assert payload == {'text': 'Research rice.', 'discord': {'token': TOKEN, 'channel': CHANNEL, 'expires_at': 916}}
 
 
-def test_RP_040_invalid_destination_keeps_research_local_and_unknown_fields_fail(monkeypatch, caplog):
+def test_RP_040_invalid_destination_keeps_research_local_and_unknown_fields_fail(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     received = []
     monkeypatch.setattr(runner.os, 'umask', lambda _: None)
     monkeypatch.setattr(runner.signal, 'signal', lambda *_: None)
     monkeypatch.setattr(runner, 'load_settings', lambda: {})
     monkeypatch.setattr(runner, 'configure_logging', lambda *_: None)
 
-    def research(request, config, console, *, delivery):
+    def research(
+        request: MissionRequest, config: JsonObject, console: object, *, delivery: object
+    ) -> JsonObject:
         received.append((request.text, config, delivery))
         return {'completed': True, 'final_response': 'Rice.'}
 
@@ -144,10 +170,12 @@ def test_RP_040_invalid_destination_keeps_research_local_and_unknown_fields_fail
     ('🌱' * 1000, None, None), ('🌱' * 1000 + 'x', None, 'dashboard.md'),
     (TEXT, 'cancelled', 'report.md'), (TEXT, None, None),
 ])
-def test_RP_039_RP_040_fixed_post_preserves_bytes_and_suppresses_mentions(monkeypatch, text, outcome, name):
+def test_RP_039_RP_040_fixed_post_preserves_bytes_and_suppresses_mentions(
+    monkeypatch: pytest.MonkeyPatch, text: str, outcome: str | None, name: str | None
+) -> None:
     requests = []
 
-    def handle(client, request, **_):
+    def handle(client: httpx.Client, request: httpx.Request, **_: object) -> httpx.Response:
         request.read()
         requests.append(request)
         return httpx.Response(200, request=request)
@@ -168,17 +196,19 @@ def test_RP_039_RP_040_fixed_post_preserves_bytes_and_suppresses_mentions(monkey
             b'Content-Type: ' + request.headers['content-type'].encode() + b'\r\n\r\n' + request.content)
         metadata, attachment = message.iter_parts()
         assert metadata.get_param('name', header='content-disposition') == 'payload_json'
-        payload = json.loads(metadata.get_payload(decode=True))
+        raw = metadata.get_payload(decode=True)
+        assert isinstance(raw, bytes)
+        payload = json.loads(raw)
         assert payload['attachments'] == [{'id': 0, 'filename': name}]
         assert attachment.get_filename() == name and attachment.get_payload(decode=True) == text.encode()
         assert (outcome or 'dashboard') in payload['content']
     assert payload['allowed_mentions'] == {'parse': []} and payload['flags'] & 4
 
 
-def test_RP_040_discord_redirect_cannot_forward_a_report(monkeypatch):
+def test_RP_040_discord_redirect_cannot_forward_a_report(monkeypatch: pytest.MonkeyPatch) -> None:
     urls = []
 
-    def redirect(transport, request):
+    def redirect(transport: httpx.HTTPTransport, request: httpx.Request) -> httpx.Response:
         urls.append(str(request.url))
         return httpx.Response(307, headers={'Location': 'https://other.invalid/'}, request=request)
 
@@ -188,10 +218,12 @@ def test_RP_040_discord_redirect_cannot_forward_a_report(monkeypatch):
 
 
 @pytest.mark.parametrize('outcome', ['completed', 'incomplete', 'failed', 'cancelled'])
-def test_RP_039_final_delivery_only_after_save_and_failure_never_changes_result(outcome, caplog):
+def test_RP_039_final_delivery_only_after_save_and_failure_never_changes_result(
+    outcome: str, caplog: pytest.LogCaptureFixture
+) -> None:
     saved = []
 
-    def offer(text, status):
+    def offer(text: str, status: str | None) -> None:
         saved.append((status, text.encode(), (reports.directory / 'report.md').read_bytes()))
         raise RuntimeError(TOKEN)
 
@@ -212,10 +244,12 @@ def test_RP_039_final_delivery_only_after_save_and_failure_never_changes_result(
 
 
 @pytest.mark.parametrize('expiry,stop', [(905, None), (1000, 4)])
-def test_RP_039_host_expiry_and_cancellation_leave_time_for_log_drains(monkeypatch, expiry, stop):
+def test_RP_039_host_expiry_and_cancellation_leave_time_for_log_drains(
+    monkeypatch: pytest.MonkeyPatch, expiry: int, stop: int | None
+) -> None:
     attempts = []
 
-    def sender(*args, **kwargs):
+    def sender(*args: object, **kwargs: object) -> SimpleNamespace:
         return SimpleNamespace(stdin=io.BytesIO(), returncode=0, poll=lambda: 0,
             communicate=lambda body, timeout: attempts.append((json.loads(body)[-1], timeout)))
 
@@ -234,13 +268,13 @@ def test_RP_039_host_expiry_and_cancellation_leave_time_for_log_drains(monkeypat
     assert normal_seconds - verbose_seconds == 2
 
 
-def test_RP_039_active_dashboard_can_finish_before_the_final(monkeypatch):
+def test_RP_039_active_dashboard_can_finish_before_the_final(monkeypatch: pytest.MonkeyPatch) -> None:
     mission_seconds, shutdown_seconds = 30, 2
     ready = threading.Event()
     finished = threading.Event()
     posts = []
 
-    def communicate(body, timeout):
+    def communicate(body: bytes, timeout: float) -> None:
         status = json.loads(body)[-1]
         if status is None:
             ready.set()
@@ -248,7 +282,7 @@ def test_RP_039_active_dashboard_can_finish_before_the_final(monkeypatch):
                 return
         posts.append((status, timeout))
 
-    def wait(timeout):
+    def wait(timeout: float) -> None:
         if timeout > 0:
             finished.set()
 
@@ -265,11 +299,14 @@ def test_RP_039_active_dashboard_can_finish_before_the_final(monkeypatch):
     assert 0 < report_seconds <= shutdown_seconds < dashboard_seconds
 
 
-def test_RP_039_RP_040_stalled_dashboard_gives_way_to_final_and_hides_process_output(tmp_path, monkeypatch, caplog, capfd):
+def test_RP_039_RP_040_stalled_dashboard_gives_way_to_final_and_hides_process_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
     processes = []
     launch = subprocess.Popen
 
-    def offline(command, **options):
+    def offline(command: list[str], **options: Unpack[PipeOptions]) -> Popen[bytes]:
         assert TOKEN not in str(command) and TOKEN not in str(options)
         child = launch([sys.executable, '-c', '''
 import json, pathlib, sys, time
@@ -302,12 +339,14 @@ raise SystemExit(3)
     assert 'rate limited' in caplog.text and TOKEN not in caplog.text + capfd.readouterr().err
 
 
-def test_RP_039_cancellation_deadline_stops_a_stalled_final(monkeypatch, caplog):
+def test_RP_039_cancellation_deadline_stops_a_stalled_final(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     children = []
     started = threading.Event()
     launch = subprocess.Popen
 
-    def stall(command, **options):
+    def stall(command: list[str], **options: Unpack[PipeOptions]) -> Popen[bytes]:
         child = launch([sys.executable, '-c', 'import time; time.sleep(30)'], **options)
         children.append(child)
         started.set()

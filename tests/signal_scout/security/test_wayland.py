@@ -1,7 +1,9 @@
-from dataclasses import FrozenInstanceError
-from pathlib import Path
+
 import socket
 import tempfile
+from collections.abc import Iterator
+from dataclasses import FrozenInstanceError
+from pathlib import Path
 
 import pytest
 import yaml
@@ -12,7 +14,7 @@ wayland = lifecycle.wayland
 
 
 @pytest.fixture
-def display(tmp_path, monkeypatch):
+def display(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     with tempfile.TemporaryDirectory(prefix='scout-wl-') as directory:
         runtime = Path(directory) / 'runtime-dir'
         runtime.mkdir()
@@ -23,7 +25,7 @@ def display(tmp_path, monkeypatch):
             yield path
 
 
-def test_SR_011_SR_012_resolve_native_socket_and_reject_other_host_ipc(display, tmp_path):
+def test_SR_011_SR_012_resolve_native_socket_and_reject_other_host_ipc(display: Path, tmp_path: Path) -> None:
     grant = wayland.resolve_wayland({'WAYLAND_DISPLAY':'wayland-0','XDG_RUNTIME_DIR':str(display.parent)})
     assert grant.source == display
     assert wayland.resolve_wayland({'WAYLAND_DISPLAY':str(display)}) == grant
@@ -45,7 +47,9 @@ def test_SR_011_SR_012_resolve_native_socket_and_reject_other_host_ipc(display, 
         wayland.resolve_wayland({'WAYLAND_DISPLAY':str(fake)})
 
 
-def test_SR_011_SR_012_missing_display_fails_before_container_work(monkeypatch, tmp_path):
+def test_SR_011_SR_012_missing_display_fails_before_container_work(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.setattr(Path, 'home', lambda:tmp_path)
     monkeypatch.delenv('WAYLAND_DISPLAY', raising=False)
     config = lifecycle.settings.load_settings(lifecycle.CONFIG)
@@ -58,7 +62,9 @@ def test_SR_011_SR_012_missing_display_fails_before_container_work(monkeypatch, 
     assert not run._slot_path().exists()
 
 
-def test_SR_011_SR_012_BT_006_capture_fixes_selected_mode_and_socket(display, monkeypatch, tmp_path):
+def test_SR_011_SR_012_BT_006_capture_fixes_selected_mode_and_socket(
+    display: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.setattr(Path, 'home', lambda: tmp_path)
     monkeypatch.setenv('WAYLAND_DISPLAY', str(display))
     path = tmp_path / 'config.yaml'
@@ -68,6 +74,7 @@ def test_SR_011_SR_012_BT_006_capture_fixes_selected_mode_and_socket(display, mo
     run = lifecycle.BrowserRun(config_path=path)
     try:
         run._capture_configuration()
+        assert run._config_override is not None
         override = __import__('json').loads(run._config_override.read_text())
         assert override == {'configs': {'scout-operating': {'file': str(run._slot_path())}},
             'services': {'browser': {'volumes': [{'type': 'bind', 'source': str(display),
@@ -78,7 +85,9 @@ def test_SR_011_SR_012_BT_006_capture_fixes_selected_mode_and_socket(display, mo
         run.close()
 
 
-def test_SR_011_SR_012_container_environment_owns_private_runtime(display, monkeypatch, tmp_path):
+def test_SR_011_SR_012_container_environment_owns_private_runtime(
+    display: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.setattr(wayland, 'SOCKET', display)
     profile=tmp_path/'profile'
     profile.mkdir()

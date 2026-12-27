@@ -1,30 +1,75 @@
-from contextlib import contextmanager, nullcontext
-from copy import deepcopy
+from __future__ import annotations
+
 import importlib
 import json
-from pathlib import Path
 import threading
-from unittest.mock import MagicMock, patch
 import time
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, nullcontext
+from copy import deepcopy
+from pathlib import Path
+from types import ModuleType
+from typing import TYPE_CHECKING, Protocol, TypedDict, Unpack, cast
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
 import yaml
 
+from agent.codex_responses_adapter import extract_developer_prompt
+
+if TYPE_CHECKING:
+    from openai import OpenAI
+    from scout_runtime.hermes import AgentOptions
+
+    from agent.error_classifier import ClassifiedError
+    from run_agent import AIAgent
+    from tests.signal_scout.support.inference_fixture import CodexRequest
+    from tests.signal_scout.support.model import JsonObject
+    from tests.signal_scout.support.model_fixture import ClientOptions, ModelAgent
+
 
 CONFIG = Path(__file__).resolve().parents[3] / 'docker/signal-scout/config.yaml'
 
 
+class CodexSend(TypedDict):
+    url: str
+    body: CodexRequest
+    attempt: int
+
+
+def _instructions(request: CodexRequest) -> str:
+    prompt = extract_developer_prompt(request['input'])
+    if prompt is None:
+        prompt = request.get('instructions')
+    assert isinstance(prompt, str) and prompt.strip()
+    return prompt
+
+
+class RetryFactory(Protocol):
+    def __call__(self, *, enabled_toolsets: list[str], **options: Unpack[AgentOptions]) -> ModelAgent: ...
+
+
+class ErrorContext(TypedDict, total=False):
+    provider: str
+    model: str
+    approx_tokens: int
+    context_length: int
+    num_messages: int
+    base_url: str
+    api_key: str | None
+
+
 class _BrokenStream(httpx.SyncByteStream):
-    def __init__(self, request):
+    def __init__(self, request: httpx.Request) -> None:
         self.request = request
 
-    def __iter__(self):
+    def __iter__(self) -> Generator[bytes, None, None]:
         yield b'data: {"type":"response.created","response":{"id":"retry-proof"}}\n\n'
         raise httpx.ReadError('Controlled model stream read failure.', request=self.request)
 
 
-def _response(request, body, text):
+def _response(request: httpx.Request, body: CodexRequest, text: str) -> httpx.Response:
     message = {'type': 'message', 'id': 'retry-proof-answer', 'role': 'assistant',
                'status': 'completed', 'content': [
                    {'type': 'output_text', 'text': text, 'annotations': []}]}
@@ -37,7 +82,7 @@ def _response(request, body, text):
                           content=payload, request=request)
 
 
-def _empty_completed_response(request, body):
+def _empty_completed_response(request: httpx.Request, body: CodexRequest) -> httpx.Response:
     completed = {'id': 'empty-retry-proof', 'model': body['model'], 'status': 'completed',
                  'output': [], 'usage': {'input_tokens': 10, 'output_tokens': 0, 'total_tokens': 10}}
     payload = 'data: ' + json.dumps({'type': 'response.completed', 'response': completed}) + '\n\n'
@@ -46,7 +91,11 @@ def _empty_completed_response(request, body):
 
 
 @contextmanager
-def _native_model(tmp_path, monkeypatch, plan, *, attempts=None, primary_only=False):
+def _native_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    plan: Callable[[int, httpx.Request, CodexRequest], httpx.Response] | None, *, attempts: int | None = None,
+    primary_only: bool = False,
+) -> Generator[tuple[ModelAgent, JsonObject, list[CodexRequest], list[CodexSend]], None, None]:
     settings = importlib.import_module('plugins.signal-scout.scout_runtime.settings')
     config = settings.load_settings(CONFIG)
     if attempts is not None:
@@ -61,23 +110,25 @@ def _native_model(tmp_path, monkeypatch, plan, *, attempts=None, primary_only=Fa
     from openai import OpenAI
     from run_agent import AIAgent
 
-    application_calls, wire_calls = [], []
+    application_calls: list[CodexRequest] = []
+    wire_calls: list[CodexSend] = []
     entry = AIAgent._interruptible_api_call
 
-    def invoke(agent, kwargs):
+    def invoke(agent: AIAgent, kwargs: CodexRequest) -> object:
         application_calls.append(deepcopy(kwargs))
         return entry(agent, kwargs)
 
-    def send(request):
-        body = json.loads(request.content)
+    def send(request: httpx.Request) -> httpx.Response:
+        body: CodexRequest = json.loads(request.content)
         attempt = len(application_calls)
         wire_calls.append({'url': str(request.url), 'body': body, 'attempt': attempt})
+        assert plan is not None
         return plan(attempt, request, body)
 
-    def client(*args, **kwargs):
+    def client(**kwargs: Unpack[ClientOptions]) -> OpenAI:
         kwargs['max_retries'] = 0
         kwargs['http_client'] = httpx.Client(transport=httpx.MockTransport(send))
-        return OpenAI(*args, **kwargs)
+        return OpenAI(**kwargs)
 
     recovery_clock = MagicMock(wraps=time)
     recovery_clock.sleep.return_value = None
@@ -89,7 +140,8 @@ def _native_model(tmp_path, monkeypatch, plan, *, attempts=None, primary_only=Fa
          patch('agent.retry_utils.jittered_backoff', return_value=0), \
          patch('agent.agent_runtime_helpers.time', recovery_clock), \
          patch.object(AIAgent, '_interruptible_api_call', invoke):
-        agent = AIAgent(api_key='e30.eyJleHAiOjQxMDI0NDQ4MDB9.offline',
+        factory = cast("RetryFactory", AIAgent)
+        agent = factory(api_key='e30.eyJleHAiOjQxMDI0NDQ4MDB9.offline',
                         base_url='https://chatgpt.com/backend-api/codex',
                         provider=config['model']['provider'], requested_provider=config['model']['provider'],
                         api_mode='codex_responses', model=config['model']['default'],
@@ -105,14 +157,14 @@ def _native_model(tmp_path, monkeypatch, plan, *, attempts=None, primary_only=Fa
             agent.close()
 
 
-def _transient(failure, request):
+def _transient(failure: str, request: httpx.Request) -> httpx.Response:
     if failure == 'connection':
         raise httpx.ConnectError('Controlled model connection failure.', request=request)
     return httpx.Response(200, headers={'content-type': 'text/event-stream'},
                           stream=_BrokenStream(request), request=request)
 
 
-def _assert_codex_sends(wires, attempts, *, answered=()):
+def _assert_codex_sends(wires: list[CodexSend], attempts: int, *, answered: tuple[int, ...] = ()) -> None:
     sends_per_broken_stream = 2
     expected = [number for number in range(1, attempts + 1)
                 for _ in range(1 if number in answered else sends_per_broken_stream)]
@@ -122,28 +174,33 @@ def _assert_codex_sends(wires, attempts, *, answered=()):
             assert current == previous
 
 
-def _model_requests():
+def _model_requests() -> ModuleType:
     from hermes_cli.plugins import discover_plugins, get_plugin_manager
 
     discover_plugins()
-    return get_plugin_manager()._plugins['signal-scout'].module.model_requests
+    plugin = get_plugin_manager()._plugins['signal-scout'].module
+    assert plugin is not None
+    return plugin.model_requests
 
 
 @contextmanager
-def _budget(agent, limit):
+def _budget(agent: ModelAgent, limit: int) -> Generator[None, None, None]:
     with _model_requests().bind_model_requests(agent, max_attempts=limit):
         yield
 
 
 @contextmanager
-def _request_ids():
+def _request_ids() -> Generator[tuple[list[tuple[str, str, int]], list[tuple[str, str, int]]], None, None]:
     from hermes_cli.plugins import PluginContext, PluginManifest, get_plugin_manager
 
     calls, errors = [], []
-    def observe(*, request, next_call, api_request_id, session_id, **_):
+    def observe(
+        *, request: JsonObject, next_call: Callable[[JsonObject], object], api_request_id: str, session_id: str,
+        **_: object,
+    ) -> object:
         calls.append((session_id, api_request_id, threading.get_ident()))
         return next_call(request)
-    def observe_error(*, api_request_id, session_id, **_):
+    def observe_error(*, api_request_id: str, session_id: str, **_: object) -> None:
         errors.append((session_id, api_request_id, threading.get_ident()))
     context = PluginContext(PluginManifest(name='scout-model-request-observer'), get_plugin_manager())
     handle = context.register_middleware('llm_execution', observe)
@@ -156,8 +213,10 @@ def _request_ids():
 
 
 @pytest.mark.parametrize('failure', ['read', 'connection'])
-def test_MI_036_sixth_attempt_success_preserves_history_and_new_request_budget(tmp_path, monkeypatch, failure):
-    def plan(index, request, body):
+def test_MI_036_sixth_attempt_success_preserves_history_and_new_request_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    def plan(index: int, request: httpx.Request, body: CodexRequest) -> httpx.Response:
         if index <= 5 or index == 7:
             return _transient(failure, request)
         return _response(request, body, 'Sixth attempt succeeded.' if index == 6 else 'New request retained history.')
@@ -179,7 +238,7 @@ def test_MI_036_sixth_attempt_success_preserves_history_and_new_request_budget(t
         assert [error[:2] for error in errors] == [call[:2] for call in ids[:5] + [ids[6]]]
         assert all(error[2] != ids[0][2] for error in errors)
         interrupt.assert_not_called()
-        assert attempts[7]['instructions'] == attempts[0]['instructions']
+        assert _instructions(attempts[7]) == _instructions(attempts[0])
         assert attempts[7]['tools'] == attempts[0]['tools']
         assert attempts[7]['input'][:len(attempts[0]['input'])] == attempts[0]['input']
         retained = json.dumps(wires[-1]['body']['input'])
@@ -190,7 +249,9 @@ def test_MI_036_sixth_attempt_success_preserves_history_and_new_request_budget(t
 
 
 @pytest.mark.parametrize('failure', ['read', 'connection'])
-def test_MI_036_sixth_failure_stops_before_primary_reset_and_returns_failure(tmp_path, monkeypatch, caplog, failure):
+def test_MI_036_sixth_failure_stops_before_primary_reset_and_returns_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failure: str
+) -> None:
     mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
     with _native_model(tmp_path, monkeypatch, lambda _index, request, _body: _transient(failure, request)) as (agent, config, attempts, wires), \
          _budget(agent, config['agent']['api_max_retries']), _request_ids() as (ids, errors), \
@@ -206,6 +267,7 @@ def test_MI_036_sixth_failure_stops_before_primary_reset_and_returns_failure(tmp
         assert mission.MissionOutcome.from_native(result) == mission.MissionOutcome.FAILURE == 1
         assert mission.MissionOutcome.from_native(result) != mission.MissionOutcome.CANCELLED
         error_type = 'ReadError' if failure == 'read' else 'APIConnectionError'
+        assert result['final_response'] is not None
         assert error_type in result['final_response']
         assert '_DownstreamExecutionError' not in result['final_response']
         assert agent.provider == 'openai-codex' and agent._fallback_activated is False
@@ -216,7 +278,9 @@ def test_MI_036_sixth_failure_stops_before_primary_reset_and_returns_failure(tmp
 
 
 @pytest.mark.parametrize('limit', [1, 3])
-def test_MI_036_operator_total_attempt_setting_reaches_native_loop_and_guard(tmp_path, monkeypatch, limit):
+def test_MI_036_operator_total_attempt_setting_reaches_native_loop_and_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
     with _native_model(tmp_path, monkeypatch, lambda _index, request, _body: _transient('connection', request), attempts=limit) as (agent, config, attempts, _wires), \
          _budget(agent, config['agent']['api_max_retries']):
         result = agent.run_conversation('Use configured total attempts.')
@@ -230,16 +294,19 @@ def test_MI_036_operator_total_attempt_setting_reaches_native_loop_and_guard(tmp
     (401, 'invalid_api_key', 'Controlled authentication failure.', 'auth'),
     (404, 'model_not_found', 'Controlled configured model does not exist.', 'model_not_found'),
 ])
-def test_MI_036_permanent_auth_or_model_configuration_failure_keeps_native_terminal_result(tmp_path, monkeypatch, status, code, message, reason, limit, transient_count):
+def test_MI_036_permanent_auth_or_model_configuration_failure_keeps_native_terminal_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, code: str, message: str, reason: str,
+    limit: int, transient_count: int,
+) -> None:
     from agent.error_classifier import classify_api_error
 
     classified = []
-    def classify(error, **context):
+    def classify(error: Exception, **context: Unpack[ErrorContext]) -> ClassifiedError:
         value = classify_api_error(error, **context)
         classified.append(value)
         return value
 
-    def plan(index, request, _body):
+    def plan(index: int, request: httpx.Request, _body: CodexRequest) -> httpx.Response:
         if index <= transient_count:
             return _transient('connection', request)
         return httpx.Response(status, json={'error': {'code': code, 'message': message}}, request=request)
@@ -253,6 +320,7 @@ def test_MI_036_permanent_auth_or_model_configuration_failure_keeps_native_termi
         summary = f'HTTP {status}: {message}'
         assert result['error'] == summary
         assert result['failure_reason'] == reason and result['failure_retryable'] is False
+        assert result['final_response'] is not None
         guidance, detail = result['final_response'].split('\n\nProvider said: ')
         assert detail == summary
         assert ('Sign in again' if status == 401 else f"Model '{agent.model}' isn't available") in guidance
@@ -265,8 +333,10 @@ def test_MI_036_permanent_auth_or_model_configuration_failure_keeps_native_termi
         assert classified[-1].retryable is False
 
 
-def test_raw_native_primary_transport_recovery_exceeds_single_cycle(tmp_path, monkeypatch):
-    def fail_connection(_index, request, _body):
+def test_raw_native_primary_transport_recovery_exceeds_single_cycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_connection(_index: int, request: httpx.Request, _body: CodexRequest) -> httpx.Response:
         return _transient('connection', request)
 
     with _native_model(tmp_path, monkeypatch, fail_connection, primary_only=True) as (agent, config, attempts, wires):
@@ -280,7 +350,9 @@ def test_raw_native_primary_transport_recovery_exceeds_single_cycle(tmp_path, mo
 
 
 @pytest.mark.parametrize('scope', ['unbound', 'other_session', 'missing_request_id'])
-def test_MI_036_unbound_or_unmatched_call_keeps_downstream_error_and_does_not_stop(tmp_path, monkeypatch, scope):
+def test_MI_036_unbound_or_unmatched_call_keeps_downstream_error_and_does_not_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
     from hermes_cli.middleware import run_llm_execution_middleware
 
     with _native_model(tmp_path, monkeypatch, None) as (agent, _config, _attempts, _wires):
@@ -300,14 +372,16 @@ def test_MI_036_unbound_or_unmatched_call_keeps_downstream_error_and_does_not_st
             interrupt.assert_not_called()
 
 
-def _notify_error(session_id, api_request_id):
+def _notify_error(session_id: str, api_request_id: str) -> None:
     from hermes_cli.lifecycle import invoke_hook
 
     invoke_hook('api_request_error', session_id=session_id, api_request_id=api_request_id, retryable=True)
 
 
 @pytest.mark.parametrize('park', ['provider', 'error_hook'])
-def test_MI_036_expired_callback_cannot_interrupt_replacement_binding_with_same_identity(tmp_path, monkeypatch, park):
+def test_MI_036_expired_callback_cannot_interrupt_replacement_binding_with_same_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, park: str
+) -> None:
     from hermes_cli.middleware import run_llm_execution_middleware
     from hermes_scope import carry
 
@@ -316,13 +390,13 @@ def test_MI_036_expired_callback_cannot_interrupt_replacement_binding_with_same_
         hook_timeout = 30
         original = ValueError('Late abandoned request failure.')
         errors, calls = [], []
-        def downstream(payload):
+        def downstream(payload: JsonObject) -> None:
             calls.append(payload)
             if park == 'provider':
                 entered.set()
                 assert release.wait(hook_timeout)
             raise original
-        def work():
+        def work() -> None:
             try:
                 run_llm_execution_middleware({'old': True}, downstream,
                     session_id=agent.session_id, api_request_id='reused-request-id')
@@ -359,7 +433,9 @@ def test_MI_036_expired_callback_cannot_interrupt_replacement_binding_with_same_
                 worker.join(hook_timeout)
 
 
-def test_MI_036_overlap_rejected_and_context_failure_releases_binding(tmp_path, monkeypatch):
+def test_MI_036_overlap_rejected_and_context_failure_releases_binding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     with _native_model(tmp_path, monkeypatch, None) as (agent, _config, _attempts, _wires):
         with pytest.raises(ValueError, match='Mission scope exited'):
             with _budget(agent, 1):
@@ -372,7 +448,9 @@ def test_MI_036_overlap_rejected_and_context_failure_releases_binding(tmp_path, 
 
 
 @pytest.mark.parametrize('succeed', [False, True])
-def test_MI_036_research_uses_guard_from_actual_registered_plugin(tmp_path, monkeypatch, succeed):
+def test_MI_036_research_uses_guard_from_actual_registered_plugin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, succeed: bool
+) -> None:
     """MI_039 MI_041"""
     from types import SimpleNamespace
     import hermes_cli.runtime_provider
@@ -384,7 +462,7 @@ def test_MI_036_research_uses_guard_from_actual_registered_plugin(tmp_path, monk
     observation = importlib.import_module('plugins.signal-scout.scout_runtime.browser.observation')
     from tests.signal_scout.support.model import FakeSession
 
-    def plan(index, request, body):
+    def plan(index: int, request: httpx.Request, body: CodexRequest) -> httpx.Response:
         if succeed and index == 6:
             return _response(request, body, 'Registered mission budget succeeded.')
         if succeed and index == 7:
@@ -396,7 +474,7 @@ def test_MI_036_research_uses_guard_from_actual_registered_plugin(tmp_path, monk
         monkeypatch.setattr(hermes_cli.runtime_provider, 'resolve_runtime_provider', lambda **_: {
             'api_mode': agent.api_mode, 'base_url': agent.base_url, 'api_key': agent.api_key})
         class MissionAgent(run_agent.AIAgent):
-            def __new__(cls, **_):
+            def __new__(cls, **_: object) -> ModelAgent:
                 return agent
         monkeypatch.setattr(run_agent, 'AIAgent', MissionAgent)
         gate = FakeSession()
@@ -411,15 +489,17 @@ def test_MI_036_research_uses_guard_from_actual_registered_plugin(tmp_path, monk
         if succeed:
             assert result['final_response'] == 'Registered mission budget succeeded.'
             assert attempts[0]['tools'] and not attempts[-1].get('tools')
-            assert attempts[0]['instructions'] != attempts[-1]['instructions']
+            assert _instructions(attempts[0]) != _instructions(attempts[-1])
         else:
             assert result['interrupted'] is True
 
 
 @pytest.mark.parametrize('limit,empty_at', [(6, 1), (6, 3), (6, 5), (6, 6), (3, 1), (1, 1)])
-def test_MI_036_native_invalid_return_and_transport_failures_share_application_budget(tmp_path, monkeypatch, caplog, limit, empty_at):
+def test_MI_036_native_invalid_return_and_transport_failures_share_application_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, limit: int, empty_at: int
+) -> None:
     mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
-    def plan(index, request, body):
+    def plan(index: int, request: httpx.Request, body: CodexRequest) -> httpx.Response:
         if index == empty_at:
             return _empty_completed_response(request, body)
         if index <= limit:
@@ -437,6 +517,7 @@ def test_MI_036_native_invalid_return_and_transport_failures_share_application_b
         assert len(set(ids)) == 1 and all(value == attempts[0] for value in attempts)
         assert [error[:2] for error in errors] == [call[:2] for call in ids]
         assert result['completed'] is False and mission.MissionOutcome.from_native(result) == 1
+        assert result['final_response'] is not None
         assert 'Forbidden beyond application cap.' not in result['final_response']
         interrupt.assert_called_once_with(hard_cancel=True)
         assert agent.provider == 'openai-codex' and agent._fallback_activated is False
@@ -446,8 +527,10 @@ def test_MI_036_native_invalid_return_and_transport_failures_share_application_b
 
 
 @pytest.mark.parametrize('empty_at', [1, 5])
-def test_MI_036_mixed_native_invalid_response_allows_sixth_success_then_fresh_call_budget(tmp_path, monkeypatch, empty_at):
-    def plan(index, request, body):
+def test_MI_036_mixed_native_invalid_response_allows_sixth_success_then_fresh_call_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, empty_at: int
+) -> None:
+    def plan(index: int, request: httpx.Request, body: CodexRequest) -> httpx.Response:
         if index == empty_at:
             return _empty_completed_response(request, body)
         if index not in (6, 12):
@@ -469,7 +552,7 @@ def test_MI_036_mixed_native_invalid_response_allows_sixth_success_then_fresh_ca
         assert len(set(ids[:6])) == len(set(ids[6:])) == 1 and ids[0] != ids[6]
         assert [error[:2] for error in errors] == [call[:2] for call in ids[:5] + ids[6:11]]
         assert all(value == attempts[6] for value in attempts[6:])
-        assert attempts[6]['instructions'] == attempts[0]['instructions']
+        assert _instructions(attempts[6]) == _instructions(attempts[0])
         assert attempts[6]['tools'] == attempts[0]['tools']
         assert attempts[6]['input'][:len(attempts[0]['input'])] == attempts[0]['input']
         retained = json.dumps(wires[-1]['body']['input'])

@@ -1,7 +1,21 @@
+from __future__ import annotations
+
 import base64
 import json
 import shutil
 import subprocess
+from typing import TypedDict
+
+
+class WindowInfo(TypedDict):
+    handle: int
+    title: str
+    visible: bool
+    top: int
+    left: int
+    width: int
+    height: int
+    enumeration: dict[str, int | bool | None]
 
 
 SCRIPT = r'''
@@ -113,11 +127,11 @@ ConvertTo-Json -InputObject $window -Compress
 
 
 class NativeWindow:
-    def __init__(self, title):
+    def __init__(self, title: str) -> None:
         self.title = title
         self.handle = None
 
-    def _perform(self, action, **args):
+    def _perform(self, action: str, **args: str | int) -> WindowInfo:
         executable = shutil.which('powershell.exe')
         if not executable:
             raise RuntimeError('Native WSLg window verification requires Windows PowerShell interop.')
@@ -132,14 +146,14 @@ class NativeWindow:
         self.handle = observed['handle']
         return observed
 
-    def inspect(self):
+    def inspect(self) -> WindowInfo:
         return self._perform('inspect')
 
-    def click(self, x, y, width, height):
+    def click(self, x: int, y: int, width: int, height: int) -> WindowInfo:
         return self._perform('click',x=x,y=y,width=width,height=height)
 
-    def type(self, text):
+    def type(self, text: str) -> WindowInfo:
         return self._perform('type',text=text)
 
-    def close(self):
+    def close(self) -> WindowInfo:
         return self._perform('close')

@@ -1,13 +1,47 @@
-from base64 import b64encode
-from copy import deepcopy
+from __future__ import annotations
+
 import json
 import logging
-from pathlib import Path
 import signal
-from threading import Event
 import time
+from base64 import b64encode
+from collections.abc import Iterator, Sequence
+from copy import deepcopy
+from pathlib import Path
+from threading import Event
+from typing import TYPE_CHECKING, Any, NotRequired, TypeAlias, TypedDict, Unpack
 
 import httpx
+
+if TYPE_CHECKING:
+    from httpx._client import UseClientDefault
+    from httpx._types import AuthTypes
+    from scout_runtime.browser._cdp import _NavigationOutcome
+    from scout_runtime.browser.session import BrowserSession
+    from scout_runtime.hermes import Message
+    from scout_runtime.model_requests import _Attempt
+    from scout_runtime.review_evidence import EvidenceRecord
+
+
+JsonObject: TypeAlias = dict[str, Any]
+
+
+class CodexRequest(TypedDict):
+    model: str
+    input: list[Message]
+    instructions: NotRequired[str]
+    tools: NotRequired[list[JsonObject]]
+
+
+class _ReviewCase(TypedDict):
+    goal: str
+    evidence: list[EvidenceRecord]
+
+
+class SendOptions(TypedDict, total=False):
+    stream: bool
+    auth: AuthTypes | UseClientDefault | None
+    follow_redirects: bool | UseClientDefault
 
 _native_send = httpx.Client.send
 _main_calls = 0
@@ -25,27 +59,52 @@ _REPORT_TASKS = [
 
 
 class BrokenStream(httpx.SyncByteStream):
-    def __init__(self, request):
+    def __init__(self, request: httpx.Request) -> None:
         self.request = request
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[bytes]:
         yield b'data: {"type":"response.created","response":{"id":"broken-fixture"}}\n\n'
         raise httpx.ReadError("[Errno 32] Broken pipe", request=self.request)
 
 
-def _broken(request):
+def _broken(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=BrokenStream(request), request=request)
 
 
-def _current_attempt():
+def _current_attempt() -> _Attempt:
     from hermes_cli.plugins import get_plugin_manager
-    guard = get_plugin_manager()._plugins['signal-scout'].module.model_requests
+    plugin = get_plugin_manager()._plugins['signal-scout'].module
+    assert plugin is not None
+    guard = plugin.model_requests
     attempt = guard._request_attempt.get()
     assert attempt is not None and attempt.binding.max_attempts == 6
     return attempt
 
 
-def _reply(request, body, items):
+def _prompt_and_input(body: CodexRequest) -> tuple[str, list[Message]]:
+    from agent.codex_responses_adapter import extract_developer_prompt
+
+    items = body['input']
+    prompt = extract_developer_prompt(items)
+    if prompt is None:
+        prompt = body.get('instructions')
+    else:
+        items = items[1:]
+    assert isinstance(prompt, str) and prompt.strip()
+    return prompt, items
+
+
+def _review_case(body: CodexRequest) -> _ReviewCase:
+    _, items = _prompt_and_input(body)
+    item, = items
+    parts = item['content']
+    assert isinstance(parts, list)
+    part, = parts
+    assert item['role'] == 'user' and part['type'] == 'input_text'
+    return json.loads(part['text'])
+
+
+def _reply(request: httpx.Request, body: CodexRequest, items: Sequence[JsonObject]) -> httpx.Response:
     final = {"id": "cli-fixture", "model": body["model"], "status": "completed", "output": items,
              "usage": {"input_tokens": 10, "output_tokens": 4, "total_tokens": 14}}
     events = [{"type": "response.output_item.done", "output_index": index, "item": item}
@@ -55,22 +114,22 @@ def _reply(request, body, items):
     return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=data, request=request)
 
 
-def _message(text):
+def _message(text: str) -> JsonObject:
     return {"type": "message", "id": "fixture-answer", "role": "assistant", "status": "completed",
             "content": [{"type": "output_text", "text": text, "annotations": []}]}
 
 
-def _function_call(name, call_id, args):
+def _function_call(name: str, call_id: str, args: JsonObject) -> dict[str, str]:
     return {"type": "function_call", "id": "item-" + call_id, "call_id": call_id,
             "name": name, "arguments": json.dumps(args),
             "status": "completed"}
 
 
-def _tool(action, args, activity):
+def _tool(action: str, args: dict[str, str], activity: str) -> dict[str, str]:
     return _function_call("browser_scout", "call-" + action, {"action": action, "args": args, "activity": activity})
 
 
-def _output_text(body, call_id=None):
+def _output_text(body: CodexRequest, call_id: str | None = None) -> str:
     outputs = [item for item in body["input"] if item.get("type") == "function_call_output"
                and (call_id is None or item.get("call_id") == call_id)]
     assert outputs, f"Native result missing from next inference for {call_id}"
@@ -81,13 +140,13 @@ def _output_text(body, call_id=None):
     return native
 
 
-def _result(body, call_id=None):
+def _result(body: CodexRequest, call_id: str | None = None) -> JsonObject:
     output = _output_text(body, call_id)
     assert output.startswith('<untrusted_tool_result source="browser_scout">\n')
     return json.loads(output.split("\n\n", 1)[1].rsplit("\n</untrusted_tool_result>", 1)[0])
 
 
-def _inspect_source(result):
+def _inspect_source(result: JsonObject) -> dict[str, str]:
     snapshot = result["data"]["snapshot"]
     matches = [row for row in snapshot.splitlines() if '"Inspect source"' in row and "[@s" in row]
     assert len(matches) == 1
@@ -95,19 +154,19 @@ def _inspect_source(result):
     return _tool("click", {"ref": reference}, "Inspect controlled source control")
 
 
-def _control(request, body):
+def _control(request: httpx.Request, body: CodexRequest) -> httpx.Response:
     if _main_calls == 2:
         assert _result(body)['status'] == 'success'
         # Let the operator read the board before the offline model finishes its next response.
         agent = _current_attempt().binding.agent
         steer = agent.steer
 
-        def observe_change(*args, **kwargs):
-            accepted = steer(*args, **kwargs)
+        def observe_change(text: str, *, ticket: int) -> bool:
+            accepted = steer(text, ticket=ticket)
             _steered.set()
             return accepted
 
-        agent.steer = observe_change
+        setattr(agent, "steer", observe_change)
         return _reply(request, body, [_function_call('todo_list', 'task-write', {'todos': _REPORT_TASKS})])
     if _main_calls == 3:
         assert json.loads(_output_text(body, 'task-write'))['todos'] == _REPORT_TASKS
@@ -124,7 +183,7 @@ def _control(request, body):
     return _reply(request, body, [_message('The button says Inspect source.')])
 
 
-def _send(self, request, **kwargs):
+def _send(self: httpx.Client, request: httpx.Request, **kwargs: Unpack[SendOptions]) -> httpx.Response:
     global _attempt_awaiting_reconnect
     global _main_calls, _scenario, _retry_body
     if request.url.host == "discord.com":
@@ -143,16 +202,14 @@ def _send(self, request, **kwargs):
             return _native_send(self, request, **kwargs)
         raise AssertionError("Unexpected external HTTP request in offline CLI fixture")
     assert b"offline-discord-fixture" not in request.content
-    body = json.loads(request.content)
+    body: CodexRequest = json.loads(request.content)
     if _attempt_awaiting_reconnect is not None:
         assert _current_attempt() is _attempt_awaiting_reconnect and body == _retry_body
         _attempt_awaiting_reconnect = None
         return _broken(request)
     if not body.get('tools'):
-        item, = body['input']
-        part, = item['content']
-        assert item['role'] == 'user' and part['type'] == 'input_text'
-        case = json.loads(part['text'])
+        case = _review_case(body)
+        assert _scenario is not None
         assert case['goal'] == (_REVISED if _scenario == 'control' else 'CLI fixture ' + _scenario)
         if _scenario == 'blocked':
             record = next(row for row in case['evidence'] if row['action'] == 'navigate')
@@ -168,11 +225,12 @@ def _send(self, request, **kwargs):
     assert names == {"browser_scout", "scout_report_blocker", "todo_list", "skills_list", "skill_view"}, names
     if _main_calls == 1:
         assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0), "Research inherited a process alarm"
-        index = body["instructions"].partition("<available_skills>")[2].partition("</available_skills>")[0]
+        prompt, items = _prompt_and_input(body)
+        index = prompt.partition("<available_skills>")[2].partition("</available_skills>")[0]
         for skill in ("browser-research", "cookie-consent", "login-required", "captcha",
                       "image-editors", "online-shopping", "articles-and-reference", "unfamiliar-site"):
             assert f"signal-scout:{skill}: " in index, skill
-        initial = json.dumps(body["input"], ensure_ascii=False)
+        initial = json.dumps(items, ensure_ascii=False)
         for scenario in ("success", "exhaust", "fatal", "interrupted", "blocked", "cancel", "headed",
                          "startupfail", "budgetsuccess", "budgetexhaust", "reporting", "control"):
             if "CLI fixture " + scenario in initial:
@@ -181,7 +239,7 @@ def _send(self, request, **kwargs):
         assert _scenario is not None
         if _scenario in {'exhaust', 'budgetsuccess', 'budgetexhaust'}:
             import agent.retry_utils
-            agent.retry_utils.jittered_backoff = lambda *_args, **_kwargs: 0
+            setattr(agent.retry_utils, 'jittered_backoff', lambda *_args, **_kwargs: 0)
         if _scenario == "startupfail":
             return httpx.Response(401, json={"error": {"message": "Offline fixture authentication failure", "type": "invalid_request_error"}}, request=request)
         logger = logging.getLogger("tools.cli_fixture")
@@ -197,14 +255,19 @@ def _send(self, request, **kwargs):
             import importlib
             evidence = importlib.import_module('plugins.signal-scout.scout_runtime.browser.session')
             native = evidence.BrowserSession._command
-            def command(self, method, params=None, session=None,**kwargs):
+            def command(
+                self: BrowserSession, method: str, params: JsonObject | None = None, session: str | None = None,
+                **kwargs: object,
+            ) -> JsonObject | _NavigationOutcome:
                 if method == 'Page.navigate':
                     raise evidence.OwnershipFailure('Controlled permanent browser ownership failure.')
                 return native(self, method, params, session, **kwargs)
             evidence.BrowserSession._command = command
         if _scenario == "blocked":
             from hermes_cli.plugins import get_plugin_manager
-            adapter = get_plugin_manager()._plugins['signal-scout'].module.browser_tools
+            plugin = get_plugin_manager()._plugins['signal-scout'].module
+            assert plugin is not None
+            adapter = plugin.browser_tools
             adapter._binding.session._permissions['navigate'] = 'blocked'
         return _reply(request, body, [_tool("navigate", {"url": "http://public.test/cli-mission"}, "Read controlled research source")])
     if _scenario == 'control':
@@ -221,7 +284,9 @@ def _send(self, request, **kwargs):
             assert json.loads(_output_text(body, 'blocker-set'))['status'] == 'success'
             assert json.loads(_output_text(body, 'task-write'))['todos'] == _REPORT_TASKS
             from hermes_cli.plugins import get_plugin_manager
-            reports = get_plugin_manager()._plugins['signal-scout'].module.reporting._binding
+            plugin = get_plugin_manager()._plugins['signal-scout'].module
+            assert plugin is not None
+            reports = plugin.reporting._binding
             deadline = time.monotonic() + 20
             while time.monotonic() < deadline:
                 saved = sorted((reports.directory / 'periodic').glob('*.json'))

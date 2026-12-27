@@ -1,3 +1,72 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Protocol, TypeAlias, TypedDict, cast
+from unittest.mock import MagicMock
+
+if TYPE_CHECKING:
+    from threading import Event
+
+    import httpx
+    from scout_runtime.hermes import Message, NativeAgent
+
+    from tests.signal_scout.support.model import JsonObject
+
+    class ClientOptions(TypedDict, total=False):
+        api_key: str
+        base_url: str
+        timeout: float | httpx.Timeout
+        default_headers: dict[str, str]
+        max_retries: int
+        http_client: httpx.Client
+
+    class ContextCompressor(Protocol):
+        last_prompt_tokens: int
+        compression_count: int
+
+    class ModelAgent(NativeAgent, Protocol):
+        _api_max_retries: int
+        _cached_system_prompt: str
+        _hard_interrupt_requested: Event
+        _interrupt_requested: bool
+        _fallback_activated: bool
+        _fallback_chain: list[dict[str, str]]
+        api_key: str
+        client: object
+        compression_enabled: bool
+        codex_responses_native_compaction: bool
+        context_compressor: ContextCompressor
+        valid_tool_names: set[str]
+
+    Plan: TypeAlias = Callable[[int, JsonObject], SimpleNamespace]
+    OfflinePlan: TypeAlias = Callable[[int, JsonObject], SimpleNamespace | None]
+
+    class Response(Protocol):
+        def __call__(self, calls: Iterable[SimpleNamespace] = (), content: str = ...) -> SimpleNamespace: ...
+
+    class Tool(Protocol):
+        def __call__(self, request: JsonObject, name: str = ..., call_id: str = ...) -> SimpleNamespace: ...
+
+    class ModelResult(Protocol):
+        def __call__(self, message: Message, *, allow_guardrail: bool = False) -> JsonObject: ...
+
+    class FakeMain(Protocol):
+        def __call__(
+            self, plan: Plan, *, iterations: int = 6
+        ) -> AbstractContextManager[tuple[ModelAgent, list[JsonObject]]]: ...
+
+
+class ModelFixture(TypedDict):
+    response: Response
+    tool: Tool
+    wire_tool_replies: Callable[[JsonObject], list[Message]]
+    model_result: ModelResult
+    offline_main: Callable[[OfflinePlan], AbstractContextManager[tuple[MagicMock, list[JsonObject]]]]
+    fake_main: FakeMain
+
 
 FAKE_MAIN = r'''
 from contextlib import contextmanager
@@ -106,3 +175,9 @@ def fake_main(plan, *, iterations=6):
         finally:
             agent.close()
 '''
+
+
+def load_model_fixture() -> ModelFixture:
+    namespace = {"json": json}
+    exec(FAKE_MAIN, namespace)
+    return cast(ModelFixture, namespace)

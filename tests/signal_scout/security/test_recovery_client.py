@@ -1,13 +1,26 @@
+from __future__ import annotations
+
 import importlib
-from pathlib import Path
 import socket
 import threading
+from collections.abc import Callable, Iterator
+from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, TypeAlias, cast
 
 import pytest
 
 from tests.signal_scout.support.stack import lifecycle
 from tests.signal_scout.support.unit_browser import CONFIG, owner_module, settings
+
+if TYPE_CHECKING:
+    from browser_run import BrowserRun
+    from scout_runtime.browser.recovery import RecoveryClient
+
+    from tests.signal_scout.support.model import JsonObject
+    from tests.signal_scout.support.unit_browser import BrowserBoundary
+
+    OwnerChannel: TypeAlias = tuple[RecoveryClient, "RecoveryServer", SimpleNamespace]
 
 recovery = importlib.import_module('plugins.signal-scout.scout_runtime.browser.recovery')
 lifetime = importlib.import_module('plugins.signal-scout.scout_runtime.browser.lifetime')
@@ -16,7 +29,7 @@ from repair_server import RecoveryServer
 
 
 @pytest.fixture
-def owner_channel():
+def owner_channel() -> Iterator[OwnerChannel]:
     config = settings.load_settings(CONFIG)
     endpoint = 'ws://172.30.242.3:9222/devtools/browser/12345678-1234-1234-1234-123456789abc'
     network = config['scout_network']
@@ -24,40 +37,49 @@ def owner_channel():
     browser = SimpleNamespace(config=config, generation=1, creation_pending=False, endpoint=endpoint, repair_cleanup_timeout=1,
         recovery_status=lambda *_: endpoint, settle_creation=lambda *_: None,
         report_repair_failure=lambda *_: None, ensure_repair_diagnostics=lambda *_: None)
-    with RecoveryServer(browser) as server:
+    with RecoveryServer(cast("BrowserRun", browser)) as server:
+        assert server.socket_directory is not None
         client = recovery.RecoveryClient('/tmp/scout-recovery/owner.sock', server.nonce, config)
         client.path = str(server.socket_directory / 'owner.sock')
         yield client, server, browser
 
 
-def test_AG_010_SR_005_actual_owner_channel_validates_grant_and_descriptor(owner_channel):
+def test_AG_010_SR_005_actual_owner_channel_validates_grant_and_descriptor(owner_channel: OwnerChannel) -> None:
     client, server, browser = owner_channel
     result = client.request('status', 1, lifetime.RequestAuthority('valid'), 2)
+    assert 'owned' in result
     assert result['owned'] == recovery.OwnedEndpoint(1, browser.endpoint)
-    assert Path(server.socket_directory).stat().st_mode & 0o777 == 0o711
+    assert server.socket_directory is not None
+    assert server.socket_directory.stat().st_mode & 0o777 == 0o711
     client.nonce = 'f' * 64
     with pytest.raises(recovery.OwnershipFailure):
         client.request('status', 1, lifetime.RequestAuthority('bad-grant'), 2)
 
 
-def test_SR_022_owner_rpc_preserves_original_exception_and_phase(owner_channel, caplog):
+def test_SR_022_owner_rpc_preserves_original_exception_and_phase(
+    owner_channel: OwnerChannel, caplog: pytest.LogCaptureFixture
+) -> None:
     client, server, _ = owner_channel
+    assert server.socket_directory is not None
     client.path = str(server.socket_directory / 'unavailable.sock')
     with pytest.raises(recovery.ControlUnavailable, match='Browser owner channel unavailable'):
         client.request('status', 1, lifetime.RequestAuthority('unavailable'), 2)
     records = [record for record in caplog.records if record.name == recovery.__name__]
     assert len(records) == 1
     record = records[0]
+    assert record.exc_info
     assert record.exc_info[0] is FileNotFoundError
     assert 'operation=status phase=connect generation=1' in record.getMessage()
     assert client.nonce not in record.getMessage()
 
 
-def test_AG_006_AG_010_revoke_closes_actual_rpc_and_blocks_host_publish(owner_channel):
+def test_AG_006_AG_010_revoke_closes_actual_rpc_and_blocks_host_publish(owner_channel: OwnerChannel) -> None:
     client, server, browser = owner_channel
     parked, release, finished = threading.Event(), threading.Event(), threading.Event()
     published = []
-    def replace(expected, deadline, stopped, publish):
+    def replace(
+        expected: int, deadline: float, stopped: Callable[[], bool], publish: Callable[[str], None]
+    ) -> tuple[str, None]:
         parked.set()
         assert release.wait(5)
         if stopped():
@@ -68,7 +90,7 @@ def test_AG_006_AG_010_revoke_closes_actual_rpc_and_blocks_host_publish(owner_ch
     browser.replace_owned = replace
     authority = lifetime.RequestAuthority('abandoned-rpc')
     errors = []
-    def request():
+    def request() -> None:
         try:
             client.request('restart', 1, authority, 3)
         except Exception as error:
@@ -89,7 +111,7 @@ def test_AG_006_AG_010_revoke_closes_actual_rpc_and_blocks_host_publish(owner_ch
         thread.join(5)
 
 
-def test_AG_006_socket_registered_after_revocation_cannot_send():
+def test_AG_006_socket_registered_after_revocation_cannot_send() -> None:
     authority = lifetime.RequestAuthority('expired')
     authority.revoke()
     left, right = socket.socketpair()
@@ -106,9 +128,12 @@ def test_AG_006_socket_registered_after_revocation_cannot_send():
     ({'action': 'click', 'args': {'ref': 'css=#untrusted'}}, False, True),
     ({'action': 'navigate', 'args': {'url': 'https://example.com/'}}, True, False),
 ])
-def test_BR_006_AG_010_invalid_or_blocked_request_never_calls_owner(boundary, proposal, blocked, format_error):
+def test_BR_006_AG_010_invalid_or_blocked_request_never_calls_owner(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, proposal: JsonObject, blocked: bool,
+    format_error: bool,
+) -> None:
     calls = []
-    boundary.browser.recovery = SimpleNamespace(request=lambda *args: calls.append(args))
+    monkeypatch.setattr(boundary.browser, 'recovery', SimpleNamespace(request=lambda *args: calls.append(args)))
     if blocked:
         boundary.session._permissions['navigate'] = 'blocked'
     result = boundary.session.request(proposal)
@@ -117,11 +142,11 @@ def test_BR_006_AG_010_invalid_or_blocked_request_never_calls_owner(boundary, pr
     assert calls == [] and not boundary.effects and not boundary.closed
 
 
-def test_AG_010_retired_helper_finishes_only_its_captured_generation(monkeypatch):
+def test_AG_010_retired_helper_finishes_only_its_captured_generation(monkeypatch: pytest.MonkeyPatch) -> None:
     from browser.supervisor import SUPERVISOR_REGISTRY
     parked, release = threading.Event(), threading.Event()
     started, stopped = [], []
-    def start(task, endpoint, **_):
+    def start(task: str, endpoint: str, **_: object) -> SimpleNamespace:
         started.append((task, endpoint))
         if task == 'old-generation':
             parked.set()
@@ -146,7 +171,9 @@ def test_AG_010_retired_helper_finishes_only_its_captured_generation(monkeypatch
         release.set()
 
 
-def test_AG_010_bootstrap_retirement_never_reenters_global_session_creation(monkeypatch, tmp_path):
+def test_AG_010_bootstrap_retirement_never_reenters_global_session_creation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     from browser.supervisor import SUPERVISOR_REGISTRY
 
     monkeypatch.setenv('BROWSER_CDP_URL', 'ws://initial')
@@ -161,13 +188,13 @@ def test_AG_010_bootstrap_retirement_never_reenters_global_session_creation(monk
     stopped = []
     retired = threading.Event()
 
-    def delayed_close():
+    def delayed_close() -> None:
         parked.set()
         if release.wait(10):
             close()
             finished.set()
 
-    def stop(task):
+    def stop(task: str) -> None:
         stopped.append(task)
         retired.set()
 
@@ -197,7 +224,8 @@ def test_AG_010_bootstrap_retirement_never_reenters_global_session_creation(monk
     ('/usr/bin/foreign', True, False),
 ])
 def test_SR_005_bootstrap_reaper_keeps_start_identity_captured_before_pid_recycle(
-        monkeypatch, tmp_path, executable, own_directory, owned):
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, executable: str, own_directory: bool, owned: bool
+) -> None:
     from terminal_backends.process_registry import ProcessRegistry
     import gateway.status
 
@@ -207,16 +235,16 @@ def test_SR_005_bootstrap_reaper_keeps_start_identity_captured_before_pid_recycl
     (directory / (name + '.pid')).write_text(str(pid))
     current = ['old-start']
     events, signals = [], []
-    def start(actual):
+    def start(actual: int) -> str:
         events.append(('start', actual))
         return current[0]
-    def process(actual):
+    def process(actual: int) -> SimpleNamespace:
         events.append(('inspect', actual))
         current[0] = 'recycled-foreign-start'
         return SimpleNamespace(exe=lambda: executable, environ=lambda: {
             'AGENT_BROWSER_SOCKET_DIR': str(directory if own_directory else tmp_path),
         })
-    def terminate(actual, captured):
+    def terminate(actual: int, captured: str) -> None:
         events.append(('terminate', actual, captured))
         if current[0] == captured:
             signals.append(actual)

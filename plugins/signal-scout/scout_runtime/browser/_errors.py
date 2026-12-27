@@ -7,7 +7,8 @@ class BrowserFailure(RuntimeError):
 
 
 class _RequiredFrameUnavailable(ActionRejected):
-    def __init__(self, reason="Required browser target or frame is unavailable.", *, frame=None, parent=None):
+    def __init__(self, reason: str = "Required browser target or frame is unavailable.", *,
+                 frame: str | None = None, parent: str | None = None) -> None:
         self.frame, self.parent = frame, parent
         super().__init__(reason)
 

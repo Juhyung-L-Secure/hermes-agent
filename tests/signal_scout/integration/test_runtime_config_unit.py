@@ -8,13 +8,13 @@ import yaml
 from tests.signal_scout.support.stack import lifecycle
 
 
-def source(tmp_path):
+def source(tmp_path: Path) -> Path:
     path = tmp_path / 'operator.yaml'
     path.write_bytes(lifecycle.CONFIG.read_bytes())
     return path
 
 
-def test_BT_006_constructor_and_close_allocate_nothing(monkeypatch, tmp_path):
+def test_BT_006_constructor_and_close_allocate_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(Path, 'home', lambda: tmp_path)
     path = source(tmp_path)
     before = sorted(item.name for item in tmp_path.iterdir())
@@ -26,7 +26,9 @@ def test_BT_006_constructor_and_close_allocate_nothing(monkeypatch, tmp_path):
         run.start_helpers()
 
 
-def test_BT_006_entry_capture_binds_diagnostics_and_retains_only_fixed_slot(monkeypatch, tmp_path):
+def test_BT_006_entry_capture_binds_diagnostics_and_retains_only_fixed_slot(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.setattr(Path, 'home', lambda: tmp_path)
     path = source(tmp_path)
     run = lifecycle.BrowserRun(config_path=path)
@@ -39,7 +41,7 @@ def test_BT_006_entry_capture_binds_diagnostics_and_retains_only_fixed_slot(monk
         '' if args[:3] == ['docker', 'ps', '-aq'] else real_checked(args, **kw))
     observed = []
 
-    def stop():
+    def stop() -> None:
         observed.append((run._diagnostics.limit, run._diagnostics.capacity, run._diagnostics.level))
         assert run.config == config
         path.write_text('invalid later source')
@@ -57,7 +59,9 @@ def test_BT_006_entry_capture_binds_diagnostics_and_retains_only_fixed_slot(monk
 
 
 @pytest.mark.parametrize('fault', ['missing', 'malformed', 'directory', 'unreadable', 'range'])
-def test_BT_006_invalid_entry_source_has_no_last_slot_fallback(monkeypatch, tmp_path, fault):
+def test_BT_006_invalid_entry_source_has_no_last_slot_fallback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str
+) -> None:
     monkeypatch.setattr(Path, 'home', lambda: tmp_path)
     path = source(tmp_path)
     run = lifecycle.BrowserRun(config_path=path)
@@ -82,7 +86,9 @@ def test_BT_006_invalid_entry_source_has_no_last_slot_fallback(monkeypatch, tmp_
 
 
 @pytest.mark.parametrize('state', ['missing', 'stopped', 'unhealthy', 'healthy'])
-def test_BT_006_helpers_require_current_running_health_after_up(monkeypatch, state):
+def test_BT_006_helpers_require_current_running_health_after_up(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
     run = lifecycle.BrowserRun.__new__(lifecycle.BrowserRun)
     run.lock, run.compose = 1, ['docker', 'compose']
     monkeypatch.setattr(lifecycle, 'checked', lambda *_args, **_kw: '')
@@ -97,7 +103,7 @@ def test_BT_006_helpers_require_current_running_health_after_up(monkeypatch, sta
             run.start_helpers()
 
 
-def test_BT_006_host_entry_imports_stay_lightweight(tmp_path):
+def test_BT_006_host_entry_imports_stay_lightweight(tmp_path: Path) -> None:
     import subprocess
     import sys
     result = subprocess.run([sys.executable, '-I', '-c', '''

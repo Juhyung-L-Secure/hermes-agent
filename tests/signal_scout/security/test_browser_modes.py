@@ -1,25 +1,35 @@
-from contextlib import contextmanager
+from __future__ import annotations
+
+import inspect
 import json
 import selectors
 import subprocess
 import time
 import uuid
+from collections.abc import Generator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 import pytest
 import yaml
 
-from tests.signal_scout.support.stack import lifecycle
-from tests.signal_scout.support.browser import fixture_web, SETUP
+from tests.signal_scout.support import browser as boundary, browser as isolation, browser_policy as safeguards
+from tests.signal_scout.support.browser import SETUP, fixture_web
 from tests.signal_scout.support.browser_policy import OBSERVE, settings
-from tests.signal_scout.support import browser as boundary
-from tests.signal_scout.support import browser_policy as safeguards
-from tests.signal_scout.support import browser as isolation
 from tests.signal_scout.support.native_window import NativeWindow
+from tests.signal_scout.support.stack import lifecycle
+
+if TYPE_CHECKING:
+    from browser_run import BrowserRun
+
+    from tests.signal_scout.support.browser import WebFixture
+    from tests.signal_scout.support.stack import ScoutStack
 
 
 @contextmanager
-def configured_mode(stack, directory, mode):
+def configured_mode(stack: ScoutStack, directory: Path, mode: str) -> Generator[BrowserRun, None, None]:
     directory.mkdir()
     config = settings.load_settings(stack.browser_config_path)
     config['browser']['mode'] = mode
@@ -30,21 +40,23 @@ def configured_mode(stack, directory, mode):
     yield stack.browser_run(compose_files=(*stack.browser_compose_files, override), config_path=path)
 
 
-def probe(run, code, timeout=90):
+def probe(run: BrowserRun, code: str, timeout: float = 90) -> str:
     options = [value for key,setting in run.scout_environment().items() for value in ('-e',key+'='+setting)]
     return lifecycle.checked(run.compose + ['run','--rm','--no-deps','-T',*options,
         '--entrypoint','python','scout','-c',code], timeout=timeout)
 
 
 @pytest.fixture(scope='module')
-def headed_web(scout_stack, tmp_path_factory, native_display):
+def headed_web(
+    scout_stack: ScoutStack, tmp_path_factory: pytest.TempPathFactory, native_display: Path
+) -> Generator[WebFixture, None, None]:
     directory = tmp_path_factory.mktemp('headed-web')/'images'
     with configured_mode(scout_stack,directory,'headed') as configured:
         previous = (scout_stack.compose_command,scout_stack.browser_compose_files,scout_stack.browser_config_path)
         scout_stack.compose_command = configured.compose
         scout_stack.browser_compose_files = (*previous[1],directory/'images.yaml')
         scout_stack.browser_config_path = directory/'config.yaml'
-        generator = fixture_web.__wrapped__(scout_stack,tmp_path_factory)
+        generator = inspect.unwrap(fixture_web)(scout_stack,tmp_path_factory)
         try:
             yield next(generator)
         finally:
@@ -55,7 +67,9 @@ def headed_web(scout_stack, tmp_path_factory, native_display):
 
 
 @pytest.mark.parametrize('value', [None, 'auto', True, []])
-def test_SR_011_invalid_or_missing_mode_fails_explicitly(tmp_path, value):
+def test_SR_011_invalid_or_missing_mode_fails_explicitly(
+    tmp_path: Path, value: str | bool | list[object] | None
+) -> None:
     config = settings.load_settings(lifecycle.CONFIG)
     if value is None:
         del config['browser']['mode']
@@ -67,7 +81,9 @@ def test_SR_011_invalid_or_missing_mode_fails_explicitly(tmp_path, value):
         settings.load_settings(path)
 
 
-def test_SR_011_SR_012_production_headless_has_no_host_display(scout_stack, monkeypatch):
+def test_SR_011_SR_012_production_headless_has_no_host_display(
+    scout_stack: ScoutStack, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.delenv('WAYLAND_DISPLAY', raising=False)
     monkeypatch.delenv('XDG_RUNTIME_DIR', raising=False)
     monkeypatch.setattr(lifecycle.wayland, 'resolve_wayland', lambda: pytest.fail('Headless discovered a display'))
@@ -76,7 +92,9 @@ def test_SR_011_SR_012_production_headless_has_no_host_display(scout_stack, monk
         info = run.inspect_owned()
         assert [m['Destination'] for m in info['Mounts'] if m['Type']=='bind'] == ['/opt/scout/config.yaml']
         assert not info['HostConfig']['PortBindings']
-        assert set(run.inspect_helper('firewall')['NetworkSettings']['Networks']) == {run.model['networks']['restricted']['name']}
+        firewall = run.inspect_helper('firewall')
+        assert firewall is not None
+        assert set(firewall['NetworkSettings']['Networks']) == {run.model['networks']['restricted']['name']}
         probe(run, OBSERVE + r'''
 with Browser(config) as browser, connect(os.environ['BROWSER_CDP_URL'],proxy=None,open_timeout=2) as observer:
     assert dimensions(attach(pages()[0]))==browser.settings['browser']['viewport']
@@ -93,7 +111,9 @@ assert not any((p/'comm').read_text().strip() in {'Xvfb','x11vnc'} for p in Path
 '''])
 
 
-def test_SR_011_SR_012_native_headed_uses_only_granted_socket(scout_stack, tmp_path, native_display):
+def test_SR_011_SR_012_native_headed_uses_only_granted_socket(
+    scout_stack: ScoutStack, tmp_path: Path, native_display: Path
+) -> None:
     with configured_mode(scout_stack,tmp_path/'native','headed') as run, run:
         info = run.inspect_owned()
         binds={m['Destination']:m for m in info['Mounts'] if m['Type']=='bind'}
@@ -101,7 +121,9 @@ def test_SR_011_SR_012_native_headed_uses_only_granted_socket(scout_stack, tmp_p
         assert binds[str(lifecycle.wayland.SOCKET)]['Source']==str(native_display.resolve())
         assert binds[str(lifecycle.wayland.SOCKET)]['RW'] is False
         for service in ('proxy','firewall'):
-            assert [m['Destination'] for m in run.inspect_helper(service)['Mounts'] if m['Type']=='bind']==['/opt/scout/config.yaml']
+            info = run.inspect_helper(service)
+            assert info is not None
+            assert [m['Destination'] for m in info['Mounts'] if m['Type']=='bind']==['/opt/scout/config.yaml']
         lifecycle.checked(['docker','exec',run.container,'python3','-c',r'''
 from pathlib import Path
 import json
@@ -122,7 +144,9 @@ with Browser(config) as browser, connect(os.environ['BROWSER_CDP_URL'],proxy=Non
 ''')
 
 
-def test_SR_012_SR_013_native_window_mouse_keys_and_stale_scout_reference_rejects(headed_web):
+def test_SR_012_SR_013_native_window_mouse_keys_and_stale_scout_reference_rejects(
+    headed_web: WebFixture,
+) -> None:
     stack, _, _, _ = headed_web
     with stack.browser_run() as run:
         options = [value for key,setting in run.scout_environment().items() for value in ('-e',key+'='+setting)]
@@ -172,7 +196,8 @@ with Browser(config) as browser:
         child = subprocess.Popen(run.compose+['run','--rm','--no-deps','-T',*options,
             '--entrypoint','python','scout','-u','-c',code], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0)
-        def line():
+        def line() -> str:
+            assert child.stdout is not None
             with selectors.DefaultSelector() as ready:
                 ready.register(child.stdout,selectors.EVENT_READ)
                 assert ready.select(45), 'Controlled Scout/native-window synchronization timed out'
@@ -181,7 +206,8 @@ with Browser(config) as browser:
                 _, errors = child.communicate(timeout=30)
                 pytest.fail('Controlled Scout fixture exited: ' + errors.decode()[-2000:])
             return value
-        def resume():
+        def resume() -> None:
+            assert child.stdin is not None
             child.stdin.write(b'\n');child.stdin.flush()
         try:
             points=json.loads(line())
@@ -213,9 +239,12 @@ with Browser(config) as browser:
                 child.terminate();child.communicate(timeout=30)
 
 
-def test_SR_013_SR_005_closing_native_window_ends_owned_browser(scout_stack, tmp_path, native_display):
+def test_SR_013_SR_005_closing_native_window_ends_owned_browser(
+    scout_stack: ScoutStack, tmp_path: Path, native_display: Path
+) -> None:
     with configured_mode(scout_stack, tmp_path/'native-close', 'headed') as run, run:
         identity = run.container
+        assert isinstance(identity, str)
         title = 'Scout native close ' + uuid.uuid4().hex
         url = 'data:text/html,' + quote('<title>' + title + '</title><h1>Native close fixture</h1>')
         probe(run, SETUP + '\nwith Browser(config) as browser:\n    browser.command("open", ' + repr(url) + ')\n')
@@ -233,14 +262,18 @@ def test_SR_013_SR_005_closing_native_window_ends_owned_browser(scout_stack, tmp
     assert subprocess.run(['docker', 'inspect', identity], capture_output=True).returncode != 0
 
 
-def test_SR_011_SR_001_SR_002_SR_019_headed_sandbox_public_web_and_network_denials(headed_web):
+def test_SR_011_SR_001_SR_002_SR_019_headed_sandbox_public_web_and_network_denials(
+    headed_web: WebFixture,
+) -> None:
     boundary.assert_SR_001_native_chromium_sandbox_and_anonymous_identity(headed_web)
     boundary.assert_SR_019_public_http_https_tls_and_forbidden_main_redirects(headed_web)
     boundary.assert_SR_002_background_http_websocket_cannot_control_cdp(headed_web)
     isolation.assert_SR_004_SR_019_browser_direct_egress_and_unauthorized_control_denied(headed_web[0])
 
 
-def test_SR_011_SR_006_SR_007_SR_008_SR_009_SR_010_headed_context_viewport_and_native_download_denial(headed_web):
+def test_SR_011_SR_006_SR_007_SR_008_SR_009_SR_010_headed_context_viewport_and_native_download_denial(
+    headed_web: WebFixture,
+) -> None:
     stack = headed_web[0]
     safeguards.assert_SR_008_SR_009_main_window_tabs_share_contents_and_popup_stays_separate(stack)
     for kind in ('attachment','redirect','blob'):

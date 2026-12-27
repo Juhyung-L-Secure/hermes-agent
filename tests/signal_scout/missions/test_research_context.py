@@ -1,26 +1,41 @@
-from copy import deepcopy
+from __future__ import annotations
+
 import importlib
+from copy import deepcopy
 from pathlib import Path
+from types import ModuleType
+from typing import TYPE_CHECKING, TypeAlias
 
 import pytest
 
 from tests.signal_scout.support.model import FakeSession, dispatch
 
+if TYPE_CHECKING:
+    from scout_runtime.browser.observation import PageObservation
+    from scout_runtime.mission import MissionControl
+    from scout_runtime.research_context import _Guidance
+
+    from tests.signal_scout.support.model import JsonObject
+
+    ResearchFixture: TypeAlias = tuple[ModuleType, "Agent", MissionControl, list[int]]
+
 
 class Agent:
     session_id = 'context-unit'
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.events, self.wires, self.interrupts = [], [], []
         self.event_callback = lambda name, data: self.events.append((name, data))
         self.prepare_history = None
         self.retry = False
         self.calls = 0
 
-    def interrupt(self, **kwargs):
+    def interrupt(self, **kwargs: object) -> None:
         self.interrupts.append(kwargs)
 
-    def run_conversation(self, text, *, system_message, conversation_history):
+    def run_conversation(
+        self, text: str, *, system_message: str, conversation_history: list[JsonObject] | None
+    ) -> JsonObject:
         from hermes_cli.middleware import run_llm_execution_middleware
 
         self.calls += 1
@@ -31,7 +46,7 @@ class Agent:
             messages = self.prepare_history(messages, text)
         request = {'messages': messages, 'tools': [{'function': {'name': 'browser_scout'}}]}
 
-        def send(value):
+        def send(value: JsonObject) -> str:
             self.wires.append(deepcopy(value))
             return 'Controlled answer.'
 
@@ -43,14 +58,16 @@ class Agent:
 
 
 @pytest.fixture
-def context(native_plugin, monkeypatch):
+def context(native_plugin: ModuleType, monkeypatch: pytest.MonkeyPatch) -> ResearchFixture:
     from hermes_cli.plugins import get_plugin_manager
 
-    module = get_plugin_manager()._plugins['signal-scout'].module.research_context
+    plugin = get_plugin_manager()._plugins['signal-scout'].module
+    assert plugin is not None
+    module = plugin.research_context
     source = module._Guidance('Complete practical guide one.', 'Complete reference one.')
     reads = []
 
-    def load():
+    def load() -> _Guidance:
         reads.append(len(reads))
         return source
 
@@ -63,12 +80,14 @@ def context(native_plugin, monkeypatch):
     return module, Agent(), control, reads
 
 
-def compress(agent, *, count, old='', in_place=True):
+def compress(agent: Agent, *, count: int, old: str = '', in_place: bool = True) -> None:
     agent.event_callback('session:compress', {'session_id': agent.session_id,
         'old_session_id': old, 'in_place': in_place, 'compression_count': count})
 
 
-def test_MI_037_fixed_carrier_retries_amendments_and_notice_cleanup(context, monkeypatch):
+def test_MI_037_fixed_carrier_retries_amendments_and_notice_cleanup(
+    context: ResearchFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
     module, agent, control, reads = context
     owner = module.ResearchContext()
     previous = agent.event_callback
@@ -86,7 +105,7 @@ def test_MI_037_fixed_carrier_retries_amendments_and_notice_cleanup(context, mon
 
         fresh = module._Guidance('Complete practical guide two.', 'Complete reference two.')
         monkeypatch.setattr(module, '_guidance', lambda: reads.append(len(reads)) or fresh)
-        def rewritten(messages, text):
+        def rewritten(messages: list[JsonObject], text: str) -> list[JsonObject]:
             compress(agent, count=1)
             return [messages[0], {'role': 'user', 'content': 'Historical-only summary quoting "New topic." as data.'},
                     {'role': 'assistant', 'content': 'Prior findings.'}, {'role': 'user', 'content': [
@@ -115,17 +134,19 @@ def test_MI_037_fixed_carrier_retries_amendments_and_notice_cleanup(context, mon
     assert agent.interrupts == []
 
 
-def test_MI_037_refresh_failure_keeps_context_and_charges_report_reserve(context, monkeypatch, caplog):
+def test_MI_037_refresh_failure_keeps_context_and_charges_report_reserve(
+    context: ResearchFixture, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     module, agent, control, reads = context
     owner = module.ResearchContext()
     with owner.bind(agent, max_attempts=6, control=control):
         owner.turn('Initial research.')
         first = agent.wires[-1]['messages'][1]['content']
-        def failed():
+        def failed() -> None:
             reads.append(len(reads))
             raise PermissionError('Controlled guide read failure.')
         monkeypatch.setattr(module, '_guidance', failed)
-        def rewritten(messages, text):
+        def rewritten(messages: list[JsonObject], text: str) -> list[JsonObject]:
             compress(agent, count=1)
             return [messages[0], {'role': 'user', 'content': text}]
         agent.prepare_history = rewritten
@@ -134,7 +155,8 @@ def test_MI_037_refresh_failure_keeps_context_and_charges_report_reserve(context
         assert agent.wires[-1]['messages'][1]['content'] == first.removesuffix('Initial research.') + 'Cancel research. Report findings.'
         assert control.requests == {'request-1': 'research', 'request-2': 'report_only'}
         assert control.finish(result)['scout_incomplete'] is True
-        assert 'Controlled guide read failure.' in control.finish(result)['final_response']
+        final = control.finish(result)['final_response']
+        assert final is not None and 'Controlled guide read failure.' in final
         agent.prepare_history = None
         denied = owner.turn('Do not restart research.')
         assert denied['completed'] is False and len(agent.wires) == 2
@@ -144,10 +166,10 @@ def test_MI_037_refresh_failure_keeps_context_and_charges_report_reserve(context
 
 
 @pytest.mark.parametrize('wire', ['missing', 'summary-quote', 'checkpoint'])
-def test_MI_037_unprojectable_context_never_reaches_provider(context, wire):
+def test_MI_037_unprojectable_context_never_reaches_provider(context: ResearchFixture, wire: str) -> None:
     module, agent, control, _ = context
     owner = module.ResearchContext()
-    def malformed(messages, text):
+    def malformed(messages: list[JsonObject], text: str) -> list[JsonObject]:
         if wire == 'missing':
             return [messages[0]]
         if wire == 'checkpoint':
@@ -162,7 +184,7 @@ def test_MI_037_unprojectable_context_never_reaches_provider(context, wire):
     assert control.finish(result)['scout_incomplete'] is True
 
 
-def test_MI_037_exact_owned_text_in_real_user_message_is_preserved(context):
+def test_MI_037_exact_owned_text_in_real_user_message_is_preserved(context: ResearchFixture) -> None:
     module, agent, control, _ = context
     owner = module.ResearchContext()
     guidance = owner._good.render()
@@ -175,14 +197,14 @@ def test_MI_037_exact_owned_text_in_real_user_message_is_preserved(context):
         assert agent.wires[-1]['messages'][1]['content'] == guidance + quoted
 
 
-def test_MI_038_restores_only_the_latest_exact_request_after_compaction(context):
+def test_MI_038_restores_only_the_latest_exact_request_after_compaction(context: ResearchFixture) -> None:
     module, agent, control, _ = context
     owner = module.ResearchContext()
     with owner.bind(agent, max_attempts=6, control=control):
         owner.turn('Visit three sites about rice.')
         count = 0
 
-        def summarized(messages, text):
+        def summarized(messages: list[JsonObject], text: str) -> list[JsonObject]:
             nonlocal count
             count += 1
             compress(agent, count=count)
@@ -205,13 +227,14 @@ def test_MI_038_restores_only_the_latest_exact_request_after_compaction(context)
         assert 'Cancel the rice search.' not in agent.wires[-1]['messages'][1]['content']
 
 
-def test_BR_009_observation_reads_only_after_native_research_admission(context):
+def test_BR_009_observation_reads_only_after_native_research_admission(context: ResearchFixture) -> None:
     module, agent, control, _ = context
+    assert module.__package__ is not None
     observation = importlib.import_module(module.__package__ + '.browser.observation')
     owner = module.ResearchContext()
     calls = []
 
-    def observe():
+    def observe() -> PageObservation:
         calls.append(dict(control.requests))
         return observation.PageObservation(changes=('Added link "Rice".', 'Added link "Rice".'))
 
@@ -231,12 +254,13 @@ def test_BR_009_observation_reads_only_after_native_research_admission(context):
     assert calls == [{'request-1': 'research'}]
 
 
-def test_BR_009_uncontained_observation_stops_before_native_inference(context):
+def test_BR_009_uncontained_observation_stops_before_native_inference(context: ResearchFixture) -> None:
     module, agent, control, _ = context
+    assert module.__package__ is not None
     observation = importlib.import_module(module.__package__ + '.browser.observation')
     owner = module.ResearchContext()
 
-    def observe():
+    def observe() -> PageObservation:
         return observation.PageObservation(note='Unavailable.', failure={
             'status': 'fatal', 'reason': 'Browser execution containment failed.',
             'data': {'triage': {'mission': 'stop'}}, 'execution_started': False})
@@ -248,27 +272,32 @@ def test_BR_009_uncontained_observation_stops_before_native_inference(context):
         assert agent.interrupts == [{'hard_cancel': True}]
 
 
-def test_BR_009_rolling_cache_markers_preserve_the_old_observation_and_tool_identity(context, monkeypatch):
+def test_BR_009_rolling_cache_markers_preserve_the_old_observation_and_tool_identity(
+    context: ResearchFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from agent.prompt_caching import apply_anthropic_cache_control
     from hermes_cli.middleware import run_llm_execution_middleware
 
     module, agent, control, _ = context
+    assert module.__package__ is not None
     observation = importlib.import_module(module.__package__ + '.browser.observation')
     owner = module.ResearchContext()
     reads = []
 
-    def observe():
+    def observe() -> PageObservation:
         text = 'Added first rice source.' if not reads else 'Added second rice source.'
         reads.append(text)
         return observation.PageObservation(changes=(text,))
 
-    def conversation(text, *, system_message, conversation_history):
+    def conversation(
+        text: str, *, system_message: str, conversation_history: list[JsonObject] | None
+    ) -> JsonObject:
         initial = [{'role': 'system', 'content': system_message}, {'role': 'user', 'content': text}]
         with_tool = [*initial, {'role': 'assistant', 'content': None, 'tool_calls': [{
             'type': 'function', 'id': 'rice-todo', 'function': {'name': 'todo', 'arguments': '{}'}}]},
             {'role': 'tool', 'tool_call_id': 'rice-todo', 'name': 'todo', 'content': 'Read rice sources.'}]
 
-        def send(wire):
+        def send(wire: JsonObject) -> str:
             agent.wires.append(deepcopy(wire))
             return 'Controlled answer.'
 
@@ -280,7 +309,7 @@ def test_BR_009_rolling_cache_markers_preserve_the_old_observation_and_tool_iden
             assert response == 'Controlled answer.'
         return {'completed': True, 'final_response': response, 'messages': with_tool}
 
-    def text_of(item):
+    def text_of(item: JsonObject) -> str:
         content = item['content']
         return content if isinstance(content, str) else '\n\n'.join(part['text'] for part in content)
 
@@ -298,13 +327,14 @@ def test_BR_009_rolling_cache_markers_preserve_the_old_observation_and_tool_iden
     assert wires[3][-1]['tool_call_id'] == 'rice-todo' and wires[3][-1]['name'] == 'todo'
 
 
-def test_BR_009_ownership_failure_spends_the_single_final_report_request(context):
+def test_BR_009_ownership_failure_spends_the_single_final_report_request(context: ResearchFixture) -> None:
     module, agent, control, _ = context
+    assert module.__package__ is not None
     observation = importlib.import_module(module.__package__ + '.browser.observation')
     owner = module.ResearchContext()
     reads = []
 
-    def observe():
+    def observe() -> PageObservation:
         reads.append(control.requests.copy())
         return observation.PageObservation(note='Selected page unavailable.', failure={
             'status': 'incomplete', 'reason': 'Browser ownership verification failed.',
@@ -320,7 +350,7 @@ def test_BR_009_ownership_failure_spends_the_single_final_report_request(context
     assert len(agent.wires) == 1
 
 
-def test_MI_037_unbound_and_other_native_sessions_keep_original_request(context):
+def test_MI_037_unbound_and_other_native_sessions_keep_original_request(context: ResearchFixture) -> None:
     from hermes_cli.middleware import run_llm_execution_middleware
 
     module, agent, control, reads = context
@@ -328,7 +358,7 @@ def test_MI_037_unbound_and_other_native_sessions_keep_original_request(context)
     ordinary = {'messages': [{'role': 'system', 'content': 'Ordinary role.'},
                              {'role': 'user', 'content': 'Explain caching.'}]}
     delivered = []
-    def send(request):
+    def send(request: JsonObject) -> str:
         delivered.append(deepcopy(request))
         return 'Ordinary response.'
     with owner.bind(agent, max_attempts=6, control=control):
@@ -340,7 +370,9 @@ def test_MI_037_unbound_and_other_native_sessions_keep_original_request(context)
     assert control.requests == {'request-1': 'research'} and reads == [0]
 
 
-def test_MI_037_BR_006_corrective_reference_reads_last_good_snapshot(context, native_plugin, monkeypatch):
+def test_MI_037_BR_006_corrective_reference_reads_last_good_snapshot(
+    context: ResearchFixture, native_plugin: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
     module, agent, control, _ = context
     owner = module.ResearchContext()
     malformed = {'status': 'rejected', 'execution_started': False, 'reason': 'args.ref is required.',
@@ -352,7 +384,7 @@ def test_MI_037_BR_006_corrective_reference_reads_last_good_snapshot(context, na
         owner.turn('Initial research.')
         fresh = module._Guidance('Complete practical guide two.', 'Complete reference two.')
         monkeypatch.setattr(module, '_guidance', lambda: fresh)
-        def rewritten(messages, text):
+        def rewritten(messages: list[JsonObject], text: str) -> list[JsonObject]:
             compress(agent, count=1)
             return [messages[0], {'role': 'user', 'content': text}]
         agent.prepare_history = rewritten
@@ -367,17 +399,20 @@ def test_MI_037_BR_006_corrective_reference_reads_last_good_snapshot(context, na
 
 
 @pytest.mark.parametrize('fault', ['missing', 'empty', 'unreadable'])
-def test_MI_037_missing_role_prevents_provider_resolution(native_plugin, monkeypatch, tmp_path, fault):
+def test_MI_037_missing_role_prevents_provider_resolution(
+    native_plugin: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str
+) -> None:
     from hermes_cli.plugins import get_plugin_manager
     import hermes_cli.runtime_provider
 
     plugin = get_plugin_manager()._plugins['signal-scout'].module
+    assert plugin is not None
     path = tmp_path / 'ROLE.md'
     monkeypatch.setattr(plugin.research_context, '_ROLE', path)
     if fault != 'missing':
         path.write_text(' ' if fault == 'empty' else 'Required role.')
     original = Path.read_text
-    def read(current, *args, **kwargs):
+    def read(current: Path, *args: str | None, **kwargs: str | None) -> str:
         if fault == 'unreadable' and current == path:
             raise PermissionError('Controlled role read failure.')
         return original(current, *args, **kwargs)

@@ -1,15 +1,25 @@
-from tests.signal_scout.support.diagnostics import saved_run, writer_identity, assert_writer_stopped
+from __future__ import annotations
+
 import json
 import subprocess
 import time
 import uuid
+from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.signal_scout.support.diagnostics import assert_writer_stopped, saved_run, writer_identity
 
-def test_SR_023_SR_024_real_child_exit_survives_owned_removal(scout_stack):
+if TYPE_CHECKING:
+    from browser_run import ContainerInfo
+
+    from tests.signal_scout.support.stack import ScoutStack
+
+
+def test_SR_023_SR_024_real_child_exit_survives_owned_removal(scout_stack: ScoutStack) -> None:
     with scout_stack.browser_run() as run:
         identity, run_id = run.container, run.run
+        assert isinstance(identity, str)
         subprocess.run(['docker', 'exec', identity, 'python3', '-c',
             "import json,os,signal; from pathlib import Path; r=json.loads(Path('/tmp/browser-ready.json').read_text()); os.kill(r['pid'],signal.SIGKILL)"],
             check=True, timeout=10)
@@ -25,14 +35,17 @@ def test_SR_023_SR_024_real_child_exit_survives_owned_removal(scout_stack):
     assert identity in saved and '"OOMKilled": false' in saved
 
 
-def test_SR_023_SR_024_host_startup_exception_persists_before_cleanup(scout_stack, monkeypatch):
+def test_SR_023_SR_024_host_startup_exception_persists_before_cleanup(
+    scout_stack: ScoutStack, monkeypatch: pytest.MonkeyPatch
+) -> None:
     run = scout_stack.browser_run()
     original = run.inspect_owned
     failure = ValueError('controlled initiating host startup failure {"password":"fixture-startup-private-value"}')
     failed = False
-    def inspect(*, timeout=60):
+    def inspect(*, timeout: float = 60) -> ContainerInfo:
         nonlocal failed
         info = original(timeout=timeout)
+        assert run._diagnostics is not None
         if run._diagnostics.worker is not None and not failed:
             failed = True
             raise failure
@@ -47,11 +60,16 @@ def test_SR_023_SR_024_host_startup_exception_persists_before_cleanup(scout_stac
     assert 'controlled initiating host startup failure' in saved and 'Traceback' in saved
     assert 'fixture-startup-private-value' not in saved
     assert 'phase=after_stop_attempt' in saved and 'origin=host' in saved
+    assert run._diagnostics is not None
+    assert run._diagnostics.worker is not None
     assert run.container is None and not run._diagnostics.worker.is_alive()
-    assert all(process.poll() is not None for process in (run._diagnostics.source, run._diagnostics.redactor, run._diagnostics.sink))
+    for process in (run._diagnostics.source, run._diagnostics.redactor, run._diagnostics.sink):
+        assert process is not None and process.poll() is not None
 
 
-def test_SR_023_SR_024_real_relay_eof_while_chromium_alive_and_final_stop(scout_stack, capfd):
+def test_SR_023_SR_024_real_relay_eof_while_chromium_alive_and_final_stop(
+    scout_stack: ScoutStack, capfd: pytest.CaptureFixture[str]
+) -> None:
     with scout_stack.browser_run(verbose=True) as run:
         run_id = run.run
         writer = writer_identity(scout_stack, run_id)
@@ -87,14 +105,20 @@ with Browser(config) as browser:
     assert 'event=launcher_start' in console and 'event=launcher_ready' in console
     assert 'event=child_exit' in console and 'phase=after_stop_attempt' in console
     assert_writer_stopped(scout_stack, run_id, writer)
+    assert run._diagnostics is not None
+    assert run._diagnostics.worker is not None
     assert not run._diagnostics.worker.is_alive()
-    assert all(process.poll() is not None for process in (run._diagnostics.source, run._diagnostics.redactor, run._diagnostics.sink))
+    for process in (run._diagnostics.source, run._diagnostics.redactor, run._diagnostics.sink):
+        assert process is not None and process.poll() is not None
 
 
 @pytest.mark.parametrize('failure', ['exit', 'stopped'])
-def test_SR_023_broken_proxy_writer_preserves_browser_and_reaps_real_remote_process(scout_stack, failure, capfd):
+def test_SR_023_broken_proxy_writer_preserves_browser_and_reaps_real_remote_process(
+    scout_stack: ScoutStack, failure: str, capfd: pytest.CaptureFixture[str]
+) -> None:
     with scout_stack.browser_run() as run:
         run_id, identity = run.run, run.container
+        assert isinstance(identity, str)
         writer = writer_identity(scout_stack, run_id)
         pid = writer['pid']
         signal_name = 'SIGKILL' if failure == 'exit' else 'SIGSTOP'
@@ -117,7 +141,9 @@ print('real-browser-result-preserved')
     assert 'Scout browser diagnostics unavailable or records dropped.' in capfd.readouterr().err
 
 
-def test_SR_003_SR_023_real_child_pipes_redact_and_persist_without_verbose(scout_stack, capfd):
+def test_SR_003_SR_023_real_child_pipes_redact_and_persist_without_verbose(
+    scout_stack: ScoutStack, capfd: pytest.CaptureFixture[str]
+) -> None:
     secret = 'fixture-opaque-child-password'
     with scout_stack.browser_run() as run:
         run_id = run.run
@@ -134,6 +160,7 @@ for stream,data in [(1,b'controlled child stdout detail\\n'),(2,{payload.encode(
     finally:
         os.close(descriptor)
 """
+        assert isinstance(run.container, str)
         subprocess.run(['docker','exec',run.container,'python3','-c',code], check=True, timeout=10)
     saved = saved_run(scout_stack, run_id)
     assert 'component=stdout' in saved and 'controlled child stdout detail' in saved
@@ -145,7 +172,9 @@ for stream,data in [(1,b'controlled child stdout detail\\n'),(2,{payload.encode(
     assert secret not in console
 
 
-def test_SR_003_SR_023_actual_proxy_writer_honors_validated_rotation_and_data_only(scout_stack):
+def test_SR_003_SR_023_actual_proxy_writer_honors_validated_rotation_and_data_only(
+    scout_stack: ScoutStack,
+) -> None:
     target = '/tmp/scout-browser-data-only-' + uuid.uuid4().hex
     script = r'''
 import json,logging,tempfile,shutil,yaml
@@ -183,11 +212,14 @@ finally:
     assert all(0 < size <= 1024 ** 2 for size in sizes.values())
 
 
-def test_SR_023_SR_024_diagnostic_inspection_failure_keeps_actual_browser_outcome_and_cleanup(scout_stack, monkeypatch, capfd):
+def test_SR_023_SR_024_diagnostic_inspection_failure_keeps_actual_browser_outcome_and_cleanup(
+    scout_stack: ScoutStack, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
     with scout_stack.browser_run() as run:
         run_id, identity = run.run, run.container
+        assert isinstance(identity, str)
         original = run.inspect_container
-        def inspect(identifier, *, timeout=60):
+        def inspect(identifier: str, *, timeout: float = 60) -> ContainerInfo:
             if timeout == run.config['scout_lifecycle']['control_connect_timeout']:
                 raise RuntimeError('fixture diagnostic inspection unavailable')
             return original(identifier, timeout=timeout)

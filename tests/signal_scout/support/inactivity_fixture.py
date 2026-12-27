@@ -1,17 +1,29 @@
-from copy import deepcopy
-from dataclasses import dataclass
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from __future__ import annotations
+
 import importlib
 import json
 import os
-from pathlib import Path
 import threading
 import time
+from collections.abc import Callable
+from copy import deepcopy
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import TYPE_CHECKING, Unpack, cast
 
 import httpx
 
+if TYPE_CHECKING:
+    from inference_helpers import CodexRequest, SendOptions
+    from scout_runtime.browser._cdp import _CDP, _NavigationOutcome, _ObservedEffect
+    from scout_runtime.browser.generation import NativeBrowser
+    from scout_runtime.browser.owner import Browser
+    from scout_runtime.browser.session import BrowserSession
+
+
 _native_send = httpx.Client.send
-from inference_helpers import _message, _reply, _result, _tool
+from inference_helpers import _message, _reply, _result, _review_case, _tool
 
 
 @dataclass(frozen=True)
@@ -20,7 +32,7 @@ class ReplayStep:
     delay: float
     expected: str
     action: str
-    args: dict
+    args: dict[str, str]
 
 
 MAIN = (
@@ -35,11 +47,11 @@ _began = time.monotonic()
 _lock = threading.Lock()
 _main_calls = 0
 _retry_body = None
-_browser = None
+_browser: Browser | None = None
 _installed = False
 
 
-def observe(event, **fields):
+def observe(event: str, **fields: object) -> None:
     record = {"event": event, "elapsed": round(time.monotonic() - _began, 3),
               "thread": threading.current_thread().name, **fields}
     try:
@@ -48,7 +60,7 @@ def observe(event, **fields):
         pass
 
 
-def _state(native=None):
+def _state(native: NativeBrowser | None = None) -> dict[str, object]:
     from browser.supervisor import SUPERVISOR_REGISTRY
     from hermes_cli.config import DEFAULT_CONFIG
 
@@ -82,23 +94,25 @@ def _state(native=None):
             "native_daemons": daemons}
 
 
-def state(native=None):
+def state(native: NativeBrowser | None = None) -> dict[str, object]:
     try:
         return _state(native)
     except Exception as error:
         return {"observer_error": type(error).__name__}
 
 
-def stalled_response(client, request, body, step, kwargs):
+def stalled_response(
+    client: httpx.Client, request: httpx.Request, body: CodexRequest, step: ReplayStep, kwargs: SendOptions
+) -> httpx.Response:
     item = _tool(step.action, step.args, step.name)
     item['id'], item['call_id'] = 'item-' + step.name, 'call-' + step.name
     payload = _reply(request, body, [item]).content
 
     class DelayedResponse(BaseHTTPRequestHandler):
-        def log_message(self, *_):
+        def log_message(self, format: str, *args: object) -> None:
             pass
 
-        def do_POST(self):
+        def do_POST(self) -> None:
             self.rfile.read(int(self.headers['Content-Length']))
             observe('loopback-request-received', delay=step.delay)
             time.sleep(step.delay)
@@ -131,7 +145,7 @@ def stalled_response(client, request, body, step, kwargs):
         observe('loopback-listener-released', worker_alive=worker.is_alive())
 
 
-def install_observers():
+def install_observers() -> None:
     global _installed
     if _installed:
         return
@@ -144,16 +158,19 @@ def install_observers():
     exchange = cdp_class.command
     observed_effect = cdp_class.observe
 
-    def record_cleanup(self):
+    def record_cleanup(self: NativeBrowser) -> None:
         observe("native-cleanup-start", **state(self))
         try:
             return cleanup(self)
         finally:
             observe("native-cleanup-end", **state(self))
 
-    def record_request(self, proposal, *, call_id='', on_terminal=None):
+    def record_request(
+        self: BrowserSession, proposal: dict[str, object], *, call_id: str = '',
+        on_terminal: Callable[[object], None] | None = None,
+    ) -> dict[str, object]:
         global _browser
-        _browser = self._browser
+        _browser = cast("Browser", self._browser)
         action = proposal.get('action')
         observe("dispatch-start", action=action, terminal=self._terminal, **state())
         result = native_request(self, proposal, call_id=call_id, on_terminal=on_terminal)
@@ -161,7 +178,10 @@ def install_observers():
                 execution_started=result['execution_started'], terminal=self._terminal, **state())
         return result
 
-    def record_exchange(self, method, params=None, session=None, **kwargs):
+    def record_exchange(
+        self: _CDP, method: str, params: dict[str, object] | None = None, session: str | None = None,
+        **kwargs: object,
+    ) -> dict[str, object] | _NavigationOutcome:
         selected = method in {'Page.navigate', 'Input.dispatchMouseEvent'}
         if selected:
             observe("cdp-start", method=method, timeout=self.timeout,
@@ -185,7 +205,7 @@ def install_observers():
 
     native_class.close = record_cleanup
     gate_class.request = record_request
-    def record_observation(self, *args, **kwargs):
+    def record_observation(self: _CDP, *args: object, **kwargs: object) -> _ObservedEffect:
         self.observation_timeout = 60
         observe("document-observation-start", explicit=kwargs.get("explicit", False),
                 connection=id(self.connection), **state())
@@ -199,19 +219,16 @@ def install_observers():
     observe("observer-ready", **state())
 
 
-def send(self, request, **kwargs):
+def send(self: httpx.Client, request: httpx.Request, **kwargs: Unpack[SendOptions]) -> httpx.Response:
     global _main_calls, _retry_body
     if request.url.host != 'chatgpt.com' or request.url.path != '/backend-api/codex/responses':
         if request.url.host in {'127.0.0.1', 'localhost'}:
             return _native_send(self, request, **kwargs)
         raise AssertionError('Unexpected external HTTP request in offline inactivity fixture')
     install_observers()
-    body = json.loads(request.content)
+    body: CodexRequest = json.loads(request.content)
     if not body.get('tools'):
-        item, = body['input']
-        part, = item['content']
-        assert item['role'] == 'user' and part['type'] == 'input_text'
-        case = json.loads(part['text'])
+        case = _review_case(body)
         final = next(row for row in case['evidence'] if row.get('call_id') == 'call-final-source')
         decision = {'verdict': 'complete', 'support': [{'id': final['id'], 'quote': 'Observed final source'}]}
         return _reply(request, body, [_message(json.dumps(decision))])

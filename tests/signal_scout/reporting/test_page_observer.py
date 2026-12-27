@@ -1,13 +1,26 @@
+from __future__ import annotations
+
 import importlib
 import json
 import threading
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, Protocol
 
 import pytest
 from websockets.sync.server import serve
 
+if TYPE_CHECKING:
+    from websockets.sync.server import ServerConnection
 
-def make_browser(endpoint):
+
+class ObservedBrowser(Protocol):
+    generation: int
+    _session: SimpleNamespace
+
+    def observe_selected_page(self, timeout: float) -> dict[str, object]: ...
+
+
+def make_browser(endpoint: str) -> ObservedBrowser:
     module = importlib.import_module('plugins.signal-scout.scout_runtime.browser.owner')
     browser = module.Browser.__new__(module.Browser)
     browser.ready, browser.failed = True, False
@@ -18,10 +31,11 @@ def make_browser(endpoint):
 
 
 @pytest.mark.parametrize('change', ['generation', 'selection'])
-def test_RP_033_observer_discards_browser_identity_change(change):
+def test_RP_033_observer_discards_browser_identity_change(change: str) -> None:
     observed = []
     browser = None
-    def handler(connection):
+    def handler(connection: ServerConnection) -> None:
+        assert browser is not None
         packet = json.loads(connection.recv())
         observed.append(packet)
         with browser._session._requests.lock:
@@ -44,10 +58,10 @@ def test_RP_033_observer_discards_browser_identity_change(change):
         thread.join(1)
 
 
-def test_RP_033_observer_owner_lock_has_bounded_admission(caplog):
+def test_RP_033_observer_owner_lock_has_bounded_admission(caplog: pytest.LogCaptureFixture) -> None:
     browser = make_browser('ws://unused.test/')
     entered, release = threading.Event(), threading.Event()
-    def hold():
+    def hold() -> None:
         with browser._session._requests.lock:
             entered.set()
             release.wait(3)

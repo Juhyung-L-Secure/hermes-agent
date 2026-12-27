@@ -1,20 +1,25 @@
+from collections.abc import Mapping
 import json
 import logging
 import os
 from pathlib import Path
 import sys
 import threading
+from typing import TYPE_CHECKING, Self, TextIO
+
+if TYPE_CHECKING:
+    from ..scout_runtime.settings import ScoutSettings
 
 
 class NetworkCursor:
-    def __init__(self, path, stream):
+    def __init__(self, path: str | Path, stream: TextIO) -> None:
         self.path, self.stream = Path(path), stream
-        self.file = None
-        self.identity = None
+        self.file: TextIO | None = None
+        self.identity: int | None = None
         self.failed = False
         self._open(history=False)
 
-    def _open(self, *, history):
+    def _open(self, *, history: bool) -> None:
         try:
             self.file = self.path.open(encoding="utf-8", errors="replace")
         except FileNotFoundError:
@@ -23,7 +28,7 @@ class NetworkCursor:
         if not history:
             self.file.seek(0, os.SEEK_END)
 
-    def poll(self):
+    def poll(self) -> None:
         try:
             if self.file is not None:
                 if self.path.exists() and self.path.stat().st_ino == self.identity and self.path.stat().st_size < self.file.tell():
@@ -50,13 +55,13 @@ class NetworkCursor:
                 diagnostic(self.stream)
             self.failed = True
 
-    def close(self):
+    def close(self) -> None:
         if self.file is not None:
             self.file.close()
             self.file = None
 
 
-def diagnostic(stream):
+def diagnostic(stream: TextIO) -> None:
     try:
         print("Scout diagnostic observer failed.", file=stream, flush=True)
     except (OSError, ValueError):
@@ -64,7 +69,10 @@ def diagnostic(stream):
 
 
 class MissionConsole(logging.Handler):
-    def __init__(self, config, *, verbose=False, stream=None, log_dir=None):
+    def __init__(
+        self, config: "ScoutSettings", *, verbose: bool = False, stream: TextIO | None = None,
+        log_dir: Path | None = None,
+    ) -> None:
         super().__init__(logging.DEBUG)
         from agent.redact import RedactingFormatter
 
@@ -74,45 +82,50 @@ class MissionConsole(logging.Handler):
         self.threshold = min(logging.WARNING, getattr(logging, config["logging"]["level"])) if verbose else logging.WARNING
         self.setFormatter(RedactingFormatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
         self.progress_formatter = RedactingFormatter()
-        self.previous = []
-        self.cursors = []
+        self.previous: list[logging.Handler] = []
+        self.cursors: list[NetworkCursor] = []
         self.stopped = threading.Event()
-        self.worker = None
+        self.worker: threading.Thread | None = None
         self.log_dir = log_dir
 
-    def progress(self, message, *args):
+    def progress(self, message: str, *args: object) -> None:
         try:
             record = logging.LogRecord("signal_scout.mission", logging.INFO, "", 0, message, args, None)
-            with self.lock:
+            self.acquire()
+            try:
                 print(self.progress_formatter.format(record), file=self.stream, flush=True)
+            finally:
+                self.release()
         except Exception:
             diagnostic(self.stream)
 
-    def emit(self, record):
+    def emit(self, record: logging.LogRecord) -> None:
         try:
             if record.levelno >= self.threshold:
                 print(self.format(record), file=self.stream, flush=True)
         except Exception:
             diagnostic(self.stream)
 
-    def step(self, number, _previous):
+    def step(self, number: int, _previous: object) -> None:
         self.progress("Scout model working (step %s).", number)
 
-    def status(self, kind, message):
+    def status(self, kind: str, message: str) -> None:
         self.progress("Scout %s %s", kind, message)
 
-    def tool_start(self, _identifier, name, args):
+    def tool_start(self, _identifier: str, name: str, args: Mapping[str, object]) -> None:
         self.progress("Scout action proposed %s. Activity %s.", args.get("action", name),
                       json.dumps(args.get("activity", ""), ensure_ascii=False))
 
-    def tool_complete(self, _identifier, _name, args, result):
+    def tool_complete(
+        self, _identifier: str, _name: str, args: Mapping[str, object], result: Mapping[str, object],
+    ) -> None:
         status, reason = result.get("status"), result.get("reason")
         if not isinstance(status, str) or not status or (reason is not None and not isinstance(reason, str)):
             self.progress("Scout browser result unavailable.")
             return
         self.progress("Scout browser result %s %s. %s", args.get("action"), status, reason or "")
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         root = logging.getLogger()
         self.previous = [handler for handler in root.handlers if getattr(handler, "_scout_console", False)]
         for handler in self.previous:
@@ -131,7 +144,7 @@ class MissionConsole(logging.Handler):
             self.worker.start()
         return self
 
-    def _follow(self):
+    def _follow(self) -> None:
         while not self.stopped.wait(0.05):
             for cursor in self.cursors:
                 cursor.poll()
@@ -139,7 +152,7 @@ class MissionConsole(logging.Handler):
             cursor.poll()
             cursor.close()
 
-    def __exit__(self, *_):
+    def __exit__(self, *_: object) -> None:
         self.stopped.set()
         if self.worker is not None:
             self.worker.join(timeout=2)

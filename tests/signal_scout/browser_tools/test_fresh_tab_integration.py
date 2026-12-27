@@ -1,8 +1,16 @@
-import pytest
+from __future__ import annotations
 
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
 from repair_server import RecoveryServer
+
 from tests.signal_scout.browser_tools.test_native_integration import SETUP
 from tests.signal_scout.security.test_browser_modes import configured_mode
+
+if TYPE_CHECKING:
+    from tests.signal_scout.support.browser import WebFixture
 
 
 @pytest.mark.parametrize('mode, outcome', [
@@ -12,7 +20,9 @@ from tests.signal_scout.security.test_browser_modes import configured_mode
     ('headed', 'owned-replacement'),
     ('headless', 'healthy-sibling'),
 ])
-def test_BR_003_AG_004_AG_010_SR_005_crashed_renderer_recovery(fixture_web, tmp_path, request, mode, outcome):
+def test_BR_003_AG_004_AG_010_SR_005_crashed_renderer_recovery(
+    fixture_web: WebFixture, tmp_path: Path, request: pytest.FixtureRequest, mode: str, outcome: str
+) -> None:
     stack, _, _, _ = fixture_web
     if mode == 'headed':
         request.getfixturevalue('native_display')

@@ -1,13 +1,14 @@
 """BT_001: real native plugin discovery and dispatch, without model calls."""
 
 import json
+from pathlib import Path
 
 import yaml
 
 
 
 
-def test_BT_001_native_status_discovery_dispatch_and_invalid_inputs(plugin_home):
+def test_BT_001_native_status_discovery_dispatch_and_invalid_inputs(plugin_home: Path) -> None:
     from hermes_cli.plugins import discover_plugins, get_plugin_manager
     from tools.calls import handle_function_call
     from tools.schemas import get_tool_definitions
@@ -29,7 +30,7 @@ def test_BT_001_native_status_discovery_dispatch_and_invalid_inputs(plugin_home)
     ) == []
 
 
-def test_BT_001_disabled_plugin_is_unavailable(plugin_home):
+def test_BT_001_disabled_plugin_is_unavailable(plugin_home: Path) -> None:
     (plugin_home / "config.yaml").write_text(yaml.safe_dump({
         "plugins": {"enabled": [], "disabled": ["signal-scout"]},
     }))

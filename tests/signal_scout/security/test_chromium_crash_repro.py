@@ -1,23 +1,43 @@
+from __future__ import annotations
+
 import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
 import subprocess
 import tempfile
 import time
 import uuid
+from pathlib import Path
+from typing import TYPE_CHECKING, TypedDict
 
 import pytest
 import yaml
 
-from tests.signal_scout.support.stack import lifecycle, ScoutEnvironment
 from tests.signal_scout.support.browser import SETUP
+from tests.signal_scout.support.stack import ScoutEnvironment, lifecycle
+
+if TYPE_CHECKING:
+    pass
+
+
+class ReproCase(TypedDict):
+    name: str
+    url: str
+    config: dict[str, str]
+    observation_deadline: int
+
+
+class LogFile(TypedDict):
+    name: str
+    size: int
+    inode: int
+    mtime_ns: int
 
 
 EVIDENCE = Path(os.environ.get('SCOUT_CHROMIUM_REPRO_EVIDENCE_DIR',
     str(Path(tempfile.gettempdir()) / 'scout-chromium-repro')))
-CASE = {
+CASE: ReproCase = {
     'name': 'headed-google-baseline',
     'url': 'https://www.google.com/search?q=why+rice+became+a+staple+food',
     'config': {'mode': 'headed'},
@@ -55,7 +75,7 @@ print(json.dumps(record))
 '''
 
 
-def command(directory, args, *, timeout=90):
+def command(directory: Path, args: list[str], *, timeout: float = 90) -> str:
     completed = subprocess.run(args, text=True, capture_output=True, timeout=timeout)
     with (directory / 'commands.jsonl').open('a') as handle:
         handle.write(json.dumps({'command':args,'exit':completed.returncode,
@@ -64,7 +84,7 @@ def command(directory, args, *, timeout=90):
     return completed.stdout.strip()
 
 
-def log_metadata(directory, volume, tag, image):
+def log_metadata(directory: Path, volume: str, tag: str, image: str) -> list[LogFile]:
     code = "from pathlib import Path; import json; print(json.dumps([{'name':p.name,'size':p.stat().st_size,'inode':p.stat().st_ino,'mtime_ns':p.stat().st_mtime_ns} for p in Path('/logs').iterdir() if p.is_file()]))"
     value = command(directory, ['docker','run','--rm','--network','none','--read-only','--cap-drop','ALL',
         '--security-opt','no-new-privileges:true','--user','10000:10000','--mount',
@@ -75,7 +95,7 @@ def log_metadata(directory, volume, tag, image):
 
 
 @pytest.mark.platforms("linux")
-def test_headed_google_baseline(request):
+def test_headed_google_baseline(request: pytest.FixtureRequest) -> None:
     if os.environ.get('HERMES_E2E_BROWSER') != '1':
         pytest.skip('Explicit HERMES_E2E_BROWSER=1 required for Chromium crash investigation')
     request.getfixturevalue('native_display')

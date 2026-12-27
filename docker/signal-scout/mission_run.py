@@ -1,6 +1,7 @@
 """Run one foreground browser-only Scout mission through the configured images."""
 
 import argparse
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 import importlib
@@ -11,13 +12,32 @@ import signal
 import subprocess
 import sys
 import time
+from typing import IO, TYPE_CHECKING, NotRequired, TypedDict, cast
 
-from browser_run import BrowserRun, COMPOSE, CONFIG, DOCKER_COMMAND_TIMEOUT, ROOT, checked
+from browser_run import BrowserRun, COMPOSE as COMPOSE, CONFIG as CONFIG, DOCKER_COMMAND_TIMEOUT, ROOT, checked
 from repair_server import RecoveryServer
 
-MissionRequest = importlib.import_module("scout_runtime.mission").MissionRequest
-Destination = importlib.import_module("reporting.discord").Destination
+if TYPE_CHECKING:
+    from browser_run import ContainerInfo
+    from environment import ScoutEnvironment
+    from reporting.discord import Destination
+    from scout_runtime.mission import MissionRequest
+else:
+    MissionRequest = importlib.import_module("scout_runtime.mission").MissionRequest
+    Destination = importlib.import_module("reporting.discord").Destination
+
 MISSION_LABEL = "io.signal-scout.mission-run"
+
+
+class _DiscordConfig(TypedDict):
+    home_channel: dict[str, object]
+    control_channel: NotRequired[dict[str, object]]
+
+
+class _MissionPayload(TypedDict):
+    text: str
+    control: NotRequired[str]
+    discord: NotRequired[dict[str, str | float]]
 
 
 @dataclass(frozen=True, repr=False)
@@ -25,7 +45,7 @@ class DiscordSettings:
     token: str
     channel: str
 
-    def destination(self, deadline):
+    def destination(self, deadline: float) -> Destination | None:
         try:
             return Destination(self.token, self.channel, time.time() + (deadline - time.monotonic()))
         except ValueError:
@@ -39,12 +59,12 @@ class ControlSocket:
     nonce: str
 
 
-def discord_settings(env_path, config_path):
+def discord_settings(env_path: Path, config_path: Path) -> DiscordSettings | None:
     credentials = discord_credentials(env_path, config_path)
     return credentials[0] if credentials else None
 
 
-def discord_credentials(env_path, config_path):
+def discord_credentials(env_path: Path, config_path: Path) -> tuple[DiscordSettings, _DiscordConfig] | None:
     try:
         if not env_path.is_file() or not config_path.is_file():
             return None
@@ -65,7 +85,7 @@ def discord_credentials(env_path, config_path):
 
 
 @contextmanager
-def cleanup_signals():
+def cleanup_signals() -> Generator[None, None, None]:
     previous = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         yield
@@ -75,7 +95,7 @@ def cleanup_signals():
 
 
 @contextmanager
-def defer_creation_cancellation():
+def defer_creation_cancellation() -> Generator[None, None, None]:
     pending = []
     previous = {sig: signal.signal(sig, lambda *_: pending.append(True)) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
@@ -90,14 +110,17 @@ def defer_creation_cancellation():
 class MissionRun:
     """Own the exact foreground Scout, browser and helpers."""
 
-    def __init__(self, request, *, verbose=False, compose_files=None, config_path=None, environment=None):
+    def __init__(
+        self, request: MissionRequest, *, verbose: bool = False, compose_files: Sequence[str | Path] | None = None,
+        config_path: str | Path | None = None, environment: "ScoutEnvironment | None" = None,
+    ) -> None:
         self.request, self.verbose = request, verbose
         self.browser = BrowserRun(compose_files, config_path, environment=environment, restore_helpers=True, verbose=verbose)
-        self.child = None
-        self.recovery = None
+        self.child: subprocess.Popen[str] | None = None
+        self.recovery: RecoveryServer | None = None
         self.name = self.browser.project + "-mission-" + self.browser.run
 
-    def _scout(self):
+    def _scout(self) -> "ContainerInfo | None":
         identifiers = checked(["docker", "ps", "-aq", "--no-trunc",
             "--filter", "name=^/" + re.escape(self.name) + "$",
             "--filter", "label=com.docker.compose.project=" + self.browser.project,
@@ -116,7 +139,7 @@ class MissionRun:
             raise RuntimeError("Mission ownership verification failed.")
         return info
 
-    def run(self, *, discord=None, control: ControlSocket | None = None):
+    def run(self, *, discord: DiscordSettings | None = None, control: ControlSocket | None = None) -> int:
         code = 1
         started = time.monotonic()
         try:
@@ -143,7 +166,7 @@ class MissionRun:
             info = self._scout()
             if info is None or not info["State"]["Running"]:
                 raise RuntimeError("Scout mission startup failed.")
-            payload = {"text": self.request.text}
+            payload: _MissionPayload = {"text": self.request.text}
             if control is not None:
                 payload["control"] = control.nonce
             if discord is not None:
@@ -152,8 +175,9 @@ class MissionRun:
                     payload["discord"] = asdict(destination)
             self.child = subprocess.Popen(["docker", "attach", "--sig-proxy=false", info["Id"]],
                 stdin=subprocess.PIPE, text=True, start_new_session=True)
-            self.child.stdin.write(json.dumps(payload))
-            self.child.stdin.close()
+            stream = cast(IO[str], self.child.stdin)
+            stream.write(json.dumps(payload))
+            stream.close()
             attached = self.child.wait(timeout=max(0, deadline - time.monotonic()))
             info = self._scout()
             code = 0 if (attached == 0 and info is not None and not info["State"]["Running"]
@@ -178,7 +202,7 @@ class MissionRun:
               file=sys.stderr, flush=True)
         return code
 
-    def close(self):
+    def close(self) -> None:
         errors = []
         if self.recovery is not None:
             try:
@@ -221,7 +245,7 @@ class MissionRun:
             raise RuntimeError("Scout cleanup failed.") from None
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verbose", action="store_true", help="Stream configured native diagnostics.")
     parser.add_argument("--no-discord", action="store_true", help="Save reports locally without Discord delivery.")

@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import NotRequired, TypedDict
 
 from .facts import EffectFacts, Intent
 
@@ -23,13 +24,22 @@ class RequestFacts:
     closed: bool = False
 
 
+class PublicTriage(TypedDict):
+    mission: str
+    allowed_operations: list[str]
+    browser_use: NotRequired[str]
+    operational_failure: NotRequired[bool]
+    secondary_failures: NotRequired[list[str]]
+    stop_reason: NotRequired[str | None]
+
+
 @dataclass(frozen=True)
 class TriageDecision:
     browser_use: BrowserUse
     mission: str
     operational_failure: bool
 
-    def public(self, *, restart_available, closed=False):
+    def public(self, *, restart_available: bool, closed: bool = False) -> PublicTriage:
         allowed = ['ordinary_browser_actions', 'close'] if self.browser_use is BrowserUse.READY else ['close']
         if restart_available and self.browser_use not in {BrowserUse.BLOCKED, BrowserUse.UNCONTAINED, BrowserUse.CLOSED}:
             allowed.append('restart')
@@ -39,7 +49,7 @@ class TriageDecision:
                 'allowed_operations': allowed, 'operational_failure': self.operational_failure}
 
 
-def decide(facts, previous):
+def decide(facts: RequestFacts, previous: BrowserUse) -> TriageDecision:
     if not facts.contained or previous is BrowserUse.UNCONTAINED:
         return TriageDecision(BrowserUse.UNCONTAINED, 'stop', True)
     kinds = (facts.kind, *facts.secondary)

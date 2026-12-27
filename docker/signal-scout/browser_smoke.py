@@ -1,15 +1,23 @@
 import argparse
+from collections.abc import Sequence
 import importlib
 import json
 from pathlib import Path
 import signal
 import sys
+from typing import Literal, Never, TypedDict
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from browser_run import BrowserRun, checked
 
 
-def smoke(run, url):
+class SmokeResult(TypedDict):
+    success: Literal[True]
+    sandbox: Literal["verified"]
+    observation: Literal["completed"]
+
+
+def smoke(run: BrowserRun, url: str) -> SmokeResult:
     importlib.import_module("scout_runtime.network.urls").validate_url(url)
     options = [value for key, setting in run.scout_environment().items() for value in ("-e", key + "=" + setting)]
     result = checked(run.compose + ["run", "--rm", "--no-deps", "-T", *options, "scout", "browser-smoke", url],
@@ -20,9 +28,9 @@ def smoke(run, url):
     return metadata
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> None:
     class Parser(argparse.ArgumentParser):
-        def error(self, message):
+        def error(self, message: str) -> Never:
             self.exit(2, "Invalid Scout smoke command.\n")
     parser = Parser()
     parser.add_argument("url")

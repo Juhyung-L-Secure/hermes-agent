@@ -2,17 +2,22 @@
 
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import browser_tools, reporting
-from .scout_runtime import model_requests, research_context
+from .scout_runtime import model_requests, research_context as research_context
+
+if TYPE_CHECKING:
+    from .bootstrap import PluginStatus
+    from .scout_runtime.hermes import PluginContext
 
 
-def register(ctx):
+def register(ctx: "PluginContext") -> None:
     """Register independent toolsets; take version from the discovered manifest."""
-    def status(args, **_context):
+    def status(args: object, **_context: object) -> str:
         if args != {"action": "status"}:
             return json.dumps({"error": "Expected exactly {\"action\": \"status\"}."})
-        return json.dumps({
+        result: PluginStatus = {
             "plugin": ctx.manifest.name,
             "version": ctx.manifest.version,
             "readiness": {
@@ -20,7 +25,8 @@ def register(ctx):
                 "research": "not_implemented",
                 "research_security": "not_implemented",
             },
-        })
+        }
+        return json.dumps(result)
 
     ctx.register_tool(
         name="signal_scout",

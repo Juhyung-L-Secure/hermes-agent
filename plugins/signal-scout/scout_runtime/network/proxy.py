@@ -12,8 +12,9 @@ from pathlib import Path
 import re
 import socket
 import struct
+from typing import cast
 
-from ..settings import load_settings
+from ..settings import NetworkSettings, ProxySettings, load_settings
 from .urls import validate_url
 from ..runtime_logging import configure_logging, event
 
@@ -22,7 +23,7 @@ class Denied(Exception):
     """Carry only a fixed, non-sensitive rejection reason."""
 
 
-def public_address(value):
+def public_address(value: str | int) -> bool:
     """Classify both IP families, including transition ranges and cloud platform IPs."""
     address = ipaddress.ip_address(value)
     if not address.is_global or address.is_multicast or address.is_reserved:
@@ -37,7 +38,9 @@ def public_address(value):
             and address not in ipaddress.ip_network("3fff::/20"))
 
 
-async def connect_public(host, port, settings):
+async def connect_public(
+    host: str, port: int, settings: ProxySettings,
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
     """Resolve once, validate every answer, pin connect, and verify actual peer."""
     loop = asyncio.get_running_loop()
     try:
@@ -61,7 +64,7 @@ async def connect_public(host, port, settings):
         raise
 
 
-def parse_request(header):
+def parse_request(header: bytes) -> tuple[str, str, int, bytes]:
     """Parse one bounded proxy request and remove proxy-only headers before relay."""
     try:
         lines = header.decode("ascii").split("\r\n")
@@ -96,19 +99,21 @@ def parse_request(header):
         })
         upgrade = any(name == "upgrade" and value.lower() == "websocket" for name, value in fields)
         forwarded += ["Connection: Upgrade" if upgrade else "Connection: close", "", ""]
-        return method, parts.hostname, 443 if method == "CONNECT" else 80, "\r\n".join(forwarded).encode()
+        return method, cast(str, parts.hostname), 443 if method == "CONNECT" else 80, "\r\n".join(forwarded).encode()
     except (ValueError, UnicodeError):
         raise Denied("invalid_request") from None
 
 
-async def relay(reader, writer, timeout):
+async def relay(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, timeout: float) -> None:
     """Forward bounded chunks until EOF or configured inactivity timeout."""
     while data := await asyncio.wait_for(reader.read(65536), timeout):
         writer.write(data)
         await asyncio.wait_for(writer.drain(), timeout)
 
 
-async def serve_client(reader, writer, settings, network):
+async def serve_client(
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter, settings: ProxySettings, network: NetworkSettings,
+) -> None:
     """Apply policy to every new HTTP request/tunnel; reset only denied connection."""
     upstream = None
     tasks = []
@@ -147,7 +152,7 @@ async def serve_client(reader, writer, settings, network):
         writer.close()
 
 
-async def main():
+async def main() -> None:
     """Run only existing proxy service; invalid configuration prevents startup."""
     ready = Path("/tmp/proxy-ready")
     ready.unlink(missing_ok=True)

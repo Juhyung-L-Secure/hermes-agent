@@ -1,23 +1,37 @@
-from datetime import datetime, timezone
+from __future__ import annotations
+
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import time
 import uuid
+from collections.abc import Iterator
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import TYPE_CHECKING, TypeAlias
 
 import pytest
 import yaml
 
-from tests.signal_scout.support.stack import lifecycle
 from tests.signal_scout.support.mission import (
     assert_clean,
     helper_state,
 )
+from tests.signal_scout.support.stack import lifecycle
+
+if TYPE_CHECKING:
+    from tests.signal_scout.support.browser import Counts, ReadCounts
+    from tests.signal_scout.support.mission import CliStack
+    from tests.signal_scout.support.model import JsonObject
+    from tests.signal_scout.support.stack import Project, ScoutStack
+
+    InactivityStack: TypeAlias = tuple[ScoutStack, list[str], ReadCounts, Counts, str]
 
 
 @pytest.fixture(scope='module')
-def inactivity_stack(cli_stack, cli_images, tmp_path_factory):
+def inactivity_stack(
+    cli_stack: CliStack, cli_images: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[InactivityStack]:
     stack, command, counts, baseline = cli_stack
     directory = tmp_path_factory.mktemp('scout-inactivity-inference')
     image = 'scout-inactivity-fixture-' + uuid.uuid4().hex + ':local'
@@ -39,7 +53,7 @@ def inactivity_stack(cli_stack, cli_images, tmp_path_factory):
         lifecycle.checked(['docker', 'image', 'rm', image])
 
 
-def owned_state(stack):
+def owned_state(stack: Project) -> list[JsonObject]:
     identifiers = lifecycle.checked(['docker', 'ps', '-aq', '--no-trunc', '--filter',
         'label=com.docker.compose.project=' + stack.project]).splitlines()
     result = []
@@ -75,7 +89,7 @@ print(json.dumps(rows))
     return result
 
 
-def replay_events(text):
+def replay_events(text: str) -> list[JsonObject]:
     events = []
     for line in text.splitlines():
         if line.startswith('SCOUT_REPLAY '):
@@ -83,11 +97,13 @@ def replay_events(text):
     return events
 
 
-def test_active_mission_keeps_native_session_through_inactivity_replay(inactivity_stack, tmp_path):
+def test_active_mission_keeps_native_session_through_inactivity_replay(
+    inactivity_stack: InactivityStack, tmp_path: Path
+) -> None:
     stack, command, counts, baseline, image = inactivity_stack
     before = helper_state(stack)
     started = time.monotonic()
-    receipt = {'started_utc': datetime.now(timezone.utc).isoformat(), 'command': [*command, '--verbose',
+    receipt: JsonObject = {'started_utc': datetime.now(timezone.utc).isoformat(), 'command': [*command, '--verbose',
                'CLI inactivity replay'], 'inference_image': image, 'basetemp': str(tmp_path.parent),
                'helper_state_before': sorted(before), 'container_observations': []}
     (tmp_path / 'start.json').write_text(json.dumps(receipt, indent=2))
@@ -109,7 +125,7 @@ def test_active_mission_keeps_native_session_through_inactivity_replay(inactivit
                     'native-cleanup-start', 'native-cleanup-end', 'dispatch-start', 'dispatch-end',
                     'cdp-error', 'before-final-response'}]
                 if elapsed >= next_poll or relevant:
-                    snapshot = {'elapsed': round(elapsed, 3), 'trigger': [event['event'] for event in relevant],
+                    snapshot: JsonObject = {'elapsed': round(elapsed, 3), 'trigger': [event['event'] for event in relevant],
                                 'containers': owned_state(stack)}
                     receipt['container_observations'].append(snapshot)
                     (tmp_path / 'observations.json').write_text(json.dumps(receipt, indent=2))

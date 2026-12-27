@@ -1,16 +1,22 @@
 """BT_002: real Docker boundary checks; build the bootstrap images first."""
 
+from __future__ import annotations
+
 import json
 import socket
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from tests.signal_scout.support.stack import ScoutStack
 
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def test_BT_002_container_identity_mounts_resources_and_native_status(scout_stack):
+def test_BT_002_container_identity_mounts_resources_and_native_status(scout_stack: ScoutStack) -> None:
     container = scout_stack.compose("run", "--rm", "--no-deps", "-d", "--entrypoint", "sleep", "scout", "45")
     try:
         info = json.loads(subprocess.check_output(["docker", "inspect", container]))[0]
@@ -61,7 +67,7 @@ def test_BT_002_container_identity_mounts_resources_and_native_status(scout_stac
     """)
 
 
-def test_BT_002_hermes_direct_network_and_bootstrap_environment(scout_stack):
+def test_BT_002_hermes_direct_network_and_bootstrap_environment(scout_stack: ScoutStack) -> None:
     with socket.socket() as server:
         server.bind((scout_stack.network["gateway"], 0))
         server.listen()
@@ -88,7 +94,7 @@ def test_BT_002_hermes_direct_network_and_bootstrap_environment(scout_stack):
     assert json.loads(output) == {'proxy_variables': []}
 
 
-def test_BT_002_browser_direct_egress_host_lan_ipv6_and_dns_are_blocked(scout_stack):
+def test_BT_002_browser_direct_egress_host_lan_ipv6_and_dns_are_blocked(scout_stack: ScoutStack) -> None:
     # A real listener distinguishes firewall denial from a closed host port.
     with socket.socket() as server:
         server.bind((scout_stack.network["gateway"], 0))
@@ -129,7 +135,7 @@ def test_BT_002_browser_direct_egress_host_lan_ipv6_and_dns_are_blocked(scout_st
             server.accept()
 
 
-def test_BT_002_proxy_denies_private_hosts_ports_and_protocols(scout_stack):
+def test_BT_002_proxy_denies_private_hosts_ports_and_protocols(scout_stack: ScoutStack) -> None:
     scout_stack.exec_firewall("""
         import socket
         from scout_runtime.settings import load_settings
@@ -160,7 +166,7 @@ def test_BT_002_proxy_denies_private_hosts_ports_and_protocols(scout_stack):
     """)
 
 
-def test_BT_002_proxy_accepts_browser_only(scout_stack):
+def test_BT_002_proxy_accepts_browser_only(scout_stack: ScoutStack) -> None:
     scout_stack.probe(r"""
         import socket
         with socket.create_connection((scout_network['proxy_address'],3128),timeout=2) as client:
@@ -180,7 +186,7 @@ def test_BT_002_proxy_accepts_browser_only(scout_stack):
     """)
 
 
-def test_BT_002_hermes_direct_endpoints_keep_verified_tls(scout_stack):
+def test_BT_002_hermes_direct_endpoints_keep_verified_tls(scout_stack: ScoutStack) -> None:
     # No login or model generation here: two verified TLS handshakes.
     scout_stack.probe("""
         import socket, ssl
@@ -191,7 +197,7 @@ def test_BT_002_hermes_direct_endpoints_keep_verified_tls(scout_stack):
     """)
 
 
-def test_BT_003_missing_auth_fails_without_provider_fallback(scout_stack):
+def test_BT_003_missing_auth_fails_without_provider_fallback(scout_stack: ScoutStack) -> None:
     scout_stack.probe("""
         import os, tempfile
         os.environ['HERMES_HOME'] = tempfile.mkdtemp(prefix='scout-no-auth-')

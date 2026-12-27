@@ -1,10 +1,18 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 import json
 import logging
 import threading
 import time
+from typing import TYPE_CHECKING, Self, cast
 
 from websockets.sync.client import connect
+
+
+if TYPE_CHECKING:
+    from ..mission import MissionControl
+    from .lifetime import BrowserRequests, RequestAuthority
+    from .results import BrowserResult
 
 
 logger = logging.getLogger(__name__)
@@ -22,8 +30,8 @@ class CrashNotice:
     session_lost: bool
 
     @classmethod
-    def after(cls, result, previous):
-        message = result['reason']
+    def after(cls, result: "BrowserResult", previous: Self | None) -> Self:
+        message = cast(str, result['reason'])
         lost = result['data'].get('recovery', {}).get('session_state_lost', False)
         if previous and previous.session_lost and not lost:
             message = 'Chrome restarted earlier. All tabs and session state from that browser were lost. ' + message
@@ -32,7 +40,8 @@ class CrashNotice:
 
 
 class CrashMonitor:
-    def __init__(self, requests, control, on_terminal):
+    def __init__(self, requests: "BrowserRequests", control: "MissionControl",
+                 on_terminal: "Callable[[RequestAuthority | None], object]") -> None:
         self.requests = requests
         self.control = control
         self.on_terminal = on_terminal
@@ -42,20 +51,20 @@ class CrashMonitor:
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self._run, name='scout-tab-crashes', daemon=True)
 
-    def start(self):
+    def start(self) -> None:
         self.thread.start()
         self.subscribed.wait(self.timeout)
 
-    def stop(self):
+    def stop(self) -> None:
         self.stopped.set()
         if self.thread is not threading.current_thread():
             self.thread.join(self.browser.settings['scout_lifecycle']['shutdown_timeout'])
 
-    def _current(self, generation):
+    def _current(self, generation: int) -> bool:
         return (not self.stopped.is_set() and not self.requests.closed and self.control.mode == 'research'
                 and self.browser.ready and self.browser.generation == generation)
 
-    def _run(self):
+    def _run(self) -> None:
         while self._current(self.browser.generation):
             with self.requests.lock:
                 generation, endpoint = self.browser.generation, self.browser.endpoint
@@ -68,7 +77,7 @@ class CrashMonitor:
                     logger.warning('Tab crash monitor disconnected (%s). Retrying.', type(error).__name__)
                     self.stopped.wait(.5)
 
-    def _listen(self, generation, endpoint):
+    def _listen(self, generation: int, endpoint: str) -> None:
         with connect(endpoint, proxy=None, open_timeout=self.timeout, close_timeout=.25,
                      ping_interval=None) as events:
             if not self._current(generation):

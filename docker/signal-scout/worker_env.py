@@ -2,18 +2,20 @@
 """Prepare and operate one retained, project-owned named-worker environment."""
 
 import argparse
+from collections.abc import Sequence
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from typing import IO, cast
 import uuid
 
-from environment import ENGINE_LABEL, LABEL, command, locked, prepare, publish
+from environment import ENGINE_LABEL, LABEL, ScoutEnvironment, command, locked, prepare, publish
 
 
-def stop(environment):
+def stop(environment: ScoutEnvironment) -> None:
     environment.verify_engine()
     browser_lock = Path(tempfile.gettempdir()) / (environment.project + '.browser.lock')
     with locked(environment.test_lock, blocking=False), locked(browser_lock, blocking=False):
@@ -33,7 +35,7 @@ def stop(environment):
                 command(['docker', 'stop', '-t', '5', item['Id']])
 
 
-def _test_runner_args(args, parser):
+def _test_runner_args(args: Sequence[str], parser: argparse.ArgumentParser) -> list[str]:
     runner, pytest_plugin_args = [], []
     remaining = iter(args)
     for arg in remaining:
@@ -52,7 +54,7 @@ def _test_runner_args(args, parser):
     return [*runner, '--', *pytest_plugin_args, *remaining]
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('prepare', 'build', 'smoke', 'test', 'stop'))
     parser.add_argument('--worker', default=os.environ.get('PSTACK_WORKER_DESCRIPTOR'), type=Path,
@@ -84,12 +86,12 @@ def main(argv=None):
             parser.error('test requires explicit test paths or selections.')
         argv = [str(environment.source_root / 'scripts/run_tests.sh'), *_test_runner_args(test_args, parser),
                 '--scout-environment=' + str(environment.path)]
-        directory = environment.path.parent / 'test-runs' / uuid.uuid4().hex
+        directory = cast(Path, environment.path).parent / 'test-runs' / uuid.uuid4().hex
         directory.mkdir(parents=True)
         publish(directory / 'command.json', {'command': argv, 'source_root': str(environment.source_root)})
         with (directory / 'output.txt').open('wb') as output:
             result = subprocess.Popen(argv, cwd=environment.source_root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            for line in result.stdout:
+            for line in cast(IO[bytes], result.stdout):
                 output.write(line)
                 output.flush()
                 sys.stdout.buffer.write(line)

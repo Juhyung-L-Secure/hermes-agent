@@ -11,7 +11,12 @@ import tempfile
 import threading
 import time
 import traceback
+from typing import TYPE_CHECKING, Literal, NotRequired, Self, TypedDict, cast
 import uuid
+
+if TYPE_CHECKING:
+    from browser_run import BrowserRun
+    from scout_runtime.browser.recovery import _Budget
 
 MAX_FRAME = 4096
 SOCKET_DIRECTORY = '/tmp/scout-recovery'
@@ -25,7 +30,27 @@ class RepairStopped(RuntimeError):
     pass
 
 
-def _receive(connection, count, deadline):
+class _Request(TypedDict):
+    nonce: str
+    operation: Literal['status', 'restart']
+    request_id: str
+    generation: int
+    deadline: float
+
+
+_Status = Literal['ready', 'unavailable', 'busy', 'failed', 'rejected']
+
+
+class _Response(TypedDict):
+    status: _Status
+    generation: int
+    endpoint: str | None
+    restarted: bool
+    reason: str | None
+    budget: NotRequired["_Budget"]
+
+
+def _receive(connection: socket.socket, count: int, deadline: float) -> bytes:
     result = bytearray()
     while len(result) < count:
         remaining = deadline - time.monotonic()
@@ -39,7 +64,7 @@ def _receive(connection, count, deadline):
     return bytes(result)
 
 
-def _request(connection, nonce, timeout):
+def _request(connection: socket.socket, nonce: str, timeout: float) -> tuple[_Request, float]:
     deadline = time.monotonic() + timeout
     size = struct.unpack('!I', _receive(connection, 4, deadline))[0]
     if not 0 < size <= MAX_FRAME:
@@ -61,20 +86,23 @@ def _request(connection, nonce, timeout):
     return value, time.monotonic() + remaining
 
 
-def _response(status, generation, endpoint=None, restarted=False, reason=None):
+def _response(
+    status: _Status, generation: int, endpoint: str | None = None, restarted: bool = False,
+    reason: str | None = None,
+) -> _Response:
     return {'status': status, 'generation': generation, 'endpoint': endpoint,
             'restarted': restarted, 'reason': reason}
 
 
 class _Operation:
-    def __init__(self, request, connection, deadline):
+    def __init__(self, request: _Request, connection: socket.socket, deadline: float) -> None:
         self.request, self.connection, self.deadline = request, connection, deadline
         self.cancelled = threading.Event()
         self.finished = threading.Event()
-        self.response = None
-        self.worker = None
+        self.response: _Response | None = None
+        self.worker: threading.Thread | None = None
 
-    def stopped(self):
+    def stopped(self) -> bool:
         if self.cancelled.is_set() or time.monotonic() >= self.deadline:
             return True
         try:
@@ -88,23 +116,23 @@ class _Operation:
 
 
 class RecoveryServer:
-    def __init__(self, browser):
+    def __init__(self, browser: "BrowserRun") -> None:
         self.browser = browser
         self.nonce = secrets.token_hex(32)
         self._closing = threading.Event()
         self._lock = threading.Lock()
-        self._active = None
-        self._receipts = {}
+        self._active: _Operation | None = None
+        self._receipts: dict[str, _Operation] = {}
         self._repair_seconds = 0.0
-        self._repair_started = None
-        self._clients = set()
-        self._handlers = set()
-        self._listener = None
-        self._thread = None
-        self._directory = None
-        self.socket_directory = None
+        self._repair_started: float | None = None
+        self._clients: set[socket.socket] = set()
+        self._handlers: set[threading.Thread] = set()
+        self._listener: socket.socket | None = None
+        self._thread: threading.Thread | None = None
+        self._directory: Path | None = None
+        self.socket_directory: Path | None = None
 
-    def start(self):
+    def start(self) -> Self:
         self._directory = Path(tempfile.mkdtemp(prefix='scout-recovery-'))
         self.socket_directory = self._directory / 'mount'
         self.socket_directory.mkdir(mode=0o711)
@@ -115,23 +143,24 @@ class RecoveryServer:
             os.chmod(self.socket_directory / 'owner.sock', 0o666)
             self._listener.listen(8)
             self._listener.settimeout(0.1)
-            self._thread = threading.Thread(target=self._accept, name='scout-recovery-listener', daemon=True)
+            self._thread = threading.Thread(target=self._accept, args=(self._listener,),
+                                            name='scout-recovery-listener', daemon=True)
             self._thread.start()
         except BaseException:
             self.close()
             raise
         return self
 
-    def scout_options(self):
+    def scout_options(self) -> list[str]:
         return ['--volume', f'{self.socket_directory}:{SOCKET_DIRECTORY}:ro',
                 '-e', f'SCOUT_RECOVERY_SOCKET={SOCKET_DIRECTORY}/owner.sock',
                 '-e', f'SCOUT_RECOVERY_NONCE={self.nonce}',
                 '-e', f'SCOUT_BROWSER_GENERATION={self.browser.generation}']
 
-    def _accept(self):
+    def _accept(self, listener: socket.socket) -> None:
         while not self._closing.is_set():
             try:
-                connection, _ = self._listener.accept()
+                connection, _ = listener.accept()
             except socket.timeout:
                 continue
             except OSError:
@@ -149,8 +178,9 @@ class RecoveryServer:
                 self._handlers.add(thread)
                 thread.start()
 
-    def _handle(self, connection):
+    def _handle(self, connection: socket.socket) -> None:
         response = _response('rejected', self.browser.generation, reason='invalid_request')
+        operation = None
         try:
             request, deadline = _request(connection, self.nonce,
                                          self.browser.config['scout_recovery']['attempt_timeout'])
@@ -181,8 +211,7 @@ class RecoveryServer:
                     operation.worker = threading.Thread(target=self._work, args=(operation,), daemon=True,
                                                         name='scout-recovery-operation')
                     operation.worker.start()
-                    response = None
-            if response is None:
+            if operation is not None:
                 while not operation.finished.wait(min(0.02, max(0, deadline - time.monotonic()))):
                     if self._closing.is_set() or operation.stopped():
                         operation.cancelled.set()
@@ -210,13 +239,13 @@ class RecoveryServer:
                 self._clients.discard(connection)
                 self._handlers.discard(threading.current_thread())
 
-    def _work(self, operation):
+    def _work(self, operation: _Operation) -> None:
         request = operation.request
 
-        def stopped():
+        def stopped() -> bool:
             return self._closing.is_set() or operation.stopped()
 
-        def publish(endpoint):
+        def publish(endpoint: str) -> None:
             with self._lock:
                 self.browser._remaining(operation.deadline, stopped)
                 if self._active is not operation:
@@ -246,12 +275,12 @@ class RecoveryServer:
         with self._lock:
             operation.response = response
             if request['operation'] == 'restart':
-                self._repair_seconds += time.monotonic() - self._repair_started
+                self._repair_seconds += time.monotonic() - cast(float, self._repair_started)
                 self._repair_started = None
             self._active = None
             operation.finished.set()
 
-    def cancel(self):
+    def cancel(self) -> None:
         self._closing.set()
         if self._listener is not None:
             self._listener.close()
@@ -266,7 +295,7 @@ class RecoveryServer:
             except OSError:
                 pass
 
-    def close(self):
+    def close(self) -> None:
         self.cancel()
         with self._lock:
             active = self._active
@@ -284,8 +313,8 @@ class RecoveryServer:
             shutil.rmtree(self._directory)
             self._directory = None
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         return self.start()
 
-    def __exit__(self, *_):
+    def __exit__(self, *_: object) -> None:
         self.close()

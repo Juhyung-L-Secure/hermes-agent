@@ -1,20 +1,28 @@
+from __future__ import annotations
+
 import importlib
+import importlib.util
 import ipaddress
 import json
-from pathlib import Path
 import subprocess
-from unittest.mock import Mock
 import uuid
+from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
 import yaml
 
 from tests.signal_scout.support.stack import ROOT, ScoutEnvironment, ScoutStack, lifecycle
 
+if TYPE_CHECKING:
+    from scout_runtime.mission import MissionRequest
+
 environments = importlib.import_module('environment')
 
 
-def temporary_worker(tmp_path, name, *, object_format=None):
+def temporary_worker(tmp_path: Path, name: str, *, object_format: str | None = None) -> Path:
     root = tmp_path / name
     root.mkdir()
     subprocess.run(['git', 'init', '-q', '-b', name, *(['--object-format=' + object_format] if object_format else []), str(root)], check=True)
@@ -38,13 +46,13 @@ def temporary_worker(tmp_path, name, *, object_format=None):
     return descriptor
 
 
-def test_BT_007_allocator_and_real_config_handoff(tmp_path, monkeypatch):
+def test_BT_007_allocator_and_real_config_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv('HOME', str(tmp_path))
     original_command = environments.command
-    def command(argv, **kwargs):
+    def command(argv: list[str], *, cwd: str | Path | None = None, timeout: float = 60) -> str:
         if argv[:2] == ['docker', 'info']:
             return 'fixture-engine'
-        return original_command(argv, **kwargs)
+        return original_command(argv, cwd=cwd, timeout=timeout)
     monkeypatch.setattr(environments, 'command', command)
     monkeypatch.setattr(environments, 'occupied_networks', lambda: [])
     monkeypatch.setattr(environments, 'own_network_ids', lambda _: [])
@@ -57,8 +65,10 @@ def test_BT_007_allocator_and_real_config_handoff(tmp_path, monkeypatch):
     assert a.project != b.project and a.config_path != b.config_path and a.test_lock != b.test_lock
     for x in (a.restricted_subnet, a.outbound_subnet, a.public_subnet, a.public6_subnet):
         for y in (b.restricted_subnet, b.outbound_subnet, b.public_subnet, b.public6_subnet):
+            assert x is not None and y is not None
             nx, ny = ipaddress.ip_network(x), ipaddress.ip_network(y)
             assert nx.version != ny.version or not nx.overlaps(ny)
+    assert a.path is not None
     assert ScoutEnvironment.read(a.path) == a
     assert ScoutEnvironment.resolve(a.path, option="--scout-environment") == a
     with monkeypatch.context() as worker:
@@ -88,10 +98,13 @@ def test_BT_007_allocator_and_real_config_handoff(tmp_path, monkeypatch):
             a.project + '-runtime:local', a.project + '-network:local', a.project + '-browser:local'}
         assert model['configs']['scout-operating']['file'] == str(run._slot_path())
     finally:
+        assert run._config_override is not None
         run._config_override.unlink()
 
 
-def test_BT_007_retained_allocation_rejects_foreign_network(tmp_path, monkeypatch):
+def test_BT_007_retained_allocation_rejects_foreign_network(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv('HOME', str(tmp_path))
     original_command = environments.command
     monkeypatch.setattr(environments, 'command', lambda argv, **kwargs: 'fixture-engine' if argv[:2] == ['docker', 'info'] else original_command(argv, **kwargs))
@@ -103,6 +116,7 @@ def test_BT_007_retained_allocation_rejects_foreign_network(tmp_path, monkeypatc
     monkeypatch.setattr(environments, 'own_network_ids', lambda _: [])
     with pytest.raises(RuntimeError, match='occupied by another resource'):
         environments.prepare(descriptor, state_root=tmp_path / 'state')
+    assert environment.path is not None
     assert ScoutEnvironment.read(environment.path) == environment
 
 
@@ -123,7 +137,9 @@ def test_BT_007_retained_allocation_rejects_foreign_network(tmp_path, monkeypatc
          '--durations', '5', '--scout-compose-file', 'after.yaml'],
     ),
 ])
-def test_BT_007_worker_test_forwards_scout_environment(tmp_path, monkeypatch, options, passthrough, expected):
+def test_BT_007_worker_test_forwards_scout_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: list[str], passthrough: list[str], expected: list[str]
+) -> None:
     import worker_env
 
     environment = Mock(source_root=tmp_path / 'checkout', path=tmp_path / 'worker' / 'environment.json')
@@ -142,7 +158,7 @@ def test_BT_007_worker_test_forwards_scout_environment(tmp_path, monkeypatch, op
     ]
 
 
-def test_BT_007_rejects_foreign_descriptor_branch(tmp_path):
+def test_BT_007_rejects_foreign_descriptor_branch(tmp_path: Path) -> None:
     descriptor = temporary_worker(tmp_path, 'worker')
     value = json.loads(descriptor.read_text())
     value.update(name='foreign', branch='foreign')
@@ -151,7 +167,7 @@ def test_BT_007_rejects_foreign_descriptor_branch(tmp_path):
         environments.WorkerDescriptor.read(descriptor)
 
 
-def test_BT_007_two_running_environments_stop_one(request):
+def test_BT_007_two_running_environments_stop_one(request: pytest.FixtureRequest) -> None:
     primary = request.config.getoption('--scout-environment')
     selected = request.config.getoption('--scout-peer-environment')
     if not selected or not primary:
@@ -197,7 +213,7 @@ print('worker-settings-readonly')
     stop(peer)
 
 
-def test_BT_007_stop_requires_exact_engine_owner(tmp_path, monkeypatch):
+def test_BT_007_stop_requires_exact_engine_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import worker_env
     original_command = environments.command
     monkeypatch.setattr(environments, 'command', lambda argv, **kwargs: 'fixture-engine' if argv[:2] == ['docker', 'info'] else original_command(argv, **kwargs))
@@ -208,7 +224,7 @@ def test_BT_007_stop_requires_exact_engine_owner(tmp_path, monkeypatch):
     record = {'Id': identity, 'Config': {'Labels': {'io.signal-scout.worker': environment.worker_id,
               'io.signal-scout.engine': 'foreign-engine', 'com.docker.compose.service': 'proxy'}}, 'State': {'Running': True}}
     stopped = []
-    def command(argv):
+    def command(argv: list[str]) -> str:
         if argv[1] == 'ps':
             return identity
         if argv[1] == 'inspect':
@@ -224,20 +240,22 @@ def test_BT_007_stop_requires_exact_engine_owner(tmp_path, monkeypatch):
     assert stopped == [['docker', 'stop', '-t', '5', identity]]
 
 
-def test_BT_007_accepts_full_sha256_git_commit(tmp_path):
+def test_BT_007_accepts_full_sha256_git_commit(tmp_path: Path) -> None:
     descriptor = temporary_worker(tmp_path, 'worker', object_format='sha256')
     worker = environments.WorkerDescriptor.read(descriptor)
     assert len(worker.initial_commit) == 64
     assert worker.initial_commit == json.loads(descriptor.read_text())['initial_commit']
 
 
-def test_BT_007_crash_repro_refuses_unscoped_worker_before_docker(tmp_path, monkeypatch):
-    from types import SimpleNamespace
+def test_BT_007_crash_repro_refuses_unscoped_worker_before_docker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repro = importlib.import_module('tests.signal_scout.security.test_chromium_crash_repro')
     monkeypatch.setenv('HERMES_E2E_BROWSER', '1')
     monkeypatch.setenv('PSTACK_WORKER_DESCRIPTOR', str(tmp_path / 'descriptor.json'))
     monkeypatch.setattr(repro.lifecycle, 'checked', lambda *_args, **_kwargs: pytest.fail('Unscoped worker reached Docker.'))
-    request = SimpleNamespace(config=SimpleNamespace(getoption=lambda _: None))
+    request = Mock(spec=pytest.FixtureRequest)
+    request.config.getoption.return_value = None
     with pytest.raises(ValueError, match='requires explicit --scout-environment'):
         repro.test_headed_google_baseline(request)
 
@@ -247,9 +265,12 @@ def test_BT_007_crash_repro_refuses_unscoped_worker_before_docker(tmp_path, monk
     ('mission_run', ['Controlled research request']),
     ('verify', ['doctor']),
 ])
-def test_BT_007_operator_commands_refuse_unscoped_worker_before_docker(tmp_path, monkeypatch, entrypoint, argv):
+def test_BT_007_operator_commands_refuse_unscoped_worker_before_docker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entrypoint: str, argv: list[str]
+) -> None:
     if entrypoint == 'verify':
         spec = importlib.util.spec_from_file_location('scout_worker_verifier_boundary', ROOT / '.agents/skills/verify-scout/scripts/verify.py')
+        assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     else:
@@ -261,13 +282,15 @@ def test_BT_007_operator_commands_refuse_unscoped_worker_before_docker(tmp_path,
     assert error.value.code == 2
 
 
-def test_BT_007_explicit_mission_files_remain_available_in_worker(tmp_path, monkeypatch):
+def test_BT_007_explicit_mission_files_remain_available_in_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from types import SimpleNamespace
     import mission_run
     monkeypatch.setenv('PSTACK_WORKER_DESCRIPTOR', str(tmp_path / 'descriptor.json'))
     monkeypatch.setattr(mission_run.signal, 'signal', lambda *_args: None)
     captured = []
-    def mission(request, **options):
+    def mission(request: MissionRequest, **options: object) -> SimpleNamespace:
         captured.append((request.text, options))
         return SimpleNamespace(run=lambda: 0)
     monkeypatch.setattr(mission_run, 'MissionRun', mission)
@@ -278,13 +301,13 @@ def test_BT_007_explicit_mission_files_remain_available_in_worker(tmp_path, monk
                                               'config_path': str(config), 'environment': None})]
 
 
-def test_BT_007_mission_helpers_use_selected_project(monkeypatch):
+def test_BT_007_mission_helpers_use_selected_project(monkeypatch: pytest.MonkeyPatch) -> None:
     from types import SimpleNamespace
     inactivity = importlib.import_module('tests.signal_scout.missions.test_cli_inactivity')
     headed = importlib.import_module('tests.signal_scout.missions.test_cli_headed')
     selected = SimpleNamespace(project='scout-worker-selected')
     calls = []
-    def checked(argv):
+    def checked(argv: list[str]) -> str:
         calls.append(argv)
         return ''
     monkeypatch.setattr(inactivity.lifecycle, 'checked', checked)

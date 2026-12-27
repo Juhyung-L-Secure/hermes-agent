@@ -1,6 +1,12 @@
+from __future__ import annotations
+
 import importlib
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from tests.signal_scout.support.browser import WebFixture
 
 
 SETUP = r'''
@@ -21,7 +27,7 @@ def open_fixture(browser,path='/evidence'):
 '''
 
 
-def test_AE_001_AE_002_compact_refs_scroll_current_point_and_no_effect(fixture_web):
+def test_AE_001_AE_002_compact_refs_scroll_current_point_and_no_effect(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + r'''
 with Browser(config) as browser:
@@ -50,7 +56,7 @@ with Browser(config) as browser:
 ''', timeout=150)
 
 
-def test_AE_001_AE_002_AE_004_AE_005_same_cross_origin_points_and_focus(fixture_web):
+def test_AE_001_AE_002_AE_004_AE_005_same_cross_origin_points_and_focus(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + r'''
 with Browser(config) as browser:
@@ -87,12 +93,12 @@ with Browser(config) as browser:
 
 @pytest.mark.parametrize('message', ['No node with given id found','Could not find node with given id',
     'Cannot find context with specified id','No frame for given id found'])
-def test_AE_006_expected_target_loss_protocol_errors_reject(message):
+def test_AE_006_expected_target_loss_protocol_errors_reject(message: str) -> None:
     module=importlib.import_module('plugins.signal-scout.scout_runtime.browser.session')
     from types import SimpleNamespace
     browser=SimpleNamespace(failed=False)
     adapter=module.BrowserSession(browser)
-    def unavailable():
+    def unavailable() -> None:
         raise module._ProtocolError({'code':-32000,'message':message})
     with pytest.raises(module.ActionRejected):
         adapter._run(unavailable)

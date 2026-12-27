@@ -1,6 +1,7 @@
 """Host-side ownership of one Discord-controlled Scout mission."""
 
 import asyncio
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
 import json
@@ -12,8 +13,16 @@ import secrets
 import signal
 import socket
 import tempfile
+from typing import TYPE_CHECKING, Never
 
 from mission_run import ControlSocket, MissionRequest, MissionRun
+
+if TYPE_CHECKING:
+    from multiprocessing.process import BaseProcess
+
+    from environment import ScoutEnvironment
+    from mission_run import DiscordSettings
+    from scout_runtime.hermes import Task
 
 _MAX_FRAME = 8 * 1024 * 1024
 _RESEARCH = ("running", "reviewing")
@@ -24,18 +33,18 @@ _TERMINAL = ("completed", "incomplete", "cancelled", "failed")
 class View:
     phase: str = "idle"
     goal: str = ""
-    tasks: tuple[dict, ...] = ()
+    tasks: tuple["Task", ...] = ()
     run: str = ""
     revision: int = 0
     pending: bool = False
     rejected: bool = False
 
     @property
-    def active(self):
+    def active(self) -> bool:
         return self.phase in ("starting", *_RESEARCH, "stopping", "disconnected")
 
 
-def _launch(environment, settings, goal, control):
+def _launch(environment: "ScoutEnvironment", settings: "DiscordSettings", goal: str, control: ControlSocket) -> Never:
     # MissionRun installs process-wide handlers and must own its main thread.
     os.setsid()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -49,14 +58,14 @@ def _launch(environment, settings, goal, control):
         raise SystemExit(1) from None
 
 
-def _object(pairs):
+def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     value = dict(pairs)
     if len(value) != len(pairs):
         raise ValueError
     return value
 
 
-async def _frame(reader):
+async def _frame(reader: asyncio.StreamReader) -> dict[str, object]:
     line = await reader.readline()
     if not line.endswith(b"\n") or len(line) > _MAX_FRAME:
         raise ValueError
@@ -66,7 +75,7 @@ async def _frame(reader):
     return value
 
 
-def _text(value):
+def _text(value: object) -> bool:
     if not isinstance(value, str) or not value.strip():
         return False
     try:
@@ -76,7 +85,7 @@ def _text(value):
     return True
 
 
-def _tasks(items):
+def _tasks(items: object) -> tuple["Task", ...]:
     fields = {"id", "content", "status"}
     if not isinstance(items, list) or len(items) > 256:
         raise ValueError
@@ -92,13 +101,17 @@ def _tasks(items):
 class Controller:
     """Serialize commands and private Scout events on the bot's event loop."""
 
-    def __init__(self, environment, settings, notify):
+    def __init__(
+        self, environment: "ScoutEnvironment", settings: "DiscordSettings", notify: Callable[[View], None],
+    ) -> None:
         self._environment, self._settings, self._notify = environment, settings, notify
         self.view = View()
         self._closed = False
-        self._task = self._child = self._writer = None
+        self._task: asyncio.Task[None] | None = None
+        self._child: BaseProcess | None = None
+        self._writer: asyncio.StreamWriter | None = None
 
-    def _publish(self, view):
+    def _publish(self, view: View) -> None:
         if self.view != view:
             self.view = view
             self._notify(view)
@@ -108,8 +121,8 @@ class Controller:
             return "Cannot start a mission. Check Scout status."
         if not _text(goal):
             return "Enter a research request."
-        self._pending = None
-        self._terminal = None
+        self._pending: str | None = None
+        self._terminal: str | None = None
         self._task_revision = -1
         self._task = asyncio.create_task(self._run())
         self._publish(View("starting", goal, run=secrets.token_hex(16)))
@@ -140,13 +153,13 @@ class Controller:
             self._child.terminate()
         return "Stopping Scout."
 
-    async def close(self):
+    async def close(self) -> None:
         self._closed = True
         if self._task is not None:
             self.stop(run=self.view.run)
             await asyncio.shield(self._task)
 
-    async def _run(self):
+    async def _run(self) -> None:
         phase = "failed"
         try:
             if self.view.phase == "stopping":
@@ -167,7 +180,7 @@ class Controller:
             phase = "failed"
         self._publish(replace(self.view, phase=phase))
 
-    async def _serve(self, listener, control):
+    async def _serve(self, listener: socket.socket, control: ControlSocket) -> str:
         child = multiprocessing.get_context("spawn").Process(
             target=_launch, args=(self._environment, self._settings, self.view.goal, control))
         updates = asyncio.create_task(self._updates(listener, control.nonce))
@@ -194,7 +207,7 @@ class Controller:
             return "completed"
         return "incomplete" if self._terminal == "incomplete" else "failed"
 
-    async def _updates(self, listener, nonce):
+    async def _updates(self, listener: socket.socket, nonce: str) -> None:
         while True:
             connection, _ = await asyncio.get_running_loop().sock_accept(listener)
             reader, writer = await asyncio.open_unix_connection(sock=connection, limit=_MAX_FRAME)
@@ -218,12 +231,12 @@ class Controller:
                 writer.close()
             return
 
-    def _accept(self, event):
+    def _accept(self, event: Mapping[str, object]) -> None:
         view = self.view
         match event:
-            case {"phase": phase} if len(event) == 1 and phase in _TERMINAL:
+            case {"phase": str() as phase} if len(event) == 1 and phase in _TERMINAL:
                 self._terminal = phase
-            case {"phase": phase} if len(event) == 1 and phase in _RESEARCH:
+            case {"phase": str() as phase} if len(event) == 1 and phase in _RESEARCH:
                 if view.phase != "stopping":
                     self._publish(replace(view, phase=phase))
             case {"revision": revision, "tasks": items} if len(event) == 2:

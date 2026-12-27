@@ -1,12 +1,23 @@
-
-from tests.signal_scout.support.browser_policy import native_policy_variant, OBSERVE
+from __future__ import annotations
 
 import importlib
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 import yaml
 
+from tests.signal_scout.support.browser_policy import (
+    OBSERVE,
+    assert_SR_006_SR_010_native_download_attempts_cancel_after_startup_disconnect_and_media_loads,
+    assert_SR_008_SR_009_main_window_tabs_share_contents_and_popup_stays_separate,
+    native_policy_variant,
+)
 from tests.signal_scout.support.stack import lifecycle
+
+if TYPE_CHECKING:
+    from tests.signal_scout.support.browser import WebFixture
+    from tests.signal_scout.support.stack import ScoutStack
 
 settings = importlib.import_module('plugins.signal-scout.scout_runtime.settings')
 POLICY = '/etc/opt/chrome_for_testing/policies/managed/scout.json'
@@ -17,7 +28,7 @@ POLICY = '/etc/opt/chrome_for_testing/policies/managed/scout.json'
     'empty', 'extra', 'bool-width', 'float-height', 'zero-width', 'negative-height',
     'overflow-width', 'zero-scale', 'bool-scale', 'text-scale', 'nan-scale', 'infinite-scale', 'overflow-scale',
 ])
-def test_SR_007_required_window_configuration_fails_explicitly(tmp_path, case):
+def test_SR_007_required_window_configuration_fails_explicitly(tmp_path: Path, case: str) -> None:
     config = settings.load_settings(lifecycle.CONFIG)
     viewport = config['browser']['viewport']
     if case == 'missing-viewport':
@@ -45,16 +56,22 @@ def test_SR_007_required_window_configuration_fails_explicitly(tmp_path, case):
         settings.load_settings(path)
 
 
-def test_SR_008_SR_009_main_window_tabs_share_contents_and_popup_stays_separate(scout_stack):
+def test_SR_008_SR_009_main_window_tabs_share_contents_and_popup_stays_separate(
+    scout_stack: ScoutStack,
+) -> None:
     assert_SR_008_SR_009_main_window_tabs_share_contents_and_popup_stays_separate(scout_stack)
 
 
 @pytest.mark.parametrize('kind', ['attachment', 'redirect', 'blob'])
-def test_SR_006_SR_010_native_download_attempts_cancel_after_startup_disconnect_and_media_loads(fixture_web, kind):
+def test_SR_006_SR_010_native_download_attempts_cancel_after_startup_disconnect_and_media_loads(
+    fixture_web: WebFixture, kind: str
+) -> None:
     assert_SR_006_SR_010_native_download_attempts_cancel_after_startup_disconnect_and_media_loads(fixture_web, kind)
 
 
-def test_SR_010_setup_protocol_failure_prevents_readiness_and_cleans_owner(scout_stack, tmp_path):
+def test_SR_010_setup_protocol_failure_prevents_readiness_and_cleans_owner(
+    scout_stack: ScoutStack, tmp_path: Path
+) -> None:
     code = r'''
 import asyncio, json
 import scout_runtime.browser.chromium as chromium
@@ -83,7 +100,9 @@ raise SystemExit(chromium.main())
 
 
 @pytest.mark.parametrize('kind', ['attachment', 'redirect'])
-def test_SR_006_policy_free_positive_control_enters_native_download_and_cancels_before_payload(fixture_web, tmp_path, kind):
+def test_SR_006_policy_free_positive_control_enters_native_download_and_cancels_before_payload(
+    fixture_web: WebFixture, tmp_path: Path, kind: str
+) -> None:
     stack, _, _, _ = fixture_web
     with native_policy_variant(stack, tmp_path, None) as run:
         with run:
@@ -131,5 +150,3 @@ with Browser(config) as browser, connect(os.environ['BROWSER_CDP_URL'], proxy=No
             lifecycle.checked(['docker','exec',run.container,'python3','-c',
                 "from pathlib import Path; assert not [p for p in Path('/tmp').rglob('*') "
                 "if p.name.startswith('fixture-control-') or p.suffix=='.crdownload']"])
-
-from tests.signal_scout.support.browser_policy import assert_SR_008_SR_009_main_window_tabs_share_contents_and_popup_stays_separate, assert_SR_006_SR_010_native_download_attempts_cancel_after_startup_disconnect_and_media_loads

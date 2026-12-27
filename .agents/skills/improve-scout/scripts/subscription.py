@@ -2,6 +2,7 @@
 """Read Codex and Scout subscription windows without making model requests."""
 
 import argparse
+from collections.abc import Iterator, Sequence
 from contextlib import suppress
 import hashlib
 import json
@@ -13,9 +14,13 @@ import signal
 import subprocess
 import sys
 import time
+from typing import IO, TYPE_CHECKING, NotRequired, TypedDict
 import uuid
 
 import trial
+
+if TYPE_CHECKING:
+    from scout_usage import ProbeResult
 
 
 TIMEOUT = 15
@@ -26,7 +31,39 @@ class UsageUnavailable(Exception):
     pass
 
 
-def _replies(stream, deadline):
+class UsageWindow(TypedDict):
+    minutes: int
+    used: float
+    reset: int
+
+
+class UsageReading(TypedDict):
+    identity: str
+    windows: dict[str, UsageWindow]
+
+
+class _CodexWindow(TypedDict):
+    windowDurationMins: int
+    usedPercent: float
+    resetsAt: int
+
+
+class _CodexLimits(TypedDict):
+    limitId: str
+    rateLimitReachedType: NotRequired[str | None]
+    spendControlReached: NotRequired[bool]
+    primary: NotRequired[_CodexWindow | None]
+    secondary: NotRequired[_CodexWindow | None]
+
+
+class _CodexReply(TypedDict, total=False):
+    accountId: str
+    ordinaryUsageAllowed: bool
+    rateLimits: _CodexLimits
+    rateLimitsByLimitId: dict[str, _CodexLimits] | None
+
+
+def _replies(stream: IO[bytes], deadline: float) -> Iterator[tuple[int, _CodexReply]]:
     buffer = b""
     while (remaining := deadline - time.monotonic()) > 0:
         if not select.select([stream], [], [], remaining)[0]:
@@ -44,11 +81,12 @@ def _replies(stream, deadline):
     raise TimeoutError
 
 
-def _codex():
+def _codex() -> _CodexReply:
     with subprocess.Popen(
         ["codex", "app-server", "--listen", "stdio://"], start_new_session=True,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
     ) as child:
+        assert child.stdin is not None and child.stdout is not None
         try:
             replies = _replies(child.stdout, time.monotonic() + TIMEOUT)
             child.stdin.write(b'{"id":1,"method":"initialize","params":'
@@ -68,14 +106,14 @@ def _codex():
                 os.killpg(child.pid, signal.SIGKILL)
 
 
-def _codex_bucket(limits):
+def _codex_bucket(limits: _CodexLimits) -> tuple[_CodexWindow | None, _CodexWindow | None]:
     if (limits.get("limitId") != "codex" or limits.get("rateLimitReachedType")
             or limits.get("spendControlReached")):
         raise ValueError
     return limits.get("primary"), limits.get("secondary")
 
 
-def _codex_windows():
+def _codex_windows() -> tuple[str, list[tuple[int, float, int]]]:
     result = _codex()
     account = result["accountId"]
     if not isinstance(account, str) or not account.strip() or result["ordinaryUsageAllowed"] is not True:
@@ -89,7 +127,7 @@ def _codex_windows():
     return hashlib.sha256(account.encode()).hexdigest(), windows
 
 
-def _scout_windows(environment):
+def _scout_windows(environment: Path) -> tuple[str, list[list[float]]]:
     verify, env, _ = trial.load_runtime(environment)
     from environment import ENGINE_LABEL, LABEL
 
@@ -125,11 +163,11 @@ def _scout_windows(environment):
                     and re.fullmatch("[0-9a-f]{64}", container["Id"])):
                 verify.command(["docker", "rm", "--force", container["Id"]], timeout=3)
         raise
-    record = json.loads(output)
+    record: ProbeResult = json.loads(output)
     return record["identity"], record["windows"]
 
 
-def sample(account: str, environment: Path | None) -> dict:
+def sample(account: str, environment: Path | None) -> UsageReading:
     try:
         if account == "codex":
             identity, windows = _codex_windows()
@@ -140,7 +178,7 @@ def sample(account: str, environment: Path | None) -> dict:
         if not re.fullmatch("[0-9a-f]{64}", identity) or not windows:
             raise ValueError
         now = time.time()
-        readings = {}
+        readings: dict[str, UsageWindow] = {}
         for minutes, used, reset in windows:
             if (type(minutes) is not int or minutes not in WINDOWS or WINDOWS[minutes] in readings
                     or type(used) not in (int, float) or not 0 <= used <= 100
@@ -152,14 +190,14 @@ def sample(account: str, environment: Path | None) -> dict:
         raise UsageUnavailable("Subscription reading unavailable.") from None
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--account", choices=("codex", "scout", "both"), required=True)
     parser.add_argument("--environment", type=Path, help="Prepared Scout worker environment.")
     args = parser.parse_args(argv)
     if args.account != "codex" and not args.environment:
         parser.error("--environment is required for Scout.")
-    results = {}
+    results: dict[str, dict[str, UsageWindow] | None] = {}
     accounts = ("codex", "scout") if args.account == "both" else (args.account,)
     identities = set()
     for account in accounts:

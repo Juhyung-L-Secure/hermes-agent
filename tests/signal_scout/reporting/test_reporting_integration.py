@@ -1,22 +1,32 @@
-from base64 import b64decode
-from email import policy
-from email.parser import BytesParser
+from __future__ import annotations
+
 import json
 import os
-from pathlib import Path
 import shutil
 import signal
 import subprocess
 import sys
+from base64 import b64decode
+from email import policy
+from email.parser import BytesParser
+from pathlib import Path
+from subprocess import CompletedProcess
+from typing import TYPE_CHECKING
 
 import yaml
 
-from tests.signal_scout.support.mission import CLI, assert_clean, receipt, wait_pending
 from tests.signal_scout.support.browser import IMPORT
+from tests.signal_scout.support.mission import CLI, assert_clean, receipt, wait_pending
 from tests.signal_scout.support.stack import lifecycle
 
+if TYPE_CHECKING:
+    from tests.signal_scout.support.browser import WebFixture
+    from tests.signal_scout.support.mission import CliStack
+    from tests.signal_scout.support.model import JsonObject
+    from tests.signal_scout.support.stack import ScoutStack
 
-def _saved(stack, cli_images):
+
+def _saved(stack: ScoutStack, cli_images: Path) -> tuple[dict[str, dict[str, str]], list[JsonObject]]:
     code = """import json
 from pathlib import Path
 root=Path('/var/lib/scout/signal-scout/missions')
@@ -28,7 +38,9 @@ print(json.dumps([missions, [json.loads(line) for line in posts.read_text().spli
         'scout', '-c', code, compose_command=[*stack.compose_command, '-f', str(cli_images)]))
 
 
-def _discord_cli(stack, cli_images, tmp_path, config, channel='123'):
+def _discord_cli(
+    stack: ScoutStack, cli_images: Path, tmp_path: Path, config: Path, channel: str = '123'
+) -> tuple[list[str], dict[str, str]]:
     launcher = shutil.copy(CLI, tmp_path)
     (tmp_path / '.env.local').write_text('DISCORD_BOT_TOKEN=offline-discord-fixture\n')
     settings = tmp_path / '.config/signal-scout/config.yaml'
@@ -53,7 +65,9 @@ runpy.run_path(str(launcher), run_name='__main__')
     return command, env
 
 
-def _assert_discord(posts, files, outcome, console, channel='123'):
+def _assert_discord(
+    posts: list[JsonObject], files: dict[str, str], outcome: str, console: str, channel: str = '123'
+) -> None:
     assert 'offline-discord-fixture' not in console + json.dumps(files)
     assert posts
     for post in posts:
@@ -72,14 +86,16 @@ def _assert_discord(posts, files, outcome, console, channel='123'):
     assert set(parts) == {'payload_json', 'files[0]'}
     assert parts['files[0]'].get_filename() == 'report.md'
     assert parts['files[0]'].get_payload(decode=True) == files['report.md'].encode()
-    caption = json.loads(parts['payload_json'].get_payload(decode=True))
+    raw = parts['payload_json'].get_payload(decode=True)
+    assert isinstance(raw, bytes)
+    caption = json.loads(raw)
     assert outcome in caption['content'].lower()
     for payload in [*dashboards, caption]:
         assert payload['allowed_mentions'] == {'parse': []}
         assert payload['flags'] & 4
 
 
-def _assert_private_containers(stack):
+def _assert_private_containers(stack: ScoutStack) -> None:
     runs = []
     for service, label in [('scout', 'io.signal-scout.mission-run'), ('browser', 'io.signal-scout.browser-run')]:
         identifier = lifecycle.checked(['docker', 'ps', '-q', '--no-trunc',
@@ -91,7 +107,9 @@ def _assert_private_containers(stack):
     assert runs[0] == runs[1]
 
 
-def _run_cli(command, env, *, cancel_stack=None):
+def _run_cli(
+    command: list[str], env: dict[str, str], *, cancel_stack: ScoutStack | None = None
+) -> CompletedProcess[str]:
     child = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, start_new_session=True)
     prefix = ''
@@ -108,7 +126,9 @@ def _run_cli(command, env, *, cancel_stack=None):
             child.communicate(timeout=120)
 
 
-def test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions(cli_stack, cli_images, tmp_path):
+def test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions(
+    cli_stack: CliStack, cli_images: Path, tmp_path: Path
+) -> None:
     """RP_037 RP_038 RP_039 RP_040"""
     stack, _command, _counts, _baseline = cli_stack
     config = yaml.safe_load(stack.browser_config_path.read_bytes())
@@ -189,7 +209,9 @@ assert all(b'offline-discord-fixture' not in data and b'private fixture rejectio
     assert_clean(stack)
 
 
-def test_RP_030_RP_036_actual_cancel_and_model_failure_save_truthful_terminal_reports(cli_stack, cli_images, tmp_path):
+def test_RP_030_RP_036_actual_cancel_and_model_failure_save_truthful_terminal_reports(
+    cli_stack: CliStack, cli_images: Path, tmp_path: Path
+) -> None:
     """RP_039 RP_040"""
     stack, _command, _counts, _baseline = cli_stack
     command, env = _discord_cli(stack, cli_images, tmp_path, stack.browser_config_path)
@@ -218,7 +240,9 @@ def test_RP_030_RP_036_actual_cancel_and_model_failure_save_truthful_terminal_re
     assert_clean(stack)
 
 
-def test_RP_030_cli_interrupted_retry_reports_no_completed_findings(cli_stack, cli_images, tmp_path):
+def test_RP_030_cli_interrupted_retry_reports_no_completed_findings(
+    cli_stack: CliStack, cli_images: Path, tmp_path: Path
+) -> None:
     stack, command, _counts, _baseline = cli_stack
     config = yaml.safe_load(stack.browser_config_path.read_bytes())
     config['scout_mission']['finalization_model_requests'] = 1
@@ -247,7 +271,9 @@ def test_RP_030_cli_interrupted_retry_reports_no_completed_findings(cli_stack, c
     assert_clean(stack)
 
 
-def test_RP_034_native_retry_metrics_match_actual_cli_attempts(cli_stack, cli_images, tmp_path):
+def test_RP_034_native_retry_metrics_match_actual_cli_attempts(
+    cli_stack: CliStack, cli_images: Path, tmp_path: Path
+) -> None:
     """RP_038"""
     stack, command, _counts, _baseline = cli_stack
     before, _ = _saved(stack, cli_images)
@@ -264,7 +290,7 @@ def test_RP_034_native_retry_metrics_match_actual_cli_attempts(cli_stack, cli_im
     assert_clean(stack)
 
 
-def test_RP_033_live_page_observer_redirect_tab_and_independent_action_socket(fixture_web):
+def test_RP_033_live_page_observer_redirect_tab_and_independent_action_socket(fixture_web: WebFixture) -> None:
     stack, _records, _counts, _baseline = fixture_web
     code = IMPORT + r'''
 import threading

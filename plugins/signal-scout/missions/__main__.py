@@ -1,6 +1,7 @@
 """Installed, immutable-config entry point for one foreground research mission."""
 
 import argparse
+from collections.abc import Iterable, Sequence
 from contextlib import redirect_stdout
 from functools import partial
 import json
@@ -8,16 +9,28 @@ import os
 import re
 import signal
 import sys
+from typing import TYPE_CHECKING, Never, TypedDict, Unpack, cast
 
 from ..reporting.discord import Delivery, Destination
 from ..scout_runtime.mission import MissionControl, MissionOutcome, MissionRequest
 from .console import MissionConsole
 from .control import control_stream
-from ..scout_runtime.settings import load_settings
+from ..scout_runtime.settings import ScoutSettings, load_settings
 from ..scout_runtime.runtime_logging import configure_logging
 
+if TYPE_CHECKING:
+    from ..scout_runtime.hermes import AgentFactory, AgentOptions, ConversationResult, NativeAgent
 
-def research_agent(**kwargs):
+
+class _ToolFunction(TypedDict):
+    name: str
+
+
+class _ToolDefinition(TypedDict):
+    function: _ToolFunction
+
+
+def research_agent(**kwargs: "Unpack[AgentOptions]") -> "NativeAgent":
     from run_agent import AIAgent
 
     allowed = frozenset({"browser_scout", "scout_report_blocker", "todo_list", "skills_list", "skill_view"})
@@ -25,25 +38,31 @@ def research_agent(**kwargs):
     class ResearchAgent(AIAgent):
         """Hermes republishes both fields on compaction and snapshots them in vars(agent) for rollback."""
 
-        def __setattr__(self, name, value):
+        def __setattr__(self, name: str, value: object) -> None:
             if name == "tools":
-                value = [tool for tool in value if tool["function"]["name"] in allowed]
+                tools = cast(Iterable[_ToolDefinition], value)
+                value = [tool for tool in tools if tool["function"]["name"] in allowed]
             elif name == "valid_tool_names":
                 # Hermes also reports newly available tools from this same set.
-                value.intersection_update(allowed)
+                cast(set[str], value).intersection_update(allowed)
             super().__setattr__(name, value)
 
-    return ResearchAgent(
+    return cast("AgentFactory", ResearchAgent)(
         enabled_toolsets=["signal_scout_browser", "signal_scout_reporting", "todo", "skills"], **kwargs)
 
 
-def research(request, config, console, *, delivery=None):
+def research(
+    request: MissionRequest, config: ScoutSettings, console: MissionConsole, *, delivery: Delivery | None = None,
+) -> "ConversationResult":
     from hermes_cli.plugins import discover_plugins, get_plugin_manager
     from hermes_cli.runtime_provider import resolve_runtime_provider
     from ..scout_runtime.browser.owner import Browser
 
     discover_plugins()
-    plugin = get_plugin_manager()._plugins["signal-scout"].module
+    if TYPE_CHECKING:
+        import signal_scout as plugin
+    else:
+        plugin = get_plugin_manager()._plugins["signal-scout"].module
     adapter = plugin.browser_tools
     research = plugin.research_context.ResearchContext()
     provider, model = config["model"]["provider"], config["model"]["default"]
@@ -51,7 +70,7 @@ def research(request, config, console, *, delivery=None):
     with control_stream(request.control) as stream, plugin.reporting.MissionReports(
             request.text, config['scout_reporting'], console, delivery=delivery, stream=stream) as reports:
         agent = None
-        result = None
+        result: ConversationResult = {}
         failure_reason = None
         cancelled = False
         try:
@@ -101,14 +120,14 @@ def research(request, config, console, *, delivery=None):
                     control.require_report(failure_reason)
                     result = control.finish(result)
         if cancelled:
-            reports.finish('cancelled', 'Operator cancellation.', (result or {}).get('final_response'))
+            reports.finish('cancelled', 'Operator cancellation.', result.get('final_response'))
             raise KeyboardInterrupt
         outcome = 'completed' if MissionOutcome.from_native(result) == MissionOutcome.SUCCESS else 'incomplete'
         reports.finish('failed' if failure_reason else outcome, failure_reason or control.reason or '', result.get('final_response'))
         return result
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> MissionOutcome:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
@@ -130,7 +149,7 @@ def main(argv=None):
 
             logging.getLogger(__name__).warning("Scout Discord settings invalid. Reports will stay local.")
 
-    def cancel(*_):
+    def cancel(*_: object) -> Never:
         if delivery is not None:
             delivery.stop_after(config["scout_lifecycle"]["shutdown_timeout"])
         raise KeyboardInterrupt

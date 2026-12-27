@@ -1,18 +1,24 @@
+from __future__ import annotations
 
 import importlib
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, BinaryIO
 from unittest.mock import Mock
 
 import pytest
 import yaml
+
+if TYPE_CHECKING:
+    from browser.supervisor import CDPSupervisor
+    from tests.signal_scout.support.stack import ScoutStack
 
 settings = importlib.import_module('plugins.signal-scout.scout_runtime.settings')
 ROOT = Path(__file__).resolve().parents[3]
 CONFIG = ROOT / 'docker/signal-scout/config.yaml'
 
 
-def test_BT_004_supplied_file_settings_round_trip(tmp_path):
+def test_BT_004_supplied_file_settings_round_trip(tmp_path: Path) -> None:
     config = settings.load_settings(CONFIG)
     config['model'] = {'provider':'openrouter', 'default':'fixture/model'}
     config['agent']['reasoning_effort'] = 'medium'
@@ -51,7 +57,9 @@ def test_BT_004_supplied_file_settings_round_trip(tmp_path):
     ('scout_network','browser_address','duplicate_scout_address'), ('scout_network','scout_address','8.8.8.8'),
     ('scout_network','relay_port','duplicate_control_port'), ('scout_network','subnet','0.0.0.0/0'),
 ])
-def test_BT_004_invalid_or_security_relaxing_configuration_fails(tmp_path, section, key, value):
+def test_BT_004_invalid_or_security_relaxing_configuration_fails(
+    tmp_path: Path, section: str, key: str, value: bool | float | int | str
+) -> None:
     config = settings.load_settings(CONFIG)
     if value == 'duplicate_scout_address':
         value = config['scout_network']['scout_address']
@@ -64,7 +72,7 @@ def test_BT_004_invalid_or_security_relaxing_configuration_fails(tmp_path, secti
         settings.load_settings(path)
 
 
-def test_BT_004_direct_compose_consumes_supplied_settings(scout_stack, tmp_path):
+def test_BT_004_direct_compose_consumes_supplied_settings(scout_stack: ScoutStack, tmp_path: Path) -> None:
     config = settings.load_settings(CONFIG)
     config['logging'] = {'level':'DEBUG', 'max_size_mb':2, 'backup_count':4}
     config['browser']['scroll_pixels'] = 321
@@ -81,7 +89,7 @@ def test_BT_004_direct_compose_consumes_supplied_settings(scout_stack, tmp_path)
     """, '-v', str(path) + ':/opt/scout/config.yaml:ro')
 
 
-def test_BT_004_browser_command_uses_supplied_timeout(monkeypatch):
+def test_BT_004_browser_command_uses_supplied_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     generation = importlib.import_module('plugins.signal-scout.scout_runtime.browser.generation')
     Browser = importlib.import_module('plugins.signal-scout.scout_runtime.browser.owner').Browser
     monkeypatch.setenv('BROWSER_CDP_URL', 'ws://owned-endpoint')
@@ -89,7 +97,9 @@ def test_BT_004_browser_command_uses_supplied_timeout(monkeypatch):
     browser = Browser({'browser': {'command_timeout': 12}})
     observed = []
 
-    def command(argv, *, timeout, stdout, env, cwd, **kwargs):
+    def command(
+        argv: list[str], *, timeout: float, stdout: BinaryIO, env: dict[str, str], cwd: str, **kwargs: object
+    ) -> SimpleNamespace:
         observed.append((argv, timeout))
         assert env['AGENT_BROWSER_SOCKET_DIR'] == env['HOME'] == cwd
         assert Path(cwd).is_dir() and Path(cwd).stat().st_mode & 0o077 == 0
@@ -110,7 +120,9 @@ def test_BT_004_browser_command_uses_supplied_timeout(monkeypatch):
         browser.close()
 
 
-def test_SR_005_trusted_commands_reattach_supervisor_after_transient_failure(monkeypatch):
+def test_SR_005_trusted_commands_reattach_supervisor_after_transient_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from browser.supervisor import CDPSupervisor, SUPERVISOR_REGISTRY
 
     generation = importlib.import_module('plugins.signal-scout.scout_runtime.browser.generation')
@@ -121,7 +133,7 @@ def test_SR_005_trusted_commands_reattach_supervisor_after_transient_failure(mon
     monkeypatch.setattr(CDPSupervisor, 'start', attach)
     observed = []
 
-    def command(argv, *, stdout, **kwargs):
+    def command(argv: list[str], *, stdout: BinaryIO, **kwargs: object) -> SimpleNamespace:
         supervisor = SUPERVISOR_REGISTRY.get(browser.task)
         observed.append((argv[4], supervisor.cdp_url if supervisor else None))
         stdout.write(b'{"success":true,"data":{"result":true}}')
@@ -145,7 +157,9 @@ def test_SR_005_trusted_commands_reattach_supervisor_after_transient_failure(mon
         ]
 
 
-def test_AG_010_command_retired_during_reattach_cannot_restart_old_browser(monkeypatch):
+def test_AG_010_command_retired_during_reattach_cannot_restart_old_browser(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from browser.supervisor import CDPSupervisor, SUPERVISOR_REGISTRY
 
     generation = importlib.import_module('plugins.signal-scout.scout_runtime.browser.generation')
@@ -155,7 +169,7 @@ def test_AG_010_command_retired_during_reattach_cannot_restart_old_browser(monke
     monkeypatch.setattr(CDPSupervisor, 'start', Mock(side_effect=ConnectionError()))
     monkeypatch.setattr(generation.subprocess, 'run', Mock(side_effect=AssertionError('Retired command dispatched')))
     with owner.Browser({'browser': {'command_timeout': 12}}) as browser:
-        def attach(supervisor, *, timeout):
+        def attach(supervisor: CDPSupervisor, *, timeout: float) -> None:
             if supervisor.task_id == browser.task:
                 browser.accept_replacement(SimpleNamespace(endpoint='ws://new', generation=2, sandbox_status='verified'))
 
@@ -165,10 +179,14 @@ def test_AG_010_command_retired_during_reattach_cannot_restart_old_browser(monke
         replacement = browser._generation_helper
         assert replacement.finished.wait(5)
         assert SUPERVISOR_REGISTRY.get(browser.task) is None
-        assert SUPERVISOR_REGISTRY.get(replacement.task).cdp_url == 'ws://new'
+        supervisor = SUPERVISOR_REGISTRY.get(replacement.task)
+        assert supervisor is not None
+        assert supervisor.cdp_url == 'ws://new'
 
 
-def test_BT_004_SR_005_lifecycle_consumes_supplied_bounds(monkeypatch, tmp_path):
+def test_BT_004_SR_005_lifecycle_consumes_supplied_bounds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     from tests.signal_scout.support.stack import lifecycle
     import browser_smoke
     browser_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser.owner')
@@ -179,7 +197,7 @@ def test_BT_004_SR_005_lifecycle_consumes_supplied_bounds(monkeypatch, tmp_path)
     browser = browser_module.Browser.__new__(browser_module.Browser)
     browser.settings, browser.endpoint = config, endpoint
     connected = []
-    def discover(host, port, timeout):
+    def discover(host: str, port: int, timeout: float) -> str:
         connected.append((host, port, timeout))
         return endpoint
     monkeypatch.setattr(browser_module, 'discover', discover)
@@ -200,7 +218,7 @@ def test_BT_004_SR_005_lifecycle_consumes_supplied_bounds(monkeypatch, tmp_path)
     monkeypatch.setattr(run, 'inspect_owned', lambda: {'State': {'Running': True}})
     assert run.scout_environment() == {'BROWSER_CDP_URL': endpoint}
     calls = []
-    def checked(command, timeout=60):
+    def checked(command: list[str], timeout: float = 60) -> str:
         calls.append((command, timeout))
         if 'browser-smoke' in command:
             return '{"success":true,"sandbox":"verified","observation":"completed"}'
@@ -219,7 +237,7 @@ def test_BT_004_SR_005_lifecycle_consumes_supplied_bounds(monkeypatch, tmp_path)
     monkeypatch.setattr(lifecycle, 'tempfile', SimpleNamespace(gettempdir=lambda: str(tmp_path)))
     monkeypatch.setattr(run, 'start_helpers', lambda: None)
     attempts = []
-    def status(command, **kwargs):
+    def status(command: list[str], **kwargs: object) -> SimpleNamespace:
         attempts.append(kwargs['timeout'])
         return SimpleNamespace(returncode=1)
     monkeypatch.setattr(lifecycle, 'subprocess', SimpleNamespace(run=status))
@@ -232,7 +250,9 @@ def test_BT_004_SR_005_lifecycle_consumes_supplied_bounds(monkeypatch, tmp_path)
 
 @pytest.mark.parametrize('change', ['permissions_missing','permissions_invalid','unknown_action',
     'missing_mode','invalid_mode','scroll_missing','scroll_zero','scroll_bool','scroll_fraction'])
-def test_AG_007_BT_004_required_action_policy_and_scroll_configuration_fail_explicitly(tmp_path, change):
+def test_AG_007_BT_004_required_action_policy_and_scroll_configuration_fail_explicitly(
+    tmp_path: Path, change: str
+) -> None:
     config = settings.load_settings(CONFIG)
     browser = config['browser']
     if change == 'permissions_missing':
@@ -255,7 +275,9 @@ def test_AG_007_BT_004_required_action_policy_and_scroll_configuration_fail_expl
 
 @pytest.mark.parametrize('key', ['observation_timeout','interaction_observation_timeout'])
 @pytest.mark.parametrize('value', [None,True,False,0,-1,121,float('inf'),float('nan'),'5'])
-def test_AG_008_required_observation_settings_reject_invalid_values(tmp_path,key,value):
+def test_AG_008_required_observation_settings_reject_invalid_values(
+    tmp_path: Path, key: str, value: bool | float | int | str | None
+) -> None:
     config=yaml.safe_load(CONFIG.read_text())
     if value is None:
         del config['browser'][key]
@@ -266,7 +288,7 @@ def test_AG_008_required_observation_settings_reject_invalid_values(tmp_path,key
         settings.load_settings(target)
 
 
-def test_AG_008_interaction_interval_cannot_exceed_document_allowance(tmp_path):
+def test_AG_008_interaction_interval_cannot_exceed_document_allowance(tmp_path: Path) -> None:
     config=yaml.safe_load(CONFIG.read_text())
     config['browser'].update(observation_timeout=.1,interaction_observation_timeout=.25)
     target=tmp_path/'config.yaml';target.write_text(yaml.safe_dump(config))
@@ -278,7 +300,9 @@ def test_AG_008_interaction_interval_cannot_exceed_document_allowance(tmp_path):
 
 
 @pytest.mark.parametrize('source', ['valid', 'missing', 'malformed'])
-def test_BT_004_BT_006_runtime_input_parsing_rejects_missing_and_malformed_settings(scout_stack, tmp_path, source):
+def test_BT_004_BT_006_runtime_input_parsing_rejects_missing_and_malformed_settings(
+    scout_stack: ScoutStack, tmp_path: Path, source: str
+) -> None:
     import subprocess
 
     config = settings.load_settings(CONFIG)

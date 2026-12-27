@@ -1,20 +1,29 @@
-from tests.signal_scout.support.mission import assert_clean, helper_state, browser_runs, receipt, wait_pending
+from __future__ import annotations
+
 import re
-from pathlib import Path
 import signal
 import subprocess
 import sys
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.signal_scout.support.diagnostics import assert_writer_stopped, saved_run, writer_identity
+from tests.signal_scout.support.mission import assert_clean, browser_runs, helper_state, receipt, wait_pending
 from tests.signal_scout.support.stack import lifecycle
-from tests.signal_scout.support.diagnostics import saved_run, writer_identity, assert_writer_stopped
+
+if TYPE_CHECKING:
+    from tests.signal_scout.support.mission import CliStack
+    from tests.signal_scout.support.stack import ScoutStack
 
 ROOT = Path(__file__).resolve().parents[3]
 CLI = ROOT / "docker/signal-scout/mission_run.py"
 
 
-def test_MI_035_actual_failed_cli_restores_both_stopped_helpers(scout_stack, cli_images, tmp_path):
+def test_MI_035_actual_failed_cli_restores_both_stopped_helpers(
+    scout_stack: ScoutStack, cli_images: Path, tmp_path: Path
+) -> None:
     run = scout_stack.browser_run()
     helpers = {"proxy", "firewall"}
     status = run.compose + ["ps", "--services", "--status", "running"]
@@ -43,7 +52,9 @@ def test_MI_035_actual_failed_cli_restores_both_stopped_helpers(scout_stack, cli
         assert set(lifecycle.checked(status).splitlines()) & helpers == initially_running
 
 
-def test_MI_032_actual_bootstrap_status_retains_bounded_alarm(scout_stack, cli_images, tmp_path):
+def test_MI_032_actual_bootstrap_status_retains_bounded_alarm(
+    scout_stack: ScoutStack, cli_images: Path, tmp_path: Path
+) -> None:
     code = """import importlib, signal, sys
 sys.path.insert(0,'/opt/hermes/plugins/signal-scout')
 bootstrap=importlib.import_module('plugins.signal-scout.bootstrap')
@@ -62,7 +73,9 @@ print('bounded-bootstrap-alarm-verified')
     assert result.stdout.rstrip().endswith("bounded-bootstrap-alarm-verified")
 
 
-def test_MI_032_MI_033_MI_034_MI_035_actual_cli_native_success_retry_and_verbose(cli_stack, tmp_path):
+def test_MI_032_MI_033_MI_034_MI_035_actual_cli_native_success_retry_and_verbose(
+    cli_stack: CliStack, tmp_path: Path
+) -> None:
     """SR_023 SR_024 MI_039 MI_045"""
     stack, command, counts, baseline = cli_stack
     before = helper_state(stack)
@@ -82,7 +95,9 @@ def test_MI_032_MI_033_MI_034_MI_035_actual_cli_native_success_retry_and_verbose
     assert text.count("ValueError: fixture native multiline detail") == 1
     assert "Zx9AbCdEfGhIjKlMnOpQ" not in text and "fixture-debug-must-stay-hidden" not in text
     assert "signal_scout.proxy event=dns_failed" in text
-    run_id = re.search(r'run=([0-9a-f]{32}) origin=browser component=launcher event=launcher_start', text).group(1)
+    match = re.search(r'run=([0-9a-f]{32}) origin=browser component=launcher event=launcher_start', text)
+    assert match is not None
+    run_id = match.group(1)
     assert 'event=launcher_ready' in text and 'event=child_exit' in text and 'phase=after_stop_attempt' in text
     assert text.index('event=child_exit') < text.rindex('Scout mission completed.')
     assert text.index('Scout native conversation completed.') < text.index('event=child_exit')
@@ -96,7 +111,9 @@ def test_MI_032_MI_033_MI_034_MI_035_actual_cli_native_success_retry_and_verbose
 
 
 @pytest.mark.parametrize("scenario", ["exhaust", "fatal", "blocked"])
-def test_MI_033_MI_035_actual_cli_failed_native_outcome_and_blocked_action(cli_stack, scenario, tmp_path):
+def test_MI_033_MI_035_actual_cli_failed_native_outcome_and_blocked_action(
+    cli_stack: CliStack, scenario: str, tmp_path: Path
+) -> None:
     """SR_023 SR_024 MI_034 MI_040"""
     stack, command, counts, _ = cli_stack
     before = helper_state(stack)
@@ -132,7 +149,9 @@ def test_MI_033_MI_035_actual_cli_failed_native_outcome_and_blocked_action(cli_s
 
 
 @pytest.mark.parametrize('scenario,expected', [('budgetsuccess', 0), ('budgetexhaust', 1)])
-def test_MI_036_actual_cli_mixed_invalid_response_uses_six_native_attempts(cli_stack, tmp_path, scenario, expected):
+def test_MI_036_actual_cli_mixed_invalid_response_uses_six_native_attempts(
+    cli_stack: CliStack, tmp_path: Path, scenario: str, expected: int
+) -> None:
     """MI_035"""
     stack, command, counts, _ = cli_stack
     before = helper_state(stack)
@@ -156,7 +175,9 @@ def test_MI_036_actual_cli_mixed_invalid_response_uses_six_native_attempts(cli_s
 
 
 @pytest.mark.parametrize('sink_failure', [False, True], ids=('healthy','killed-writer'))
-def test_MI_035_actual_sigint_and_rejected_second_cli_preserve_active_owner(cli_stack, tmp_path, sink_failure):
+def test_MI_035_actual_sigint_and_rejected_second_cli_preserve_active_owner(
+    cli_stack: CliStack, tmp_path: Path, sink_failure: bool
+) -> None:
     """SR_023 SR_024 MI_034"""
     stack, command, _, _ = cli_stack
     stack.compose("stop", "-t", "2", "firewall")
@@ -166,7 +187,9 @@ def test_MI_035_actual_sigint_and_rejected_second_cli_preserve_active_owner(cli_
     prefix = ""
     try:
         prefix = wait_pending(child)
-        run_id = re.search(r'run=([0-9a-f]{32}) origin=browser component=launcher event=launcher_start', prefix).group(1)
+        match = re.search(r'run=([0-9a-f]{32}) origin=browser component=launcher event=launcher_start', prefix)
+        assert match is not None
+        run_id = match.group(1)
         writer = writer_identity(stack, run_id)
         if sink_failure:
             stack.exec_proxy(f"import os,signal; os.kill({writer['pid']},signal.SIGKILL)")

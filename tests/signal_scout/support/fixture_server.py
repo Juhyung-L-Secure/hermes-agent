@@ -1,17 +1,16 @@
-
-from collections import Counter
 import base64
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from html import escape
 import json
 import os
-from pathlib import Path
 import secrets
 import socket
 import ssl
 import struct
 import threading
 import time
+from collections import Counter
+from html import escape
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 BASE = Path('/tmp/scout-network-fixture')
@@ -22,7 +21,7 @@ HELD = {}
 VISUAL_TASKS = {'drawing', 'tile', 'grayscale'}
 
 
-def save_visual(state):
+def save_visual(state: dict[str, bool]) -> None:
     (BASE / 'visual.next').write_text(json.dumps(state))
     (BASE / 'visual.next').replace(BASE / 'visual.json')
 
@@ -30,10 +29,10 @@ def save_visual(state):
 class Handler(BaseHTTPRequestHandler):
     visual_path = None
 
-    def log_message(self, *_):
+    def log_message(self, format: str, *args: object) -> None:
         pass
 
-    def do_POST(self):
+    def do_POST(self) -> None:
         if self.headers.get('Origin') != 'http://public.test' or not self.path.startswith('/visual/'):
             return self.send_error(403)
         try:
@@ -53,7 +52,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.end_headers()
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         resources = {'/inactivity-replay/slow-script.js': 36, '/inactivity-replay/final-script.js': 6}
         if self.path in resources:
             chunks = resources[self.path]
@@ -275,7 +274,7 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def get_request(self):
+    def get_request(self) -> tuple[socket.socket, tuple[str, int] | tuple[str, int, int, int]]:
         connection, address = super().get_request()
         local = connection.getsockname()
         with LOCK:
@@ -296,12 +295,12 @@ class Server(ThreadingHTTPServer):
 class Server6(Server):
     address_family = socket.AF_INET6
 
-    def server_bind(self):
+    def server_bind(self) -> None:
         self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
         super().server_bind()
 
 
-def dns():
+def dns() -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
         server.bind(('127.0.0.53', 53))
         while True:

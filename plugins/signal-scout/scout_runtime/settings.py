@@ -1,14 +1,131 @@
-from pathlib import Path
 import ipaddress
 import math
+from pathlib import Path
 import stat
+from typing import Literal, NotRequired, TypedDict
+
 import yaml
 
-CONFIG = Path("/opt/scout/config.yaml")
 from .actions import ACTION_FIELDS, ACTION_MODES
 
+CONFIG = Path("/opt/scout/config.yaml")
 
-def load_settings(path=None):
+
+class ViewportSettings(TypedDict):
+    width: int
+    height: int
+    device_scale_factor: float
+
+
+class BrowserSettings(TypedDict):
+    cloud_provider: Literal["local"]
+    engine: Literal["chrome"]
+    use_real_profile: Literal[False]
+    auto_local_for_private_urls: Literal[False]
+    mode: Literal["headless", "headed"]
+    command_timeout: int
+    request_timeout: float
+    capture_timeout: float
+    observation_timeout: float
+    interaction_observation_timeout: float
+    navigation_retries: int
+    scroll_pixels: int
+    viewport: ViewportSettings
+    action_permissions: dict[str, str]
+
+
+class RecoverySettings(TypedDict):
+    strategy: Literal["reconnect", "restart", "reconnect_then_restart"]
+    reconnect_attempts: int
+    restart_attempts: int
+    attempt_timeout: float
+    max_replacements: int
+    max_repair_seconds: float
+
+
+class MissionSettings(TypedDict):
+    max_review_rounds: int
+    max_consecutive_failures: int
+    research_model_requests: int
+    research_seconds: float
+    finalization_model_requests: int
+    finalization_seconds: float
+
+
+class ReportingSettings(TypedDict):
+    interval_seconds: float
+    page_timeout_seconds: float
+    shutdown_timeout_seconds: float
+
+
+class LoggingSettings(TypedDict):
+    level: Literal["DEBUG", "INFO", "WARNING", "ERROR"]
+    max_size_mb: int
+    backup_count: int
+
+
+class DiagnosticsSettings(TypedDict):
+    max_record_bytes: int
+    max_pending_bytes: int
+
+
+class ProxySettings(TypedDict):
+    dns_timeout: int
+    connect_timeout: int
+    idle_timeout: int
+
+
+class NetworkSettings(TypedDict):
+    subnet: str
+    proxy_address: str
+    scout_address: str
+    browser_address: str
+    proxy_port: int
+    control_port: int
+    relay_port: int
+
+
+class LifecycleSettings(TypedDict):
+    startup_timeout: int
+    control_connect_timeout: int
+    shutdown_timeout: int
+    smoke_timeout: int
+
+
+class AgentSettings(TypedDict):
+    api_max_retries: int
+    reasoning_effort: NotRequired[str]
+
+
+class ModelSettings(TypedDict):
+    provider: str
+    default: str
+
+
+class ToolTimeouts(TypedDict):
+    sequential_call: float
+
+
+class Timeouts(TypedDict):
+    tools: ToolTimeouts
+
+
+class ScoutSettings(TypedDict):
+    agent: AgentSettings
+    model: NotRequired[ModelSettings]
+    timeouts: Timeouts
+    logging: LoggingSettings
+    browser: BrowserSettings
+    scout_diagnostics: DiagnosticsSettings
+    scout_network: NetworkSettings
+    scout_proxy: ProxySettings
+    scout_lifecycle: LifecycleSettings
+    scout_recovery: RecoverySettings
+    scout_reporting: ReportingSettings
+    scout_mission: MissionSettings
+
+
+def load_settings(path: str | Path | None = None) -> ScoutSettings:
     """Read and parse the selected operating file at process entry."""
     try:
         source = CONFIG if path is None else Path(path)
@@ -19,7 +136,7 @@ def load_settings(path=None):
         raise ValueError('Invalid Scout operating settings.') from None
 
 
-def parse_settings(contents):
+def parse_settings(contents: bytes | str) -> ScoutSettings:
     try:
         config = yaml.safe_load(contents)
         if not isinstance(config, dict):

@@ -269,7 +269,7 @@ Use a development interpreter with PyYAML for the host tools and tests. The work
 To prepare a fresh environment in a linked worktree, run the following commands from the checkout with the Hermes bootstrap Python. The current Hermes lock includes PyYAML through the `trace-upload` extra. Installing the extra does not enable uploads.
 
 ```bash
-python -m pm.build_env --source . --out .venv --group dev --group test --extra all --extra trace-upload --no-install-project
+python -m pm.build_env --source . --out .venv --group dev --group test --extra all --extra trace-upload --extra discord --no-install-project
 export HERMES_PYTHON="$PWD/.venv/bin/python"
 "$HERMES_PYTHON" -c 'import yaml, pytest'
 ```
@@ -299,6 +299,16 @@ python .agents/skills/verify-scout/scripts/verify.py smoke --environment /absolu
 ```
 
 `--environment` carries both Compose files and the operating file. Mission commands reject combining it with separate `--compose-file` or `--config` flags. Raw smoke, mission, and verifier commands require `--environment` inside a worker. Deliberate mission `--compose-file` or `--config` inputs remain available. Main-checkout commands keep their prior defaults. Docker tests from a linked worktree require `--scout-environment=/absolute/environment.json`; they cannot fall back to the main stack. The adapter forwards that option through `scripts/run_tests.sh`.
+
+### Check Scout's Python types
+
+Run this from the repository root with the development environment above. The `discord` extra lets the checker resolve the Discord client. You can run the check without Docker or credentials.
+
+```bash
+.venv/bin/python .agents/skills/verify-scout/scripts/check_types.py
+```
+
+Ruff checks function parameters and return annotations. ty checks how callers use those types. Both checks cover the Scout plugin, Docker commands, development scripts and tests. A failure in either check returns a nonzero exit code. Run the relevant behavior tests separately.
 
 ### Build and verify the changed source
 

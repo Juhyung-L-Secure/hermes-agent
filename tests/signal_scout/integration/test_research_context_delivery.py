@@ -1,11 +1,15 @@
+from __future__ import annotations
+
+import importlib
+import json
 from base64 import b64decode
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from copy import deepcopy
-import importlib
 from io import StringIO
-import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, TypeAlias, Unpack
 from unittest.mock import patch
 
 import httpx
@@ -14,11 +18,34 @@ import yaml
 
 from tests.signal_scout.support.model import FakeSession
 
+if TYPE_CHECKING:
+    from openai import OpenAI
+    from scout_runtime.browser.observation import PageObservation
+    from scout_runtime.browser.results import BrowserResult
+    from scout_runtime.mission import MissionControl
+    from scout_runtime.research_context import ResearchContext, _Guidance
+    from signal_scout.reporting import MissionReports
+
+    from tests.signal_scout.support.model import JsonObject
+    from tests.signal_scout.support.model_fixture import ClientOptions, ModelAgent
+    from tests.signal_scout.support.unit_browser import BrowserBoundary
+
+    PlanReply: TypeAlias = str | JsonObject | tuple[str, JsonObject] | list[JsonObject] | httpx.Response
+    ResearchRun: TypeAlias = tuple[
+        ResearchContext, ModelAgent, list[JsonObject], list[tuple[str, JsonObject]], list[JsonObject], MissionControl
+    ]
+
 
 @contextmanager
-def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_place=True,
-                    on_compress=None, browser_result=None, native_compaction=False, database_fault=None,
-                    observe_page=None, vision=False, reports=None, threshold_tokens=60000):
+def native_research(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plan: Callable[[int, JsonObject], PlanReply], *,
+    mode: str = 'codex_responses', in_place: bool = True,
+    on_compress: Callable[[JsonObject, int], None] | None = None,
+    browser_result: Callable[[JsonObject], JsonObject | BrowserResult] | None = None,
+    native_compaction: bool = False, database_fault: bool | None = None,
+    observe_page: Callable[[], PageObservation | None] | None = None, vision: bool = False,
+    reports: MissionReports | None = None, threshold_tokens: int = 60000,
+) -> Generator[ResearchRun, None, None]:
     config = yaml.safe_load((Path(__file__).resolve().parents[3] / 'docker/signal-scout/config.yaml').read_text())
     config['model']['context_length'] = 64000
     config['model']['provider'] = 'openai-codex' if mode == 'codex_responses' else 'openrouter'
@@ -39,7 +66,7 @@ def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_p
 
     wires, summaries, events = [], [], []
 
-    def send(request):
+    def send(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         wires.append(deepcopy(body))
         call = plan(len(wires), body)
@@ -67,7 +94,7 @@ def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_p
                   for index, item in enumerate(output)),
                 {'type': 'response.completed', 'response': response}])
             return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=payload, request=request)
-        message = {'role': 'assistant', 'content': None if isinstance(call, dict) else call}
+        message: JsonObject = {'role': 'assistant', 'content': None if isinstance(call, dict) else call}
         if isinstance(call, dict):
             message['tool_calls'] = [{'id': 'call_' + str(len(wires)), 'type': 'function',
                                      'function': {'name': name, 'arguments': json.dumps(call)}}]
@@ -88,18 +115,18 @@ def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_p
                 'finish_reason': 'tool_calls' if isinstance(call, dict) else 'stop'}],
             'usage': {'prompt_tokens': 1000, 'completion_tokens': 10, 'total_tokens': 1010}}, request=request)
 
-    def client(*args, **kwargs):
+    def client(**kwargs: Unpack[ClientOptions]) -> OpenAI:
         kwargs['max_retries'] = 0
         kwargs['http_client'] = httpx.Client(transport=httpx.MockTransport(send))
-        return OpenAI(*args, **kwargs)
+        return OpenAI(**kwargs)
 
-    def summarize(**kwargs):
+    def summarize(**kwargs: object) -> SimpleNamespace:
         summaries.append(deepcopy(kwargs))
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=
             '## Historical user task\nThe user requested research.\n## Completed Actions\nBrowsed prior sources.\n'
             '## Active State\nContinue following the latest actual user message.'), finish_reason='stop')])
 
-    def event(name, data):
+    def event(name: str, data: JsonObject) -> None:
         events.append((name, deepcopy(data)))
         if name == 'session:compress' and on_compress is not None:
             on_compress(data, len(wires))
@@ -113,10 +140,11 @@ def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_p
          open_persistence(profile_scope(home=home)) as db:
         discover_plugins()
         plugin = get_plugin_manager()._plugins['signal-scout'].module
+        assert plugin is not None
         runner = importlib.import_module('plugins.signal-scout.missions.__main__')
         research = plugin.research_context.ResearchContext()
         if database_fault:
-            def fail_write(*_args, **_kwargs):
+            def fail_write(*_args: object, **_kwargs: object) -> None:
                 raise OSError('Controlled compaction persistence failure.')
             if in_place:
                 monkeypatch.setattr(db.messages, 'compact', fail_write)
@@ -136,7 +164,7 @@ def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_p
             runner.load_settings(home / 'config.yaml')['scout_mission'])
 
         class Browser(FakeSession):
-            def request(self, proposal, **_):
+            def request(self, proposal: JsonObject, **_: object) -> JsonObject | BrowserResult:
                 self.requests.append(deepcopy(proposal))
                 if browser_result is not None:
                     return browser_result(proposal)
@@ -153,16 +181,18 @@ def native_research(tmp_path, monkeypatch, plan, *, mode='codex_responses', in_p
             agent.close()
 
 
-def content(request, mode):
+def content(request: JsonObject, mode: str) -> list[JsonObject]:
     return request['input' if mode == 'codex_responses' else 'messages']
 
 
 @pytest.mark.parametrize('mode', ['codex_responses', 'chat_completions'])
 @pytest.mark.parametrize('in_place', [True, False])
-def test_MI_037_MI_038_native_mid_tool_compaction_keeps_complete_context(tmp_path, monkeypatch, mode, in_place):
+def test_MI_037_MI_038_native_mid_tool_compaction_keeps_complete_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, in_place: bool
+) -> None:
     boundaries = []
 
-    def plan(index, _body):
+    def plan(index: int, _body: JsonObject) -> PlanReply:
         # Finish immediately after repeated compaction so the follow-ups exercise stable history.
         if len(boundaries) >= 2:
             return 'Native research complete.'
@@ -209,7 +239,7 @@ def test_MI_037_MI_038_native_mid_tool_compaction_keeps_complete_context(tmp_pat
         assert agent.context_compressor.last_prompt_tokens == len(json.dumps(wires[-1])) // 4
 
 
-def research_texts(request, mode):
+def research_texts(request: JsonObject, mode: str) -> Generator[tuple[str | None, str | None, str], None, None]:
     for item in content(request, mode):
         value = item.get('content')
         if isinstance(value, str):
@@ -220,7 +250,7 @@ def research_texts(request, mode):
                     yield item.get('role'), part.get('type'), part['text']
 
 
-def assert_tool_pairs(request, mode):
+def assert_tool_pairs(request: JsonObject, mode: str) -> None:
     pending = set()
     for item in content(request, mode):
         if mode == 'codex_responses':
@@ -242,7 +272,9 @@ def assert_tool_pairs(request, mode):
 
 @pytest.mark.parametrize('mode', ['codex_responses', 'chat_completions'])
 @pytest.mark.parametrize('in_place', [True, False])
-def test_MI_045_BR_001_native_read_only_skills_survive_compaction(tmp_path, monkeypatch, mode, in_place):
+def test_MI_045_BR_001_native_read_only_skills_survive_compaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, in_place: bool
+) -> None:
     root = Path(__file__).resolve().parents[3] / 'plugins/signal-scout/skills'
     paths = ('references/text.md', 'references/image-grid.md', 'references/image-click.md', 'references/rotation.md')
     references = {path: (root / 'captcha' / path).read_text().strip() for path in paths}
@@ -267,7 +299,7 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(tmp_path, monk
         ('skill_manage', {'action': 'create', 'name': 'unrequested', 'content': 'Unexpected guide.'}),
     ]
 
-    def plan(index, _body):
+    def plan(index: int, _body: JsonObject) -> PlanReply:
         position = index - 1 - (boundaries[0] if boundaries else 0)
         if position < len(calls):
             return calls[position]
@@ -305,7 +337,7 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(tmp_path, monk
             assert bodies[name].splitlines()[0] not in wire_text
         assert all(body.splitlines()[0] not in wire_text for body in references.values())
 
-    def reply(number):
+    def reply(number: int) -> str:
         item = content(wires[number], mode)[-1]
         assert item.get('call_id', item.get('tool_call_id')) == f'call_{number}'
         return item.get('output', item.get('content'))
@@ -330,7 +362,9 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(tmp_path, monk
 
 
 @pytest.mark.parametrize('mode', ['codex_responses', 'chat_completions'])
-def test_BR_008_BR_009_native_wire_after_todo_replays_batch_and_admits_fresh_input(tmp_path, monkeypatch, mode):
+def test_BR_008_BR_009_native_wire_after_todo_replays_batch_and_admits_fresh_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
     from session_rules.turns import _EMPTY_TOOL_RESPONSE_NUDGE
 
     PageObservation = importlib.import_module(
@@ -343,12 +377,12 @@ def test_BR_008_BR_009_native_wire_after_todo_replays_batch_and_admits_fresh_inp
     reads = []
     failed_sends = 2 if mode == 'codex_responses' else 1
 
-    def observe():
+    def observe() -> PageObservation | None:
         page = next(pending)
         reads.append(page)
         return page
 
-    def plan(index, _body):
+    def plan(index: int, _body: JsonObject) -> PlanReply:
         if index == 1:
             return ''
         if index == 2:
@@ -418,16 +452,18 @@ def test_BR_008_BR_009_native_wire_after_todo_replays_batch_and_admits_fresh_inp
     (400, 'Image content is not supported'),
     (413, 'Request payload too large'),
 ])
-def test_AG_011_stripped_screenshot_retry_withholds_view(tmp_path, monkeypatch, mode, status, error):
+def test_AG_011_stripped_screenshot_retry_withholds_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, status: int, error: str
+) -> None:
     image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jKkkAAAAASUVORK5CYII='
     viewport = {'view': '@v0123456789abcdef', 'width': 1, 'height': 1}
 
-    def screenshot(_proposal):
+    def screenshot(_proposal: JsonObject) -> JsonObject:
         return {'status': 'success', 'reason': None, 'execution_started': False,
                 'data': {'target_id': 'drawing-tab', 'viewport': viewport,
                          'screenshot': {'bytes': b64decode(image), 'mime_type': 'image/png'}}}
 
-    def plan(index, _body):
+    def plan(index: int, _body: JsonObject) -> PlanReply:
         if index == 1:
             return {'action': 'screenshot', 'args': {}}
         if index == 2:
@@ -452,19 +488,21 @@ def test_AG_011_stripped_screenshot_retry_withholds_view(tmp_path, monkeypatch, 
     assert text == parts[0]['text'].replace(', "viewport": ' + json.dumps(viewport), '')
 
 
-def test_codex_incomplete_provider_items_preserve_pending_page_changes_until_tool_result(tmp_path, monkeypatch):
+def test_codex_incomplete_provider_items_preserve_pending_page_changes_until_tool_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     PageObservation = importlib.import_module(
         'plugins.signal-scout.scout_runtime.browser.observation').PageObservation
     changes = PageObservation(changes=('Added deferred rice source.',))
     pending = iter([None, changes])
     reads = []
 
-    def observe():
+    def observe() -> PageObservation | None:
         page = next(pending)
         reads.append(page)
         return page
 
-    def plan(index, body):
+    def plan(index: int, body: JsonObject) -> PlanReply:
         if index == 1:
             output = [{'type': 'reasoning', 'id': 'rs_native_partial', 'encrypted_content': 'opaque-native-replay',
                        'summary': [{'type': 'summary_text', 'text': 'Checking sources.'}]},
@@ -472,7 +510,7 @@ def test_codex_incomplete_provider_items_preserve_pending_page_changes_until_too
                        'content': [{'type': 'output_text', 'text': 'Opening the next source.', 'annotations': []}]}]
             partial = {'id': 'resp_native_partial', 'model': body['model'], 'status': 'incomplete',
                        'output': output, 'usage': {'input_tokens': 200, 'output_tokens': 10, 'total_tokens': 210}}
-            events = [{'type': 'response.output_item.done', 'output_index': index, 'item': item}
+            events: list[JsonObject] = [{'type': 'response.output_item.done', 'output_index': index, 'item': item}
                       for index, item in enumerate(output)]
             events.append({'type': 'response.incomplete', 'response': partial})
             stream = ''.join('data: ' + json.dumps(event) + '\n\n' for event in events)
@@ -499,10 +537,12 @@ def test_codex_incomplete_provider_items_preserve_pending_page_changes_until_too
 
 
 @pytest.mark.parametrize('mode', ['codex_responses', 'chat_completions'])
-def test_MI_037_native_transport_retry_replays_same_context_and_new_turn(tmp_path, monkeypatch, mode):
+def test_MI_037_native_transport_retry_replays_same_context_and_new_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
     failed_sends = 2 if mode == 'codex_responses' else 1
 
-    def plan(index, _body):
+    def plan(index: int, _body: JsonObject) -> PlanReply:
         if index <= failed_sends:
             raise httpx.ConnectError('Controlled native context retry.')
         return 'Retry retained complete context.'
@@ -520,7 +560,9 @@ def test_MI_037_native_transport_retry_replays_same_context_and_new_turn(tmp_pat
         assert sum(text.count(research.action_reference) for text in users) == 1
 
 
-def test_MI_033_RP_034_native_loop_warning_preserves_navigation_rejections(tmp_path, monkeypatch, boundary, caplog):
+def test_MI_033_RP_034_native_loop_warning_preserves_navigation_rejections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: BrowserBoundary, caplog: pytest.LogCaptureFixture
+) -> None:
     reporting = importlib.import_module('plugins.signal-scout.reporting')
     console = importlib.import_module('plugins.signal-scout.missions.console')
     stream = StringIO()
@@ -528,7 +570,7 @@ def test_MI_033_RP_034_native_loop_warning_preserves_navigation_rejections(tmp_p
     progress = console.MissionConsole(config, stream=stream)
     activities = ['Open source', 'Read history', 'Inspect archive', 'Inspect archive', 'Inspect archive']
 
-    def plan(index, _body):
+    def plan(index: int, _body: JsonObject) -> PlanReply:
         if index <= len(activities):
             return {'action': 'navigate', 'args': {}, 'activity': activities[index - 1]}
         return 'No source reached.'
@@ -551,7 +593,9 @@ def test_MI_033_RP_034_native_loop_warning_preserves_navigation_rejections(tmp_p
 
 
 @pytest.mark.parametrize('fail_refresh', [False, True])
-def test_MI_037_BR_006_native_file_refresh_and_last_good_report(tmp_path, monkeypatch, caplog, fail_refresh):
+def test_MI_037_BR_006_native_file_refresh_and_last_good_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, fail_refresh: bool
+) -> None:
     root = Path(__file__).resolve().parents[3] / 'plugins/signal-scout'
     paths = {'guide': root / 'skills/browser-research/SKILL.md', 'role': root / 'ROLE.md',
              'reference': root / 'browser_tools/action-reference.md'}
@@ -559,7 +603,7 @@ def test_MI_037_BR_006_native_file_refresh_and_last_good_report(tmp_path, monkey
     assets = {name: original(path) for name, path in paths.items()}
     reads, boundaries = [], []
     generation = 0
-    def read(path, *args, **kwargs):
+    def read(path: Path, *args: str | None, **kwargs: str | None) -> str:
         for name, source in paths.items():
             if path == source:
                 reads.append((name, generation))
@@ -568,18 +612,18 @@ def test_MI_037_BR_006_native_file_refresh_and_last_good_report(tmp_path, monkey
                 return assets[name] + '\nSource snapshot ' + str(generation) + '.\n'
         return original(path, *args, **kwargs)
     monkeypatch.setattr(Path, 'read_text', read)
-    def compressed(_data, position):
+    def compressed(_data: JsonObject, position: int) -> None:
         nonlocal generation
         generation += 1
         boundaries.append(position)
-    def plan(index, _body):
+    def plan(index: int, _body: JsonObject) -> PlanReply:
         if not boundaries:
             assert index <= 10, 'No native compaction after ten navigations'
             return {'action': 'navigate', 'args': {'url': 'https://example.test/' + str(index)}}
         if fail_refresh:
             return 'Available findings only.'
         return {'action': 'click', 'args': {}} if index == boundaries[0] + 1 else 'Refreshed source report.'
-    def browser_result(proposal):
+    def browser_result(proposal: JsonObject) -> JsonObject:
         if proposal['action'] == 'click':
             return {'status': 'rejected', 'reason': 'args.ref is required.', 'execution_started': False,
                     'data': {'error': {'kind': 'request_format', 'code': 'args_fields', 'field': 'args'}}}
@@ -603,6 +647,7 @@ def test_MI_037_BR_006_native_file_refresh_and_last_good_report(tmp_path, monkey
             assert sum(text.count(initial_guide) for text in users) == 1
             assert list(control.requests.values())[-1] == 'report_only'
             finished = control.finish(result)
+            assert finished['final_response'] is not None
             assert finished['scout_incomplete'] is True and 'guidance refresh failed' in finished['final_response']
             assert 'Controlled reference refresh failure.' in caplog.text
         else:
@@ -620,9 +665,11 @@ def test_MI_037_BR_006_native_file_refresh_and_last_good_report(tmp_path, monkey
 
 
 @pytest.mark.parametrize('in_place', [True, False])
-def test_MI_037_native_persistence_failure_refreshes_only_adopted_live_context(tmp_path, monkeypatch, caplog, in_place):
+def test_MI_037_native_persistence_failure_refreshes_only_adopted_live_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, in_place: bool
+) -> None:
     boundaries = []
-    def plan(index, _body):
+    def plan(index: int, _body: JsonObject) -> PlanReply:
         if boundaries:
             return 'Persistence warning retained context.'
         assert index <= 10, 'No native compaction after ten navigations'
@@ -632,7 +679,7 @@ def test_MI_037_native_persistence_failure_refreshes_only_adopted_live_context(t
             research, agent, wires, events, summaries, control):
         native_load = importlib.import_module(research.__module__)._guidance
         loads = []
-        def load():
+        def load() -> _Guidance:
             loads.append('refresh')
             return native_load()
         monkeypatch.setattr(importlib.import_module(research.__module__), '_guidance', load)
@@ -652,8 +699,10 @@ def test_MI_037_native_persistence_failure_refreshes_only_adopted_live_context(t
         assert wires[-1]['input'][:len(before)] == before
 
 
-def test_MI_037_native_context_overflow_recovery_keeps_full_guidance(tmp_path, monkeypatch):
-    def plan(index, _body):
+def test_MI_037_native_context_overflow_recovery_keeps_full_guidance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def plan(index: int, _body: JsonObject) -> PlanReply:
         if index <= 4:
             return {'action': 'navigate', 'args': {'url': 'https://example.test/' + str(index)}}
         if index == 5:
@@ -673,8 +722,10 @@ def test_MI_037_native_context_overflow_recovery_keeps_full_guidance(tmp_path, m
 
 
 @pytest.mark.parametrize('native_compaction', [False, True])
-def test_MI_037_actual_codex_checkpoint_conversion_or_explicit_failure(tmp_path, monkeypatch, native_compaction):
-    def plan(index, _body):
+def test_MI_037_actual_codex_checkpoint_conversion_or_explicit_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_compaction: bool
+) -> None:
+    def plan(index: int, _body: JsonObject) -> PlanReply:
         if index == 1:
             return [{'type': 'compaction', 'id': 'cp_test', 'encrypted_content': 'opaque-checkpoint'},
                     {'type': 'message', 'id': 'msg_checkpoint', 'role': 'assistant', 'status': 'completed',
@@ -690,6 +741,7 @@ def test_MI_037_actual_codex_checkpoint_conversion_or_explicit_failure(tmp_path,
         if native_compaction:
             assert following['completed'] is False and len(wires) == 1
             assert control.finish(following)['scout_incomplete'] is True
+            assert control.reason is not None
             assert 'provider-native compaction checkpoints' in control.reason
         else:
             assert agent.codex_responses_native_compaction is False

@@ -1,4 +1,5 @@
 import collections
+from collections.abc import Mapping
 from dataclasses import dataclass
 import json
 import logging
@@ -11,17 +12,23 @@ import subprocess
 import sys
 import threading
 import time
+from typing import IO, TYPE_CHECKING, Protocol, cast
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'plugins/signal-scout'))
 from scout_runtime.process_output import Lines
+
+if TYPE_CHECKING:
+    from browser_run import ContainerSnapshot, _DiagnosticOwner
+
+
 _EVENTS = {'launcher_start', 'launcher_ready', 'launcher_error', 'child_start', 'child_exit',
            'signal_received', 'child_signal', 'relay_open', 'relay_eof', 'relay_error',
            'relay_cancelled', 'native_output', 'diagnostic_loss'}
 
 
-def _console_fd():
+def _console_fd() -> int:
     original = sys.stderr.fileno()
     if stat.S_ISREG(os.fstat(original).st_mode):
         return os.dup(original)
@@ -34,12 +41,12 @@ class _Record:
     event: str
     level: int
     text: str
-    facts: dict
+    facts: Mapping[str, str | int | list[str | int] | None]
     created: float
     origin: str = 'browser'
 
 
-def _parse(payload):
+def _parse(payload: bytes | str) -> _Record:
     value = json.loads(payload)
     if (not isinstance(value, dict) or set(value) != {'component', 'event', 'level', 'text', 'facts', 'time'}
             or value['component'] not in {'launcher', 'chromium', 'relay', 'stdout', 'stderr'}
@@ -59,17 +66,23 @@ def _parse(payload):
 
 
 class BrowserDiagnostics:
-    def __init__(self, owner, verbose):
+    def __init__(self, owner: "_DiagnosticOwner", verbose: bool) -> None:
         self.owner, self.verbose = owner, verbose
         self.writer_token = uuid.uuid4().hex
         self.limit = owner.config['scout_diagnostics']['max_record_bytes']
         self.capacity = owner.config['scout_diagnostics']['max_pending_bytes']
         self.level = getattr(logging, owner.config['logging']['level'])
         self.console_level = min(logging.WARNING, self.level) if verbose else logging.WARNING
-        self.source = self.sink = self.redactor = self.worker = self.proxy = None
-        self.console = None
-        self.queues = {name: collections.deque() for name in ('redactor', 'sink', 'console')}
-        self.disabled = set()
+        self.source: subprocess.Popen[bytes] | None = None
+        self.sink: subprocess.Popen[bytes] | None = None
+        self.redactor: subprocess.Popen[bytes] | None = None
+        self.worker: threading.Thread | None = None
+        self.proxy: str | None = None
+        self.console: int | None = None
+        self.queues: dict[str, collections.deque[bytes]] = {
+            name: collections.deque() for name in ('redactor', 'sink', 'console')
+        }
+        self.disabled: set[str] = set()
         self.size, self.lost = 0, False
         self.lock = threading.Lock()
         self.closing = threading.Event()
@@ -77,16 +90,16 @@ class BrowserDiagnostics:
         self.source_done = threading.Event()
         self.redactor_done = threading.Event()
         self.redactor_input_closed = False
-        self.deadline = None
+        self.deadline: float | None = None
         self.closed = False
 
-    def start(self):
+    def start(self) -> None:
         self._start(browser=True)
 
-    def start_host(self):
+    def start_host(self) -> None:
         self._start(browser=False)
 
-    def _start(self, *, browser):
+    def _start(self, *, browser: bool) -> None:
         try:
             if browser:
                 self.owner.inspect_owned()
@@ -96,29 +109,34 @@ class BrowserDiagnostics:
             self.proxy = helper['Id']
             self.redactor = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--redact', str(self.limit)],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+            self._redactor_input = cast(IO[bytes], self.redactor.stdin)
+            self._redactor_output = cast(IO[bytes], self.redactor.stdout)
             self.sink = subprocess.Popen(['docker', 'exec', '-i', self.proxy, '/usr/bin/python3', '-m',
                 'scout_runtime.runtime_logging', '--browser-writer', self.writer_token], stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            self._sink_input = cast(IO[bytes], self.sink.stdin)
             if browser:
-                self.source = subprocess.Popen(['docker', 'logs', '--follow', self.owner.container],
+                self.source = subprocess.Popen(['docker', 'logs', '--follow', cast(str, self.owner.container)],
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-                os.set_blocking(self.source.stdout.fileno(), False)
+                self._source_output = cast(IO[bytes], self.source.stdout)
+                os.set_blocking(self._source_output.fileno(), False)
             else:
                 self.source_done.set()
-            os.set_blocking(self.sink.stdin.fileno(), False)
-            os.set_blocking(self.redactor.stdin.fileno(), False)
-            os.set_blocking(self.redactor.stdout.fileno(), False)
+            os.set_blocking(self._sink_input.fileno(), False)
+            os.set_blocking(self._redactor_input.fileno(), False)
+            os.set_blocking(self._redactor_output.fileno(), False)
             try:
                 self.console = _console_fd()
             except (AttributeError, OSError, ValueError):
                 self.console = None
                 self.disabled.add('console')
-            self.worker = threading.Thread(target=self._observe, name='scout-browser-diagnostics', daemon=True)
+            self.worker = threading.Thread(target=self._observe, args=(self.redactor,),
+                                           name='scout-browser-diagnostics', daemon=True)
             self.worker.start()
         except Exception:
             self._warning()
 
-    def _warning(self):
+    def _warning(self) -> None:
         fd = None
         try:
             fd = self.console if self.console is not None else _console_fd()
@@ -130,7 +148,7 @@ class BrowserDiagnostics:
             if fd is not None and fd != self.console:
                 os.close(fd)
 
-    def _enqueue(self, record):
+    def _enqueue(self, record: _Record) -> None:
         if record.level < min(self.level, self.console_level):
             return
         try:
@@ -152,7 +170,7 @@ class BrowserDiagnostics:
             with self.lock:
                 self.lost = True
 
-    def _queue(self, targets):
+    def _queue(self, targets: Mapping[str, bytes]) -> None:
         with self.lock:
             targets = {name: data for name, data in targets.items() if name not in self.disabled}
             total = sum(map(len, targets.values()))
@@ -163,7 +181,7 @@ class BrowserDiagnostics:
                 self.queues[target].append(data)
             self.size += total
 
-    def _deliver(self, payload):
+    def _deliver(self, payload: bytes | str) -> None:
         value = json.loads(payload)
         if (not isinstance(value, dict) or set(value) != {'level', 'text'}
                 or value['level'] not in (logging.DEBUG, logging.INFO, logging.WARNING, logging.ERROR)
@@ -180,7 +198,7 @@ class BrowserDiagnostics:
             targets['console'] = encoded + b'\n'
         self._queue(targets)
 
-    def capture(self, phase, info=None, *, error=None):
+    def capture(self, phase: str, info: "ContainerSnapshot | None" = None, *, error: str | None = None) -> None:
         if error is not None:
             if self.worker is None or self.closed:
                 self._warning()
@@ -201,13 +219,13 @@ class BrowserDiagnostics:
                                                      'available': False}, time.time(), 'host'))
             self._warning()
 
-    def _observe(self):
+    def _observe(self, redactor: subprocess.Popen[bytes]) -> None:
         lines = {'source': Lines(self.limit), 'redactor': Lines(self.limit)}
-        inputs = {self.redactor.stdout.fileno(): ('redactor', self.redactor_done)}
+        inputs = {self._redactor_output.fileno(): ('redactor', self.redactor_done)}
         if self.source is not None:
-            inputs[self.source.stdout.fileno()] = ('source', self.source_done)
-        outputs = {'redactor': self.redactor.stdin.fileno(), 'sink': self.sink.stdin.fileno(), 'console': self.console}
-        while not self.abort.is_set() and (not self.closing.is_set() or time.monotonic() < self.deadline):
+            inputs[self._source_output.fileno()] = ('source', self.source_done)
+        outputs = {'redactor': self._redactor_input.fileno(), 'sink': self._sink_input.fileno(), 'console': self.console}
+        while not self.abort.is_set() and (not self.closing.is_set() or time.monotonic() < cast(float, self.deadline)):
             with self.lock:
                 writable = {fd: name for name, fd in outputs.items() if fd is not None and self.queues[name]}
                 lost, self.lost = self.lost, False
@@ -216,7 +234,7 @@ class BrowserDiagnostics:
             if lost:
                 self._warning()
             if self.closing.is_set() and self.source_done.is_set() and raw_empty and not self.redactor_input_closed:
-                self.redactor.stdin.close()
+                self._redactor_input.close()
                 self.redactor_input_closed = True
                 outputs['redactor'] = None
             if self.closing.is_set() and self.source_done.is_set() and self.redactor_done.is_set() and empty:
@@ -248,7 +266,7 @@ class BrowserDiagnostics:
                                 self.queues['redactor'].clear()
                                 self.disabled.add('redactor')
                             outputs['redactor'] = None
-                            if not self.closing.is_set() or self.redactor.poll() not in (None, 0):
+                            if not self.closing.is_set() or redactor.poll() not in (None, 0):
                                 self._warning()
                 except BlockingIOError:
                     pass
@@ -278,13 +296,13 @@ class BrowserDiagnostics:
                     outputs[name] = None
                     self._warning()
 
-    def close(self):
+    def close(self) -> None:
         try:
             self._close()
         except Exception:
             self._warning()
 
-    def _close(self):
+    def _close(self) -> None:
         if self.closed:
             return
         self.closed = True
@@ -305,7 +323,7 @@ class BrowserDiagnostics:
             self.worker.join(max(0, self.deadline - time.monotonic() - reserve / 2))
         try:
             if self.sink is not None:
-                self.sink.stdin.close()
+                self._sink_input.close()
         except (OSError, ValueError):
             self._warning()
         for process in (self.source, self.redactor, self.sink):
@@ -346,13 +364,13 @@ class BrowserDiagnostics:
             self.worker.join(max(0.1, self.deadline - time.monotonic()))
         if self.source is not None:
             try:
-                self.source.stdout.close()
+                self._source_output.close()
             except OSError:
                 self._warning()
         if self.redactor is not None:
-            self.redactor.stdout.close()
+            self._redactor_output.close()
             if not self.redactor_input_closed:
-                self.redactor.stdin.close()
+                self._redactor_input.close()
         for process in (self.source, self.redactor, self.sink):
             if process is not None:
                 try:
@@ -364,7 +382,11 @@ class BrowserDiagnostics:
             self.console = None
 
 
-def _format(payload, formatter, limit):
+class _Formatter(Protocol):
+    def format(self, record: logging.LogRecord, /) -> str: ...
+
+
+def _format(payload: bytes | str, formatter: _Formatter, limit: int) -> bytes:
     value = json.loads(payload)
     if (set(value) != {'run', 'origin', 'component', 'event', 'level', 'created', 'text', 'facts'}
             or not isinstance(value['text'], str) or not isinstance(value['facts'], dict)
@@ -372,7 +394,7 @@ def _format(payload, formatter, limit):
             or type(value['created']) not in (int, float) or not math.isfinite(value['created'])):
         raise ValueError('Invalid browser formatting request.')
 
-    def redact(item):
+    def redact(item: object) -> object:
         if isinstance(item, str):
             return formatter.format(logging.LogRecord('signal_scout.browser', value['level'], '', 0, item, (), None))
         if isinstance(item, list):
@@ -393,7 +415,7 @@ def _format(payload, formatter, limit):
     return wire
 
 
-def _redact(limit):
+def _redact(limit: int) -> None:
     from agent.redact import RedactingFormatter
 
     formatter = RedactingFormatter('%(message)s')

@@ -1,14 +1,20 @@
+from __future__ import annotations
+
 import json
 import os
-from pathlib import Path
 import runpy
 import signal
 import subprocess
 import sys
-from types import SimpleNamespace
 import uuid
+from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from tests.signal_scout.support.stack import ScoutEnvironment
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -16,7 +22,7 @@ ENTRY = ROOT / 'docker/signal-scout/browser_smoke.py'
 
 
 @pytest.fixture
-def smoke_environment(tmp_path):
+def smoke_environment(tmp_path: Path) -> Path:
     worker = uuid.uuid4()
     path = tmp_path / 'environment.json'
     path.write_text(json.dumps({
@@ -30,7 +36,9 @@ def smoke_environment(tmp_path):
 
 
 @pytest.mark.parametrize('outcome', ['success', 'command_failure', 'SIGINT', 'SIGTERM'])
-def test_SR_005_operator_smoke_uses_owned_run_and_cleans_up(monkeypatch, capsys, outcome, smoke_environment):
+def test_SR_005_operator_smoke_uses_owned_run_and_cleans_up(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], outcome: str, smoke_environment: Path
+) -> None:
     entry = runpy.run_path(str(ENTRY))
     state = []
     handlers = {}
@@ -41,17 +49,17 @@ def test_SR_005_operator_smoke_uses_owned_run_and_cleans_up(monkeypatch, capsys,
     )
 
     class OwnedRun:
-        def __init__(self, *, environment):
+        def __init__(self, *, environment: ScoutEnvironment) -> None:
             assert environment.path == smoke_environment
 
-        def __enter__(self):
+        def __enter__(self) -> SimpleNamespace:
             state.append('entered')
             return run
 
-        def __exit__(self, *_):
+        def __exit__(self, *_: object) -> None:
             state.append('closed')
 
-    def checked(command, timeout):
+    def checked(command: list[str], timeout: float) -> str:
         state.append((command, timeout))
         if outcome == 'command_failure':
             raise RuntimeError('fixture command failed')
@@ -81,7 +89,9 @@ def test_SR_005_operator_smoke_uses_owned_run_and_cleans_up(monkeypatch, capsys,
 
 
 @pytest.mark.parametrize('args,code', [(['--help'], 0), ([], 2), (['https://example.com', 'extra'], 2)])
-def test_SR_005_operator_smoke_parses_args_from_another_directory(tmp_path, args, code):
+def test_SR_005_operator_smoke_parses_args_from_another_directory(
+    tmp_path: Path, args: list[str], code: int
+) -> None:
     result = subprocess.run([sys.executable, str(ENTRY), *args], cwd=tmp_path,
                             capture_output=True, text=True, timeout=20)
     assert result.returncode == code
@@ -93,7 +103,9 @@ def test_SR_005_operator_smoke_parses_args_from_another_directory(tmp_path, args
         assert result.stderr == 'Invalid Scout smoke command.\n'
 
 
-def test_SR_005_operator_smoke_runtime_failure_keeps_generic_exit(tmp_path, smoke_environment):
+def test_SR_005_operator_smoke_runtime_failure_keeps_generic_exit(
+    tmp_path: Path, smoke_environment: Path
+) -> None:
     docker = tmp_path / 'docker'
     docker.write_text('#!/bin/sh\necho "$1" > docker-command\nexit 17\n')
     docker.chmod(0o700)

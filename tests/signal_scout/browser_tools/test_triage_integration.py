@@ -1,9 +1,18 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from tests.signal_scout.browser_tools.test_native_integration import SETUP
 from tests.signal_scout.support.model_fixture import FAKE_MAIN
 from repair_server import RecoveryServer
 
+if TYPE_CHECKING:
+    from tests.signal_scout.support.browser import WebFixture
 
-def test_BR_003_BR_004_AE_006_AG_005_MI_035_unknown_reaches_native_report_and_denies_ignored_input(fixture_web):
+
+def test_BR_003_BR_004_AE_006_AG_005_MI_035_unknown_reaches_native_report_and_denies_ignored_input(
+    fixture_web: WebFixture,
+) -> None:
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:
         stack.browser_probe(SETUP + FAKE_MAIN + r'''
@@ -49,7 +58,9 @@ print('unseen failure, persistent denial, native report, stable prefix verified'
     assert run.container is None
 
 
-def test_BR_003_BR_004_AE_006_AG_006_AG_010_SR_005_partial_input_requires_explicit_owned_restart(fixture_web):
+def test_BR_003_BR_004_AE_006_AG_006_AG_010_SR_005_partial_input_requires_explicit_owned_restart(
+    fixture_web: WebFixture,
+) -> None:
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run, RecoveryServer(run) as server:
         initial = run.container
@@ -108,7 +119,9 @@ print('partial input fenced until explicit replacement; fresh click once verifie
     assert run.container is None
 
 
-def test_BR_004_MI_032_MI_035_native_middleware_cap_never_dispatches_denied_provider(fixture_web):
+def test_BR_004_MI_032_MI_035_native_middleware_cap_never_dispatches_denied_provider(
+    fixture_web: WebFixture,
+) -> None:
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:
         stack.browser_probe(SETUP + FAKE_MAIN + r'''
@@ -147,7 +160,9 @@ print('real native middleware cap denied provider dispatch and produced fallback
     assert run.container is None
 
 
-def test_BR_003_BR_004_AG_006_MI_035_uncontained_native_failure_stops_before_report_inference(fixture_web):
+def test_BR_003_BR_004_AG_006_MI_035_uncontained_native_failure_stops_before_report_inference(
+    fixture_web: WebFixture,
+) -> None:
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:
         stack.browser_probe(SETUP + FAKE_MAIN + r'''
@@ -178,7 +193,9 @@ print('uncontained native control hard-stop before further inference verified')
     assert run.container is None
 
 
-def test_AG_005_MI_032_MI_035_native_failure_cap_reports_effective_permission_immediately(fixture_web):
+def test_AG_005_MI_032_MI_035_native_failure_cap_reports_effective_permission_immediately(
+    fixture_web: WebFixture,
+) -> None:
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:
         stack.browser_probe(SETUP + FAKE_MAIN + r'''

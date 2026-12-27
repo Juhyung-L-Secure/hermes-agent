@@ -1,7 +1,14 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from tests.signal_scout.support.browser import SETUP
 
+if TYPE_CHECKING:
+    from tests.signal_scout.support.browser import WebFixture
 
-def test_AE_001_AE_004_AE_005_explicit_label_click_keeps_both_original_nodes(fixture_web):
+
+def test_AE_001_AE_004_AE_005_explicit_label_click_keeps_both_original_nodes(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + r'''
 with Browser(config) as browser:
@@ -76,7 +83,7 @@ with Browser(config) as browser:
 ''', timeout=120)
 
 
-def test_BR_008_AE_007_busy_children_leave_time_for_current_viewport(fixture_web):
+def test_BR_008_AE_007_busy_children_leave_time_for_current_viewport(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + r'''
 from unittest.mock import patch
@@ -140,7 +147,7 @@ with Browser(config) as browser:
 ''', timeout=120)
 
 
-def test_BR_007_close_and_abort_release_paused_receivers(fixture_web):
+def test_BR_007_close_and_abort_release_paused_receivers(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + r'''
 config['browser']['command_timeout'] = 4

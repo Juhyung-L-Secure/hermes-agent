@@ -1,12 +1,20 @@
-from tests.signal_scout.support.diagnostics import isolated
+from __future__ import annotations
+
 import json
 import subprocess
 import textwrap
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.signal_scout.support.diagnostics import isolated
 
-def test_SR_003_native_diagnostics_redact_rotate_and_honor_settings(tmp_path):
+if TYPE_CHECKING:
+    from tests.signal_scout.support.stack import ScoutStack
+
+
+def test_SR_003_native_diagnostics_redact_rotate_and_honor_settings(tmp_path: Path) -> None:
     result = isolated(tmp_path, """
         import importlib, io, logging, os, sys, yaml
         from pathlib import Path
@@ -72,7 +80,7 @@ def test_SR_003_native_diagnostics_redact_rotate_and_honor_settings(tmp_path):
     assert 'connection_allowed' not in output
 
 
-def test_SR_003_native_write_failure_has_fixed_diagnostic_and_keeps_events_safe(tmp_path):
+def test_SR_003_native_write_failure_has_fixed_diagnostic_and_keeps_events_safe(tmp_path: Path) -> None:
     result = isolated(tmp_path, """
         import importlib, logging, os, yaml
         from pathlib import Path
@@ -96,7 +104,7 @@ def test_SR_003_native_write_failure_has_fixed_diagnostic_and_keeps_events_safe(
     assert result.stdout.strip() == 'enforcement intact'
 
 
-def test_SR_003_partial_native_log_open_failure_preserves_redacted_diagnostics(tmp_path):
+def test_SR_003_partial_native_log_open_failure_preserves_redacted_diagnostics(tmp_path: Path) -> None:
     (tmp_path / 'logs/errors.log').mkdir(parents=True)
     result = isolated(tmp_path, """
         import importlib, logging, os, yaml
@@ -121,7 +129,9 @@ def test_SR_003_partial_native_log_open_failure_preserves_redacted_diagnostics(t
 
 
 @pytest.mark.parametrize('write_failure', [False, True])
-def test_SR_022_browser_failure_uses_saved_native_logs_redaction_and_best_effort(tmp_path, write_failure):
+def test_SR_022_browser_failure_uses_saved_native_logs_redaction_and_best_effort(
+    tmp_path: Path, write_failure: bool
+) -> None:
     result = isolated(tmp_path, 'write_failure = ' + repr(write_failure) + '\n' + textwrap.dedent("""
         import importlib, json, logging, os, yaml
         from pathlib import Path
@@ -191,7 +201,7 @@ def test_SR_022_browser_failure_uses_saved_native_logs_redaction_and_best_effort
     assert 'scout logging write failed' in result.stderr if write_failure else 'native browser detail' in result.stderr
 
 
-def test_SR_003_proxy_firewall_events_persist_after_replacement(scout_stack):
+def test_SR_003_proxy_firewall_events_persist_after_replacement(scout_stack: ScoutStack) -> None:
     code = """
         import json
         from pathlib import Path
@@ -232,7 +242,7 @@ def test_SR_003_proxy_firewall_events_persist_after_replacement(scout_stack):
                    and mount['Destination'] == '/var/log/scout' for mount in info['Mounts'] if mount['Type'] == 'volume')
 
 
-def test_SR_003_scout_attached_output_is_not_retained_in_docker_logs(scout_stack):
+def test_SR_003_scout_attached_output_is_not_retained_in_docker_logs(scout_stack: ScoutStack) -> None:
     identity = scout_stack.compose('run', '--rm', '--no-deps', '-d', '--entrypoint', 'sleep', 'scout', '30')
     try:
         info = json.loads(subprocess.check_output(['docker', 'inspect', identity]))[0]
@@ -251,7 +261,7 @@ def test_SR_003_scout_attached_output_is_not_retained_in_docker_logs(scout_stack
     assert 'poison' not in result.stdout + result.stderr
 
 
-def test_SR_003_helper_rotation_uses_supplied_file_limits(scout_stack):
+def test_SR_003_helper_rotation_uses_supplied_file_limits(scout_stack: ScoutStack) -> None:
     for component in ('proxy', 'firewall'):
         result = json.loads(scout_stack.exec_proxy(f"""
             import json, logging, yaml
@@ -291,7 +301,9 @@ def test_SR_003_helper_rotation_uses_supplied_file_limits(scout_stack):
         assert all(0 < size <= 1024 ** 2 for size in result.values())
 
 
-def test_SR_003_proxy_write_failure_does_not_disable_public_access_or_private_denial(scout_stack):
+def test_SR_003_proxy_write_failure_does_not_disable_public_access_or_private_denial(
+    scout_stack: ScoutStack,
+) -> None:
     """Real ENOSPC stream in existing proxy; retain and restore prior log file."""
     prepare = """
         from pathlib import Path

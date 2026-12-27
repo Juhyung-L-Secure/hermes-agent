@@ -7,11 +7,11 @@ import struct
 import subprocess
 import sys
 
-from ..settings import load_settings
+from ..settings import NetworkSettings, load_settings
 from ..runtime_logging import configure_logging, event
 
 
-def subscribe():
+def subscribe() -> socket.socket:
     """Bind NFLOG group 10 while privileged; retain only receive socket after drop."""
     sock = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 12)
     sock.bind((0, 0))
@@ -35,7 +35,7 @@ def subscribe():
     return sock
 
 
-def install_rules(network):
+def install_rules(network: NetworkSettings) -> None:
     """Permit proxy and owned control traffic; deny other connections."""
     for binary in ("iptables", "ip6tables"):
         rules = [["-P", chain, "DROP"] for chain in ("INPUT", "FORWARD", "OUTPUT")]
@@ -63,7 +63,7 @@ def install_rules(network):
             subprocess.run([binary, *rule], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def drop_privileges():
+def drop_privileges() -> None:
     """Discard all bounding/effective capabilities and switch to Scout UID/GID."""
     libc = ctypes.CDLL(None, use_errno=True)
     for capability in range(64):
@@ -74,7 +74,7 @@ def drop_privileges():
     os.setuid(10000)
 
 
-def main():
+def main() -> None:
     """Start enforcement and best-effort rejection logging in existing helper."""
     ready = Path("/tmp/firewall-ready")
     ready.unlink(missing_ok=True)

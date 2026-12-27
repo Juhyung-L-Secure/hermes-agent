@@ -1,16 +1,21 @@
 import collections
+from collections.abc import Iterator
 import json
 import os
 import select
 import threading
 import time
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .settings import DiagnosticsSettings
 
 
 class Lines:
-    def __init__(self, limit):
+    def __init__(self, limit: int) -> None:
         self.limit, self.pending, self.discarding = limit, bytearray(), False
 
-    def feed(self, data, final=False):
+    def feed(self, data: bytes, final: bool = False) -> Iterator[bytes | None]:
         for part in data.splitlines(keepends=True):
             ended = part.endswith(b'\n')
             if not self.discarding:
@@ -30,18 +35,19 @@ class Lines:
 
 
 class ProcessOutput:
-    def __init__(self, limits):
+    def __init__(self, limits: "DiagnosticsSettings") -> None:
         self.limit = limits['max_record_bytes']
         self.capacity = limits['max_pending_bytes']
-        self.queue, self.size, self.lost = collections.deque(), 0, False
+        self.queue: collections.deque[bytes] = collections.deque()
+        self.size, self.lost = 0, False
         self.lock = threading.Lock()
-        self.deadline = None
+        self.deadline: float | None = None
         self.fd = 1
         os.set_blocking(self.fd, False)
         self.worker = threading.Thread(target=self._write, name='browser-output', daemon=True)
         self.worker.start()
 
-    def emit(self, component, event, level='INFO', text='', **facts):
+    def emit(self, component: str, event: str, level: str = 'INFO', text: str = '', **facts: object) -> None:
         record = {'component': component, 'event': event, 'level': level,
                   'time': time.time(), 'text': text, 'facts': facts}
         payload = (json.dumps(record, ensure_ascii=True) + '\n').encode()
@@ -52,7 +58,7 @@ class ProcessOutput:
                 self.queue.append(payload)
                 self.size += len(payload)
 
-    def _write(self):
+    def _write(self) -> None:
         pending = b''
         while self.deadline is None or time.monotonic() < self.deadline:
             with self.lock:
@@ -76,6 +82,6 @@ class ProcessOutput:
             except (OSError, ValueError):
                 return
 
-    def close(self, timeout):
+    def close(self, timeout: float) -> None:
         self.deadline = time.monotonic() + timeout
         self.worker.join(timeout + 0.1)

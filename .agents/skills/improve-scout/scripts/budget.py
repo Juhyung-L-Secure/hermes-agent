@@ -2,10 +2,34 @@ import re
 from decimal import Decimal
 from pathlib import Path
 from time import time
+from typing import TYPE_CHECKING, NotRequired, TypedDict
+
+if TYPE_CHECKING:
+    from subscription import UsageReading, UsageWindow
 
 
-def create(limits: list[str], reserves: list[str]) -> dict:
-    state = {}
+class _Rule(TypedDict, total=False):
+    limit: float
+    reserve: float
+    minutes: int
+    reset: int
+    start: float
+    used: float
+    spent: float
+    remaining: float
+    allowance: float
+
+
+class _Tracker(TypedDict):
+    windows: dict[str, _Rule]
+    identity: NotRequired[str]
+
+
+Budget = dict[str, _Tracker]
+
+
+def create(limits: list[str], reserves: list[str]) -> Budget:
+    state: Budget = {}
     for kind, entries in (("limit", limits), ("reserve", reserves)):
         for entry in entries:
             match = re.fullmatch(r"(codex|scout)\.(session|weekly)=((?:[0-9]*\.)?[0-9]+)", entry)
@@ -20,7 +44,7 @@ def create(limits: list[str], reserves: list[str]) -> dict:
     return state
 
 
-def _observe(rule: dict, samples: list[dict], now: float) -> str | None:
+def _observe(rule: _Rule, samples: list["UsageWindow"], now: float) -> str | None:
     reset = samples[0]["reset"]
     minutes = rule.get("minutes", samples[0]["minutes"])
     usage = []
@@ -63,12 +87,12 @@ def _observe(rule: dict, samples: list[dict], now: float) -> str | None:
     return None
 
 
-def check(state: dict, environment: Path) -> str | None:
+def check(state: Budget, environment: Path) -> str | None:
     if not state:
         return None
     import subscription
 
-    readings = {}
+    readings: dict[str, UsageReading] = {}
     reasons = []
     for account, tracker in state.items():
         try:
@@ -96,13 +120,13 @@ def check(state: dict, environment: Path) -> str | None:
     return reasons[0] if reasons else None
 
 
-def shared_account(state: dict) -> bool | None:
+def shared_account(state: Budget) -> bool | None:
     codex = state.get("codex", {}).get("identity")
     scout = state.get("scout", {}).get("identity")
     return codex == scout if codex and scout else None
 
 
-def summary(state: dict) -> dict:
+def summary(state: Budget) -> dict[str, _Rule]:
     return {
         f"{account}.{window}": rule.copy()
         for account, tracker in state.items()

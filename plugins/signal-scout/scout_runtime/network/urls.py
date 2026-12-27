@@ -1,9 +1,9 @@
 
 import re
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 
-def validate_url(raw):
+def validate_url(raw: object) -> SplitResult:
     """Reject malformed HTTP(S) URLs and embedded credentials before navigation.
 
 No normalization hides invalid input. IP forms and destination ports go to the

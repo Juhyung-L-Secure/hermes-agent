@@ -2,14 +2,27 @@
 from ..scout_runtime.actions import ACTION_FIELDS
 
 import base64
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 import json
 from pathlib import Path
 import threading
+from typing import TYPE_CHECKING, TypeVar
+
 from tools.context import is_thread_interrupted
+
+if TYPE_CHECKING:
+    from ..scout_runtime.browser.lifetime import RequestAuthority
+    from ..scout_runtime.browser.results import BrowserResult, BrowserStatus
+    from ..scout_runtime.browser.session import BrowserSession
+    from ..scout_runtime.hermes import MultimodalResult, PluginContext
+    from ..scout_runtime.mission import MissionControl
+
+
+_Args = TypeVar("_Args")
+_Result = TypeVar("_Result")
 
 
 _SCHEMA = {
@@ -66,30 +79,33 @@ _SCHEMA = {
 
 @dataclass(repr=False)
 class _Binding:
-    session: object
-    on_fatal: object
+    session: "BrowserSession"
+    on_fatal: Callable[[], object]
     action_reference: Callable[[], str]
     active: bool = True
     stopped: bool = False
     sequence: int = 0
-    control: object = None
+    control: "MissionControl | None" = None
 
 
-_binding = None
+_binding: _Binding | None = None
 _binding_lock = threading.Lock()
-_invocation = ContextVar('scout_browser_invocation', default=None)
-_invocations = []
+_invocation: ContextVar["_Invocation | None"] = ContextVar('scout_browser_invocation', default=None)
+_invocations: list["_Invocation"] = []
 
 
 @dataclass(eq=False)
 class _Invocation:
-    binding: object
-    key: tuple
+    binding: _Binding | None
+    key: tuple[str, str, str, str]
     parent_tid: int
     revoked: bool = False
 
 
-def _execution(*, tool_name, args, next_call, tool_call_id='', session_id='', turn_id='', api_request_id='', **_):
+def _execution(
+    *, tool_name: str, args: _Args, next_call: Callable[[_Args], _Result], tool_call_id: str = '',
+    session_id: str = '', turn_id: str = '', api_request_id: str = '', **_: object,
+) -> _Result:
     if tool_name != 'browser_scout':
         return next_call(args)
     with _binding_lock:
@@ -104,11 +120,14 @@ def _execution(*, tool_name, args, next_call, tool_call_id='', session_id='', tu
             _invocations.remove(invocation)
 
 
-def _post_call(*, tool_name, status, tool_call_id='', session_id='', turn_id='', api_request_id='', **_):
+def _post_call(
+    *, tool_name: str, status: str, tool_call_id: str = '', session_id: str = '',
+    turn_id: str = '', api_request_id: str = '', **_: object,
+) -> None:
     if tool_name != 'browser_scout' or status not in {'timeout', 'cancelled'}:
         return
     key = (session_id, turn_id, api_request_id, tool_call_id)
-    abandoned = []
+    abandoned: list[tuple[BrowserSession, int]] = []
     with _binding_lock:
         for invocation in _invocations:
             if invocation.key == key and is_thread_interrupted(invocation.parent_tid):
@@ -120,7 +139,7 @@ def _post_call(*, tool_name, status, tool_call_id='', session_id='', turn_id='',
 
 
 
-def load_action_reference():
+def load_action_reference() -> str:
     """Load the complete required reference before starting a research run."""
     try:
         reference = Path(__file__).with_name("action-reference.md").read_text(encoding="utf-8")
@@ -132,7 +151,10 @@ def load_action_reference():
 
 
 @contextmanager
-def bind_browser(session, *, on_fatal, action_reference, control=None):
+def bind_browser(
+    session: "BrowserSession", *, on_fatal: Callable[[], object], action_reference: str | Callable[[], str],
+    control: "MissionControl | None" = None,
+) -> Generator[None, None, None]:
     """Bind one trusted session and mandatory stop callback for a scoped run.
 
     The caller supplies an already-owned BrowserSession, selects only the
@@ -144,7 +166,7 @@ def bind_browser(session, *, on_fatal, action_reference, control=None):
     Binding overlap fails explicitly.
     """
     global _binding
-    reference = action_reference if callable(action_reference) else lambda: action_reference
+    reference = (lambda: action_reference) if isinstance(action_reference, str) else action_reference
     binding = _Binding(session, on_fatal, reference, control=control)
     with _binding_lock:
         if _binding is not None:
@@ -173,11 +195,11 @@ def bind_browser(session, *, on_fatal, action_reference, control=None):
                 control.browser = None
 
 
-def _unavailable(status, reason, *, started=False):
+def _unavailable(status: "BrowserStatus", reason: str, *, started: bool = False) -> str:
     return json.dumps({"status": status, "reason": reason, "execution_started": started, "data": {}})
 
 
-def _format_result(result, action):
+def _format_result(result: "BrowserResult", action: str | None) -> "str | MultimodalResult":
     if action != "screenshot" or result["status"] != "success":
         return json.dumps(result, ensure_ascii=False, allow_nan=False)
     screenshot = result["data"]["screenshot"]
@@ -198,7 +220,10 @@ def _format_result(result, action):
     }
 
 
-def _stop(binding, sequence, invocation, authority=None):
+def _stop(
+    binding: _Binding, sequence: int, invocation: _Invocation | None,
+    authority: "RequestAuthority | None" = None,
+) -> bool:
     with _binding_lock:
         if (not binding.active or binding is not _binding or binding.sequence != sequence
                 or invocation is not None and invocation.revoked
@@ -211,7 +236,7 @@ def _stop(binding, sequence, invocation, authority=None):
     return True
 
 
-def _handle(args, **_context):
+def _handle(args: object, **_context: object) -> "str | MultimodalResult":
     invocation = _invocation.get()
     with _binding_lock:
         binding = invocation.binding if invocation is not None else _binding
@@ -221,6 +246,7 @@ def _handle(args, **_context):
             return _unavailable("fatal", "Scout browser run has stopped.")
         binding.sequence += 1
         sequence = binding.sequence
+    result: BrowserResult
     if binding.control is not None and binding.control.check() != 'research':
         result = binding.control.feedback()
         if result['status'] == 'fatal':
@@ -245,7 +271,7 @@ def _handle(args, **_context):
     return _format_result(result, args.get("action") if isinstance(args, dict) else None)
 
 
-def register(ctx):
+def register(ctx: "PluginContext") -> None:
     """Register the separate browser toolset without changing bootstrap exposure.
 
     Availability stays static for a conversation. Runtime binding, not a cached

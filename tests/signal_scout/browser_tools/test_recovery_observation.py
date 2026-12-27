@@ -1,11 +1,19 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING
+
 import pytest
 
 from tests.signal_scout.browser_tools.test_native_integration import SETUP
 from tests.signal_scout.security.test_browser_modes import configured_mode
 from tests.signal_scout.support.model_fixture import FAKE_MAIN
 
+if TYPE_CHECKING:
+    from tests.signal_scout.support.browser import WebFixture
 
-def test_AG_005_AG_006_acknowledged_input_then_stale_inspection_is_nonfatal(fixture_web):
+
+def test_AG_005_AG_006_acknowledged_input_then_stale_inspection_is_nonfatal(fixture_web: WebFixture) -> None:
     """AE_006"""
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + FAKE_MAIN + r'''
@@ -45,7 +53,7 @@ with Browser(config) as browser:
 ''', timeout=150)
 
 
-def test_AG_004_AG_006_selected_crashed_renderer_reload_precedes_inspection(fixture_web):
+def test_AG_004_AG_006_selected_crashed_renderer_reload_precedes_inspection(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + FAKE_MAIN + r'''
 with Browser(config) as browser:
@@ -92,7 +100,9 @@ with Browser(config) as browser:
 
 
 @pytest.mark.parametrize('mode', ['headless', 'headed'])
-def test_AG_002_AG_008_selected_crashed_renderer_navigate_once(fixture_web, tmp_path, request, mode):
+def test_AG_002_AG_008_selected_crashed_renderer_navigate_once(
+    fixture_web: WebFixture, tmp_path: Path, request: pytest.FixtureRequest, mode: str
+) -> None:
     stack, _, _, _ = fixture_web
     if mode == 'headed':
         request.getfixturevalue('native_display')
@@ -158,7 +168,9 @@ with Browser(config) as browser:
 
 
 @pytest.mark.parametrize('stage',['discovery','handshake','capture'])
-def test_AG_006_AG_010_expired_repair_attempt_cannot_touch_accepted_connection(fixture_web, stage):
+def test_AG_006_AG_010_expired_repair_attempt_cannot_touch_accepted_connection(
+    fixture_web: WebFixture, stage: str
+) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + FAKE_MAIN + '\nstage='+repr(stage)+'\n'+r'''
 lifetime=importlib.import_module('plugins.signal-scout.scout_runtime.browser.lifetime')

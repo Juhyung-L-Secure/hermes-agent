@@ -1,12 +1,19 @@
-import yaml
+from __future__ import annotations
 
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import yaml
 from tests.signal_scout.browser_tools.test_native_integration import LIVE_RESEARCH
 from tests.signal_scout.support.browser import SETUP
 from tests.signal_scout.support.browser_policy import settings
 from repair_server import RecoveryServer
 
+if TYPE_CHECKING:
+    from tests.signal_scout.support.browser import WebFixture
 
-def test_AG_011_BR_008_native_model_uses_both_scaled_viewports(fixture_web, tmp_path):
+
+def test_AG_011_BR_008_native_model_uses_both_scaled_viewports(fixture_web: WebFixture, tmp_path: Path) -> None:
     stack, _, _, _ = fixture_web
     config = settings.load_settings(stack.browser_config_path)
     config['browser']['viewport'] = {'width': 960, 'height': 600, 'device_scale_factor': 2}
@@ -126,7 +133,9 @@ def drawing_page():
 '''
 
 
-def test_AG_011_image_required_once_bounds_and_changed_context_reject_before_input(fixture_web):
+def test_AG_011_image_required_once_bounds_and_changed_context_reject_before_input(
+    fixture_web: WebFixture,
+) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(CANVAS + r'''
 with Browser(config) as browser:
@@ -164,7 +173,7 @@ with Browser(config) as browser:
 ''', timeout=120)
 
 
-def test_AG_011_AG_012_trusted_hold_recapture_drag_and_wheel_over_nested_panel(fixture_web):
+def test_AG_011_AG_012_trusted_hold_recapture_drag_and_wheel_over_nested_panel(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(CANVAS + r'''
 with Browser(config) as browser:
@@ -207,7 +216,7 @@ with Browser(config) as browser:
 ''', timeout=120)
 
 
-def test_AG_012_passive_observation_never_transfers_press_to_new_document(fixture_web):
+def test_AG_012_passive_observation_never_transfers_press_to_new_document(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(CANVAS + r'''
 with Browser(config) as browser:
@@ -230,7 +239,7 @@ with Browser(config) as browser:
 ''', timeout=120)
 
 
-def test_AG_012_BR_003_lost_release_reply_blocks_reuse_until_explicit_restart(fixture_web):
+def test_AG_012_BR_003_lost_release_reply_blocks_reuse_until_explicit_restart(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run, RecoveryServer(run) as server:
         initial = run.container

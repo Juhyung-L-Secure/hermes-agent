@@ -1,33 +1,44 @@
 """Drive a real Scout launcher and isolated browser through offline Discord interactions."""
 
-from dataclasses import replace
+from __future__ import annotations
+
 import json
+from dataclasses import replace
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+from discord_control import ScoutClient
 
-from tests.signal_scout.reporting.test_discord_control import OfflineDiscord, SETTINGS
+from tests.signal_scout.reporting.test_discord_control import SETTINGS, OfflineDiscord
 from tests.signal_scout.reporting.test_reporting_integration import _assert_discord, _saved
 from tests.signal_scout.support.mission import assert_clean, helper_state
 from tests.waiting import async_wait_until
-from discord_control import ScoutClient
+
+if TYPE_CHECKING:
+    from discord_session import View
+
+    from tests.signal_scout.support.mission import CliStack
 
 
-def _diagnostics(console):
+def _diagnostics(console: str) -> list[str]:
     return [line.replace(SETTINGS.token, "[redacted]") for line in console.splitlines()
             if "Scout Discord " in line or line.startswith(("Scout native conversation ", "Scout mission "))]
 
 
-async def _board(peer, description):
+async def _board(peer: OfflineDiscord, description: str) -> bytes:
     while True:
         payload, image = await peer.board()
         if payload["attachments"][0]["description"] == description:
+            assert image is not None
             assert image.startswith(b"\x89PNG\r\n\x1a\n")
             return image
 
 
 @pytest.mark.asyncio
 async def test_MI_042_MI_043_MI_044_RP_030_RP_039_RP_040_RP_041_RP_042_change_then_stop(
-        cli_stack, cli_images, monkeypatch, capfd):
+    cli_stack: CliStack, cli_images: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
     stack, _, counts, _ = cli_stack
     environment = replace(stack.environment, compose_files=(*stack.browser_compose_files, cli_images),
                           config_path=stack.browser_config_path)
@@ -40,7 +51,7 @@ async def test_MI_042_MI_043_MI_044_RP_030_RP_039_RP_040_RP_041_RP_042_change_th
         views = []
         notify = owner._notify
 
-        def observe(view):
+        def observe(view: View) -> None:
             views.append(view)
             notify(view)
 
@@ -74,7 +85,7 @@ async def test_MI_042_MI_043_MI_044_RP_030_RP_039_RP_040_RP_041_RP_042_change_th
         assert owner.stop(run=first_run) == "Cannot stop this mission. Check Scout status."
         output = errors = ""
 
-        def researching():
+        def researching() -> bool:
             nonlocal output, errors
             captured = capfd.readouterr()
             output += captured.out

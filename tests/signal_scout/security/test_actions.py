@@ -1,15 +1,24 @@
-from copy import deepcopy
+from __future__ import annotations
+
 import importlib
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from scout_runtime.browser.session import BrowserSession
+
+    from tests.signal_scout.support.model import JsonObject
+    from tests.signal_scout.support.unit_browser import BrowserBoundary, InvokeEffect
 
 owner_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser.owner')
 import yaml
 
 from tools.context import set_interrupt
-from tests.signal_scout.support.unit_browser import page_transport, transport
+from tests.signal_scout.support.unit_browser import is_action_failure, page_transport, transport
 
 session_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser.session')
 grammar = importlib.import_module('plugins.signal-scout.scout_runtime.browser.request')
@@ -50,7 +59,9 @@ CONFIG = Path(__file__).resolve().parents[3] / 'docker/signal-scout/config.yaml'
     ({'action':'execute-javascript-poison','args':{}},
      'action_supported', 'action', 'action must name a supported browser_scout action.'),
 ])
-def test_AG_001_invalid_or_unknown_request_has_no_effect(boundary, proposal, code, field, reason):
+def test_AG_001_invalid_or_unknown_request_has_no_effect(
+    boundary: BrowserBoundary, proposal: JsonObject | list[object] | None, code: str, field: str, reason: str
+) -> None:
     """BR_006"""
     result = boundary.session.dispatch(proposal)
     assert result == {'status':'rejected', 'reason':reason, 'execution_started':False,
@@ -60,7 +71,7 @@ def test_AG_001_invalid_or_unknown_request_has_no_effect(boundary, proposal, cod
 
 
 @pytest.mark.parametrize('mode', ['blocked', None])
-def test_AG_001_missing_permission_never_grants_access(boundary, mode):
+def test_AG_001_missing_permission_never_grants_access(boundary: BrowserBoundary, mode: str | None) -> None:
     if mode is None:
         del boundary.session._permissions['navigate']
     else:
@@ -79,7 +90,9 @@ def test_AG_001_missing_permission_never_grants_access(boundary, mode):
     ('mouse_drag_xy', {'x': '2', 'y': '3', 'to_x': '2', 'to_y': '5'}, ('click',)),
     ('mouse_wheel', {'x': '1', 'y': '0', 'delta_x': '-15', 'delta_y': '+20'}, ('scroll',)),
 ])
-def test_AG_011_AG_012_vision_permissions_gate_each_proposal(boundary, action, fields, requires):
+def test_AG_011_AG_012_vision_permissions_gate_each_proposal(
+    boundary: BrowserBoundary, action: str, fields: JsonObject, requires: tuple[str, ...]
+) -> None:
     request = {'action': action, 'args': {'view': '@v-example', **fields}}
     required = (action, 'screenshot', *requires)
     permissions = {name: 'allowed' for name in required}
@@ -113,21 +126,26 @@ def test_AG_011_AG_012_vision_permissions_gate_each_proposal(boundary, action, f
     ('mouse_wheel', {'view': '@v1', 'x': '2', 'y': '3', 'delta_x': '1', 'delta_y': '1e3'}, 'delta_syntax'),
     ('mouse_wheel', {'view': '@v1', 'x': '2', 'y': '3', 'delta_x': '-2147483649', 'delta_y': '0'}, 'delta_syntax'),
 ])
-def test_AG_011_vision_format_rejected_before_input(boundary, action, fields, code):
+def test_AG_011_vision_format_rejected_before_input(
+    boundary: BrowserBoundary, action: str, fields: dict[str, str], code: str
+) -> None:
     boundary.session._permissions = dict.fromkeys((action, 'screenshot', 'click', 'scroll', 'mouse_up'), 'allowed')
     result = boundary.session.dispatch({'action': action, 'args': fields})
     assert result['status'] == 'rejected' and result['execution_started'] is False
     assert result['data']['error']['kind'] == 'request_format'
     assert result['data']['error']['code'] == code
+    assert result['reason'] is not None
     assert '@v1' not in result['reason']
     assert boundary.calls == boundary.effects == []
 
 
 @pytest.mark.parametrize('failure', ['inspection','dispatch','observation'])
-def test_AG_005_AG_006_unknown_preserves_original_execution_facts(boundary, monkeypatch, failure):
-    def broken(*_, **__):
+def test_AG_005_AG_006_unknown_preserves_original_execution_facts(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    def broken(*_: object, **__: object) -> None:
         raise RuntimeError('private-packet-poison')
-    def execute(action, args, invoke):
+    def execute(action: str, args: dict[str, str], invoke: InvokeEffect) -> None:
         if failure == 'inspection':
             broken()
         invoke(broken if failure == 'dispatch' else lambda: boundary.effects.append(action))
@@ -150,19 +168,21 @@ def test_AG_005_AG_006_unknown_preserves_original_execution_facts(boundary, monk
     {'isDownload':True,'errorText':'private-other-failure'},
     None,
 ])
-def test_AG_005_AG_006_SR_010_only_completed_download_enforcement_keeps_gate_healthy(boundary, monkeypatch, response):
+def test_AG_005_AG_006_SR_010_only_completed_download_enforcement_keeps_gate_healthy(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, response: JsonObject | None
+) -> None:
     cdp_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser._cdp')
     monkeypatch.setattr(boundary.session, '_execute',
                         session_module.BrowserSession._execute.__get__(boundary.session))
-    boundary.session._frames = lambda _: session_module._FrameScan({'root':SimpleNamespace(parent=None,session='owned',loader='old',document=1)})
+    monkeypatch.setattr(boundary.session, '_frames', lambda _: session_module._FrameScan({'root':SimpleNamespace(parent=None,session='owned',loader='old',document=1)}))
     snapshots = []
-    def snapshot(tab):
+    def snapshot(tab: str) -> str:
         snapshots.append(tab)
         return '- heading "Fresh selected observation"'
-    boundary.session._inspect_snapshot = snapshot
+    monkeypatch.setattr(boundary.session, '_inspect_snapshot', snapshot)
     boundary.session._navigation_retries = 0
-    boundary.session._page = lambda tab: cdp_module._Page(
-        cdp_module._DocumentKey('owned', 'root', 'old', 1), snapshot(tab), 'http://public.test/current', 'complete')
+    monkeypatch.setattr(boundary.session, '_page', lambda tab: cdp_module._Page(
+        cdp_module._DocumentKey('owned', 'root', 'old', 1), snapshot(tab), 'http://public.test/current', 'complete'))
     messages = []
     if response is not None:
         messages.append({'id': 3, 'sessionId': 'owned', 'result': {'frameId': 'root', **response}})
@@ -187,13 +207,14 @@ def test_AG_005_AG_006_SR_010_only_completed_download_enforcement_keeps_gate_hea
     else:
         assert result['status'] == 'incomplete'
         failure = result['data']['failure']
+        assert is_action_failure(failure)
         assert failure['kind'] == 'unknown' and failure['action_acknowledged'] is False
         assert failure['effect_commands_sent'] == 1 and failure['effect_commands_acknowledged'] == 0
         assert result['data']['capture']['state'] == 'unavailable'
         assert not snapshots and not boundary.closed
 
 
-def test_AG_007_required_file_policy_fails_without_fallback(tmp_path):
+def test_AG_007_required_file_policy_fails_without_fallback(tmp_path: Path) -> None:
     original = yaml.safe_load(CONFIG.read_text())
     target = tmp_path / 'config.yaml'
     for key, value in [('action_permissions',None), ('action_permissions',{'eval':'allowed'}),
@@ -215,12 +236,12 @@ def test_AG_007_required_file_policy_fails_without_fallback(tmp_path):
     ('.', {'key':'.','code':'Period','windowsVirtualKeyCode':190,'nativeVirtualKeyCode':190,'text':'.','unmodifiedText':'.'}),
     ('+', {'key':'+','code':'Equal','windowsVirtualKeyCode':187,'nativeVirtualKeyCode':187,'text':'+','unmodifiedText':'+'}),
 ])
-def test_AG_002_browser_key_mapping_preserves_native_default_actions(key, expected):
+def test_AG_002_browser_key_mapping_preserves_native_default_actions(key: str, expected: JsonObject) -> None:
     assert session_module._key_params(key) == expected
 
 
 @pytest.mark.parametrize('case', ['before_response','after_response','same_document','history','history_hash','bfcache','error'])
-def test_AG_005_navigation_observation_matches_native_document(case):
+def test_AG_005_navigation_observation_matches_native_document(case: str) -> None:
     c = importlib.import_module('plugins.signal-scout.scout_runtime.browser._cdp')
     load = {'method':'Page.lifecycleEvent','sessionId':'owned','params':{'frameId':'root','loaderId':'new','name':'DOMContentLoaded'}}
     response = {'id':1,'sessionId':'owned','result':{'frameId':'root','loaderId':'new'}}
@@ -251,10 +272,12 @@ def test_AG_005_navigation_observation_matches_native_document(case):
         assert result.document_relation == 'same'
 
 
-def test_AG_002_AG_003_AG_004_AG_007_copied_request_and_policy_keep_original_effect(boundary, monkeypatch):
-    request = {'action':'navigate','args':{'url':'http://public.test/original'}}
+def test_AG_002_AG_003_AG_004_AG_007_copied_request_and_policy_keep_original_effect(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request: JsonObject = {'action':'navigate','args':{'url':'http://public.test/original'}}
     boundary.browser.settings['browser']['action_permissions']['navigate'] = 'blocked'
-    def execute(action, args, invoke):
+    def execute(action: str, args: dict[str, str], invoke: InvokeEffect) -> JsonObject:
         request['args']['url'] = 'http://public.test/replacement'
         invoke(lambda: boundary.effects.append((action, deepcopy(args))))
         return {'snapshot':'- heading "Observed"'}
@@ -265,10 +288,12 @@ def test_AG_002_AG_003_AG_004_AG_007_copied_request_and_policy_keep_original_eff
 
 
 @pytest.mark.parametrize('stage', ['before', 'inspection', 'closed'])
-def test_AG_006_native_interrupt_and_scope_close_prevent_effect(boundary, monkeypatch, stage):
+def test_AG_006_native_interrupt_and_scope_close_prevent_effect(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
     if stage == 'before':
         set_interrupt(True)
-    def execute(action, args, invoke):
+    def execute(action: str, args: dict[str, str], invoke: InvokeEffect) -> None:
         boundary.session.close() if stage == 'closed' else set_interrupt(True)
         invoke(lambda: boundary.effects.append(action))
     monkeypatch.setattr(boundary.session, '_execute', execute)
@@ -277,12 +302,14 @@ def test_AG_006_native_interrupt_and_scope_close_prevent_effect(boundary, monkey
     assert not boundary.effects and boundary.closed == [True]
 
 
-def test_BR_006_blocked_permission_and_unavailable_reference_are_not_format_errors(boundary, monkeypatch):
+def test_BR_006_blocked_permission_and_unavailable_reference_are_not_format_errors(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch
+) -> None:
     boundary.session._permissions['click'] = 'blocked'
     assert boundary.session.dispatch({'action':'click','args':{'private-poison':False}}) == {
         'status':'rejected','reason':'Browser action is blocked.','execution_started':False,'data':{}}
     boundary.session._permissions['click'] = 'allowed'
-    def missing(*_):
+    def missing(*_: object) -> None:
         raise session_module.ActionRejected('private-reference-poison')
     monkeypatch.setattr(boundary.session,'_execute',missing)
     assert boundary.session.dispatch({'action':'click','args':{'ref':'@s999'}}) == {
@@ -290,21 +317,25 @@ def test_BR_006_blocked_permission_and_unavailable_reference_are_not_format_erro
     assert boundary.effects == boundary.closed == []
 
 
-def test_AE_002_AE_004_current_keyboard_focus_change_during_reveal_rejects_without_key(boundary, monkeypatch):
+def test_AE_002_AE_004_current_keyboard_focus_change_during_reveal_rejects_without_key(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch
+) -> None:
     binding = SimpleNamespace(tab='owned-page')
     frame = SimpleNamespace(parent=None,session='owned',loader='current',document=1)
-    boundary.session._frames = lambda _: session_module._FrameScan({'root':frame})
+    monkeypatch.setattr(boundary.session, '_frames', lambda _: session_module._FrameScan({'root':frame}))
     focus = iter([(binding,[binding]), (None,[])])
-    boundary.session._focus = lambda *_: next(focus)
-    boundary.session._scroll = lambda *_: None
-    boundary.session._point = lambda *_: (12,18)
+    monkeypatch.setattr(boundary.session, '_focus', lambda *_: next(focus))
+    monkeypatch.setattr(boundary.session, '_scroll', lambda *_: None)
+    monkeypatch.setattr(boundary.session, '_point', lambda *_: (12,18))
     monkeypatch.setattr(boundary.session,'_execute',session_module.BrowserSession._execute.__get__(boundary.session))
     result=boundary.session.dispatch({'action':'keypress','args':{'key':'Enter'}})
     assert result=={'status':'rejected','reason':'Browser context changed.','execution_started':False,'data':{}}
     assert boundary.effects == boundary.closed == [] and boundary.browser.ready
 
 
-def test_AG_009_startup_without_reviewer_settings_executes_and_keeps_default_deny(tmp_path, monkeypatch):
+def test_AG_009_startup_without_reviewer_settings_executes_and_keeps_default_deny(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     config = yaml.safe_load((CONFIG).read_text())
     config.pop('scout_reviewer', None)
     config['browser']['action_permissions'] = {'navigate': 'allowed', 'click': 'blocked'}
@@ -322,7 +353,7 @@ def test_AG_009_startup_without_reviewer_settings_executes_and_keeps_default_den
     browser.verify_control = lambda: None
     effects = []
     gate = browser.session(target_id='owned-page')
-    def execute(action, args, invoke):
+    def execute(action: str, args: dict[str, str], invoke: InvokeEffect) -> JsonObject:
         invoke(lambda: effects.append((action, deepcopy(args))))
         return {'snapshot': '- heading "Observed current page"', 'target_id': 'owned-page'}
     monkeypatch.setattr(gate, '_execute', execute)
@@ -336,12 +367,16 @@ def test_AG_009_startup_without_reviewer_settings_executes_and_keeps_default_den
     assert browser.ready and not browser.failed
 
 
-def test_AG_001_AG_006_cached_session_discovers_then_copies_policy_then_checks_target(monkeypatch):
+def test_AG_001_AG_006_cached_session_discovers_then_copies_policy_then_checks_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     browser = owner_module.Browser.__new__(owner_module.Browser)
     browser.settings = settings.load_settings(CONFIG)
     browser.ready, browser.failed, browser.endpoint, browser._session = True, False, 'ws://owned-offline', None
     events = []
-    def command(session, method, params=None, attached=None):
+    def command(
+        session: BrowserSession, method: str, params: JsonObject | None = None, attached: str | None = None
+    ) -> JsonObject:
         assert method == 'Target.getTargets'
         assert browser._session is session
         events.append(hasattr(session, '_permissions'))
@@ -363,11 +398,13 @@ def test_AG_001_AG_006_cached_session_discovers_then_copies_policy_then_checks_t
 
 
 @pytest.mark.parametrize('missing', [True, False])
-def test_AG_006_failed_session_discovery_stays_attached_for_owner_cleanup(monkeypatch, missing):
+def test_AG_006_failed_session_discovery_stays_attached_for_owner_cleanup(
+    monkeypatch: pytest.MonkeyPatch, missing: bool
+) -> None:
     browser = owner_module.Browser.__new__(owner_module.Browser)
     browser.ready, browser.failed, browser._session = True, False, None
     connection = SimpleNamespace(close=lambda: pytest.fail('Discovery failure disconnected eagerly'))
-    def command(session, *args, **kwargs):
+    def command(session: BrowserSession, *args: object, **kwargs: object) -> JsonObject:
         assert browser._session is session
         session._cdp = connection
         if missing:
@@ -376,10 +413,11 @@ def test_AG_006_failed_session_discovery_stays_attached_for_owner_cleanup(monkey
     monkeypatch.setattr(session_module.BrowserSession, '_command', command)
     with pytest.raises(IndexError if missing else OSError):
         browser.session()
+    assert browser._session is not None
     assert browser._session._cdp is connection and not browser.failed
 
 
-def test_AG_006_direct_owner_close_retains_session_control_reason(monkeypatch):
+def test_AG_006_direct_owner_close_retains_session_control_reason(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv('BROWSER_CDP_URL', 'ws://owned-offline')
     browser = owner_module.Browser(settings.load_settings(CONFIG))
     browser.ready = True
@@ -398,11 +436,13 @@ def test_AG_006_direct_owner_close_retains_session_control_reason(monkeypatch):
 
 @pytest.mark.parametrize('terminal', ['close', 'interrupted'])
 @pytest.mark.parametrize('cleanup_fails', [False, True])
-def test_AG_005_AG_006_direct_terminal_dispatch_closes_owner_once(boundary, monkeypatch, terminal, cleanup_fails):
+def test_AG_005_AG_006_direct_terminal_dispatch_closes_owner_once(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, terminal: str, cleanup_fails: bool
+) -> None:
     gate = boundary.session
     native_close = boundary.browser.close
     closed = []
-    def close():
+    def close() -> None:
         closed.append('owned-browser')
         native_close()
         if cleanup_fails:
@@ -426,6 +466,7 @@ def test_AG_005_AG_006_direct_terminal_dispatch_closes_owner_once(boundary, monk
                           'data': {'closed': True}}
     if cleanup_fails:
         assert result['data']['failure']['kind'] == 'unknown'
+        assert is_action_failure(result['data']['failure'])
         assert result['data']['failure']['phase'] == 'cleanup'
         assert result['data']['capture'] == {'state': 'unavailable'}
         assert result['data']['cleanup'] == {'state': 'failed'}
@@ -437,7 +478,7 @@ def test_AG_005_AG_006_direct_terminal_dispatch_closes_owner_once(boundary, monk
     assert closed == ['owned-browser'] and boundary.effects == [] and gate._authority is None
 
 
-def test_BR_003_AG_005_AG_006_private_dispatch_defers_owned_cleanup(boundary):
+def test_BR_003_AG_005_AG_006_private_dispatch_defers_owned_cleanup(boundary: BrowserBoundary) -> None:
     lifetime = importlib.import_module('plugins.signal-scout.scout_runtime.browser.lifetime')
     gate = boundary.session
     del gate._execute

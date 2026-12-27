@@ -1,3 +1,4 @@
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 import fcntl
@@ -9,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from typing import Literal, NotRequired, Self, TypedDict, overload
 import uuid
 
 import yaml
@@ -18,14 +20,14 @@ LABEL = 'io.signal-scout.worker'
 ENGINE_LABEL = 'io.signal-scout.engine'
 
 
-def command(argv, *, cwd=None, timeout=60):
+def command(argv: Sequence[str], *, cwd: str | Path | None = None, timeout: float = 60) -> str:
     result = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout)
     if result.returncode:
         raise RuntimeError('Environment command failed: ' + ' '.join(argv[:3]) + '\n' + result.stderr[-2000:])
     return result.stdout.strip()
 
 
-def publish(path, value):
+def publish(path: Path, value: Mapping[str, object]) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as handle:
         temporary = Path(handle.name)
@@ -45,7 +47,7 @@ def publish(path, value):
 
 
 @contextmanager
-def locked(path, *, blocking=True):
+def locked(path: Path, *, blocking: bool = True) -> Generator[None, None, None]:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     descriptor = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
@@ -69,7 +71,7 @@ class WorkerDescriptor:
     initial_commit: str
 
     @classmethod
-    def read(cls, path):
+    def read(cls, path: str | Path) -> Self:
         value = json.loads(Path(path).read_text())
         fields = {'schema_version', *cls.__dataclass_fields__}
         if not isinstance(value, dict) or set(value) != fields or type(value['schema_version']) is not int or value['schema_version'] != 1:
@@ -112,37 +114,40 @@ class ScoutEnvironment:
     path: Path | None = None
 
     @property
-    def compose(self):
+    def compose(self) -> list[str]:
         return ['docker', 'compose', *[part for path in self.compose_files for part in ('-f', str(path))]]
 
     @property
-    def network(self):
+    def network(self) -> dict[str, str]:
         subnet = ipaddress.ip_network(self.restricted_subnet)
         return {'subnet': self.restricted_subnet, 'gateway': str(subnet[1]),
                 'proxy_address': str(subnet[2]), 'scout_address': str(subnet[3]), 'browser_address': str(subnet[4])}
 
     @property
-    def public4(self):
+    def public4(self) -> str:
         return str(ipaddress.ip_network(self.public_subnet)[2])
 
     @property
-    def public6(self):
+    def public6(self) -> str:
         return str(ipaddress.ip_network(self.public6_subnet)[2])
 
     @property
-    def fixture_network(self):
+    def fixture_network(self) -> str:
         return self.project + '-protection-fixture' if self.worker_id else 'signal-scout-protection-fixture'
 
     @property
-    def test_lock(self):
+    def test_lock(self) -> Path:
         name = self.project + '.tests.lock' if self.worker_id else 'signal-scout-tests.lock'
         return Path(tempfile.gettempdir()) / name
 
-    def volume(self, name):
+    def volume(self, name: str) -> str:
         return self.project + '_' + name
 
     @classmethod
-    def default(cls, *, source_root=ROOT, compose_files=None, config_path=None):
+    def default(
+        cls, *, source_root: str | Path = ROOT, compose_files: Sequence[str | Path] | None = None,
+        config_path: str | Path | None = None,
+    ) -> Self:
         source_root = Path(source_root).resolve()
         config_path = Path(config_path or source_root / 'docker/signal-scout/config.yaml').absolute()
         config = yaml.safe_load(config_path.read_text())
@@ -150,8 +155,25 @@ class ScoutEnvironment:
                    config_path, 'signal-scout-bootstrap', config['scout_network']['subnet'], None,
                    '11.203.247.0/29', '2606:4700:ffff:fffe::/64')
 
+    @overload
     @classmethod
-    def resolve(cls, path=None, *, source_root=ROOT, option="--environment", explicit_files=False):
+    def resolve(
+        cls, path: str | Path | None = None, *, source_root: str | Path = ROOT,
+        option: str = "--environment", explicit_files: Literal[False] = False,
+    ) -> Self: ...
+
+    @overload
+    @classmethod
+    def resolve(
+        cls, path: str | Path | None = None, *, source_root: str | Path = ROOT,
+        option: str = "--environment", explicit_files: bool,
+    ) -> Self | None: ...
+
+    @classmethod
+    def resolve(
+        cls, path: str | Path | None = None, *, source_root: str | Path = ROOT,
+        option: str = "--environment", explicit_files: bool = False,
+    ) -> Self | None:
         if path:
             return cls.read(path)
         if explicit_files:
@@ -161,7 +183,7 @@ class ScoutEnvironment:
         return cls.default(source_root=source_root)
 
     @classmethod
-    def read(cls, path):
+    def read(cls, path: str | Path) -> Self:
         value = json.loads(Path(path).read_text())
         expected = {'schema_version', 'source_root', 'compose_files', 'config_path', 'project', 'restricted_subnet',
                     'outbound_subnet', 'public_subnet', 'public6_subnet', 'worker_id', 'engine_id', 'path'}
@@ -190,11 +212,11 @@ class ScoutEnvironment:
                 raise ValueError('Invalid environment address allocation.')
         return cls(**value)
 
-    def verify_engine(self):
+    def verify_engine(self) -> None:
         if self.engine_id and command(['docker', 'info', '--format', '{{.ID}}']) != self.engine_id:
             raise RuntimeError('Scout environment belongs to another Docker engine; prepare it on this engine.')
 
-    def check_networks(self):
+    def check_networks(self) -> None:
         self.verify_engine()
         wanted = [ipaddress.ip_network(item) for item in (self.restricted_subnet, self.outbound_subnet,
                                                          self.public_subnet, self.public6_subnet) if item]
@@ -207,13 +229,16 @@ class ScoutEnvironment:
                     raise RuntimeError('Allocated Scout subnet is occupied by another resource: ' + str(network))
 
 
-def own_network_ids(worker_id):
+def own_network_ids(worker_id: str | None) -> list[str]:
     if not worker_id:
         return []
     return command(['docker', 'network', 'ls', '-q', '--no-trunc', '--filter', 'label=' + LABEL + '=' + worker_id]).splitlines()
 
 
-def occupied_networks():
+_Network = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+
+def occupied_networks() -> list[tuple[_Network, dict[str, str], str]]:
     identifiers = command(['docker', 'network', 'ls', '-q']).splitlines()
     values = []
     if identifiers:
@@ -228,14 +253,26 @@ def occupied_networks():
     return values
 
 
-def allocation(index):
+class _Reservation(TypedDict):
+    descriptor: dict[str, str]
+    addresses: dict[str, str]
+
+
+class _ServiceOverride(TypedDict):
+    image: str
+    labels: dict[str, str]
+    build: NotRequired[dict[str, str]]
+    networks: NotRequired[dict[str, dict[str, str]]]
+
+
+def allocation(index: int) -> dict[str, str]:
     return {'restricted_subnet': str(ipaddress.ip_network((int(ipaddress.ip_address('172.28.0.0')) + index * 16, 29))),
             'outbound_subnet': str(ipaddress.ip_network((int(ipaddress.ip_address('172.28.0.0')) + index * 16 + 8, 29))),
             'public_subnet': str(ipaddress.ip_network((int(ipaddress.ip_address('11.204.0.0')) + index * 8, 29))),
             'public6_subnet': str(ipaddress.ip_network((int(ipaddress.ip_address('2606:4700:fffe::')) + index * 2**64, 64)))}
 
 
-def prepare(descriptor, *, state_root=None):
+def prepare(descriptor: str | Path, *, state_root: str | Path | None = None) -> ScoutEnvironment:
     worker = WorkerDescriptor.read(descriptor)
     engine = command(['docker', 'info', '--format', '{{.ID}}'])
     engine_key = hashlib.sha256(engine.encode()).hexdigest()[:24]
@@ -245,7 +282,7 @@ def prepare(descriptor, *, state_root=None):
     path = directory / 'environment.json'
     with locked(root / 'allocation.lock'):
         registry_path = root / 'allocations.json'
-        registry = json.loads(registry_path.read_text()) if registry_path.exists() else {}
+        registry: dict[str, _Reservation] = json.loads(registry_path.read_text()) if registry_path.exists() else {}
         if worker.worker_id in registry:
             reservation = registry[worker.worker_id]
             if reservation['descriptor'] != asdict(worker):
@@ -283,7 +320,7 @@ def prepare(descriptor, *, state_root=None):
                 os.fsync(handle.fileno())
             temporary.replace(config_path)
             labels = {LABEL: worker.worker_id, ENGINE_LABEL: engine}
-            services = {}
+            services: dict[str, _ServiceOverride] = {}
             for service, target in (('scout', 'runtime'), ('browser', 'browser'), ('proxy', 'network'), ('firewall', 'network')):
                 services[service] = {'image': env.project + '-' + target + ':local', 'labels': labels}
                 if service != 'firewall':

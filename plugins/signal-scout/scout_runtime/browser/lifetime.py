@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from copy import copy
 from dataclasses import dataclass, field, replace
 import logging
@@ -5,24 +6,52 @@ import socket
 import threading
 import time
 import uuid
+from typing import TYPE_CHECKING, Literal, Protocol, TypedDict, Unpack, cast, overload
 
 from agent.deadline import run_bounded_sync
 from tools.context import is_thread_interrupted, set_interrupt
 
 from ._errors import ActionRejected, BrowserFailure, ControlUnavailable, RequestRevoked, OwnershipFailure
-from .crashes import Crash, CrashNotice
+from .crashes import Crash, CrashMonitor, CrashNotice
 from .facts import CommandTicket, EffectFacts, Intent, RendererCheck, RendererState
 from .observation import PAGE_OBSERVATION, UNAVAILABLE, PageObservation, collect_page
 from .sandbox import verify_sandbox
 from .triage import BrowserUse, RequestFacts, decide
 
 
+if TYPE_CHECKING:
+    from ._cdp import _Connection
+    from .owner import Browser
+    from .recovery import OwnedEndpoint, OwnerResponse, RecoveryClient
+    from .results import BrowserData, BrowserResult, RecoveryDetails
+    from .session import BrowserSession, _Binding, _PreparedRequest
+
+    _Repaired = tuple[BrowserData, dict[str, _Binding], str]
+
+
+class _Transport(Protocol):
+    def abort(self) -> None: ...
+
+
+class _CommandChanges(TypedDict, total=False):
+    sent: bool
+    response_received: bool
+    response_valid: bool
+    acknowledged: bool
+
+
+class _RepairProof(TypedDict, total=False):
+    descriptor: "OwnedEndpoint"
+    owner: "OwnerResponse"
+    data: "BrowserData"
+
+
 logger = logging.getLogger(__name__)
 
 
-def _log(level, message, *args, **kwargs):
+def _log(level: int, message: str, *args: object, exc_info: bool | None = None) -> None:
     try:
-        logger.log(level, message, *args, **kwargs)
+        logger.log(level, message, *args, exc_info=exc_info)
     except Exception:
         pass
 
@@ -32,10 +61,10 @@ class RequestAuthority:
     call_id: str
     parent_tid: int = field(default_factory=threading.get_ident)
     worker_tid: int | None = None
-    parent: object = None
-    children: list = field(default_factory=list)
-    transport: object = None
-    sockets: list = field(default_factory=list)
+    parent: "RequestAuthority | None" = None
+    children: list["RequestAuthority"] = field(default_factory=list)
+    transport: _Transport | None = None
+    sockets: list[socket.socket] = field(default_factory=list)
     revoked: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
     phase: str = 'preparation'
@@ -56,7 +85,7 @@ class RequestAuthority:
     lifecycle_lock: threading.Lock = field(default_factory=threading.Lock)
     gate: threading.RLock = field(default_factory=threading.RLock)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if self.parent is not None:
             self.gate = self.parent.gate
             if self.generation == 0:
@@ -65,52 +94,52 @@ class RequestAuthority:
                 self.parent.check()
                 self.parent.children.append(self)
 
-    def check(self):
+    def check(self) -> None:
         with self.gate:
             if self.parent is not None:
                 self.parent.check()
             if self.completed or self.revoked.is_set() or is_thread_interrupted(self.parent_tid):
                 raise RequestRevoked('Browser request authority revoked.')
 
-    def admit(self, number, method, intent):
+    def admit(self, number: int, method: str, intent: Intent) -> int:
         with self.gate:
             self.check()
             ticket = CommandTicket(number, method, intent, self.phase)
             self.commands.append(ticket)
             return len(self.commands) - 1
 
-    def record(self, ticket, **changes):
+    def record(self, ticket: int, **changes: Unpack[_CommandChanges]) -> None:
         with self.gate:
             if not self.completed and not self.revoked.is_set():
                 self.commands[ticket] = replace(self.commands[ticket], **changes)
 
-    def facts(self):
+    def facts(self) -> EffectFacts:
         with self.gate:
             return self.sealed.effects if self.sealed is not None else EffectFacts(tuple(self.commands), self.phase, self.started,
                                              self.action_acknowledged, self.inherited_press)
 
-    def operation_facts(self):
+    def operation_facts(self) -> EffectFacts:
         with self.gate:
             return self.sealed.effects if self.sealed is not None else (self.primary_effects or self.facts())
 
-    def failure(self, kind):
+    def failure(self, kind: str) -> EffectFacts:
         with self.gate:
             if self.primary_effects is None:
                 self.primary_kind, self.primary_effects = kind, self.facts()
             return self.primary_effects
 
-    def note(self, kind):
+    def note(self, kind: str) -> None:
         with self.gate:
             if not self.completed and not self.revoked.is_set():
                 self.secondary.append(kind)
                 if self.parent is not None:
                     self.parent.note(kind)
 
-    def secondary_facts(self):
+    def secondary_facts(self) -> tuple[str, ...]:
         with self.gate:
             return self.sealed.secondary if self.sealed is not None else tuple(self.secondary)
 
-    def snapshot(self, kind=None):
+    def snapshot(self, kind: str | None = None) -> RequestFacts:
         with self.gate:
             contained = self.contained and all(child.contained for child in self.children)
             if self.sealed is not None:
@@ -118,27 +147,27 @@ class RequestAuthority:
             return RequestFacts(kind or self.primary_kind, self.operation_facts(), self.secondary_facts(),
                                 contained=contained)
 
-    def revocation_settled(self):
+    def revocation_settled(self) -> bool:
         with self.gate:
             return not self.revocation_in_progress and (self.parent is None or self.parent.revocation_settled())
 
-    def repair_settled(self):
+    def repair_settled(self) -> bool:
         with self.gate:
             return self.revocation_settled() and (
                 self.done.is_set() or self.revoked.is_set() and self.snapshot().contained)
 
-    def lifecycle_settled(self):
+    def lifecycle_settled(self) -> bool:
         with self.gate:
             return (self.done.is_set() and self.revocation_settled()
                     and all(child.lifecycle_settled() for child in self.children))
 
-    def complete(self):
+    def complete(self) -> None:
         self.sealed = self.snapshot()
         self.transport = None
         self.sockets = []
         self.completed = True
 
-    def attach(self, transport):
+    def attach(self, transport: _Transport) -> None:
         try:
             with self.gate:
                 self.check()
@@ -150,7 +179,7 @@ class RequestAuthority:
                 self.contained = False
             raise
 
-    def _shutdown(self):
+    def _shutdown(self) -> None:
         for raw in tuple(self.sockets):
             try:
                 raw.shutdown(socket.SHUT_RDWR)
@@ -167,7 +196,7 @@ class RequestAuthority:
                 self.contained = False
                 _log(logging.ERROR, 'Browser transport revocation failed', exc_info=True)
 
-    def own_socket(self, connection):
+    def own_socket(self, connection: socket.socket) -> None:
         try:
             with self.gate:
                 self.check()
@@ -179,7 +208,7 @@ class RequestAuthority:
                 self.contained = False
             raise
 
-    def begin_revocation(self):
+    def begin_revocation(self) -> "tuple[RequestAuthority, ...] | None":
         with self.gate:
             if self.completed or self.revoked.is_set():
                 return None
@@ -192,7 +221,7 @@ class RequestAuthority:
                 child.revoked.set()
             return (self, *children)
 
-    def finish_revocation(self, authorities):
+    def finish_revocation(self, authorities: "tuple[RequestAuthority, ...] | None") -> None:
         if authorities is None:
             return
         try:
@@ -207,10 +236,10 @@ class RequestAuthority:
             with self.gate:
                 self.revocation_in_progress = False
 
-    def revoke(self):
+    def revoke(self) -> None:
         self.finish_revocation(self.begin_revocation())
 
-    def feedback(self):
+    def feedback(self) -> "BrowserResult":
         facts = self.operation_facts()
         return {'status': 'incomplete', 'reason': 'Browser request deadline reached; access revoked, cancellation requested.',
                 'execution_started': facts.started, 'data': {
@@ -220,14 +249,14 @@ class RequestAuthority:
 
 
 class _RequestBrowser:
-    def __init__(self, browser, authority):
+    def __init__(self, browser: "Browser | _RequestBrowser", authority: RequestAuthority) -> None:
         self.settings, self.endpoint = browser.settings, browser.endpoint
         self.ready, self.failed = browser.ready, browser.failed
         self.generation, self.recovery = browser.generation, browser.recovery
         self.sandbox_status = browser.sandbox_status
         self.authority = authority
 
-    def verify_control(self):
+    def verify_control(self) -> None:
         from .control import discover
         from ._errors import OwnershipFailure
 
@@ -240,26 +269,26 @@ class _RequestBrowser:
             raise OwnershipFailure('Browser ownership verification failed.')
 
 class BrowserRequests:
-    def __init__(self, session):
+    def __init__(self, session: "BrowserSession") -> None:
         self.session = session
         self.lock = threading.RLock()
         self.settled = threading.Condition(self.lock)
-        self.monitor = None
-        self.crash_notice = None
-        self.active = None
-        self.idle = None
+        self.monitor: CrashMonitor | None = None
+        self.crash_notice: CrashNotice | None = None
+        self.active: RequestAuthority | None = None
+        self.idle: tuple[int, _Connection] | None = None
         self.closed = False
         self.use = BrowserUse.READY
         self.replacement_required = False
         self.repair_elapsed = 0.0
         self.remote_pending = False
-        self.remote_pending_since = None
-        self.abandoned = []
-        self.repair_pending = {}
-        self.unavailable_page = None
+        self.remote_pending_since: float | None = None
+        self.abandoned: list[RequestAuthority] = []
+        self.repair_pending: dict[RequestAuthority, float] = {}
+        self.unavailable_page: tuple[int, str] | None = None
         self.replacements_remaining = session._browser.settings['scout_recovery']['max_replacements']
 
-    def abandon(self, *, parent_tid):
+    def abandon(self, *, parent_tid: int) -> None:
         with self.lock:
             active = self.active
             if active is None or active.parent_tid != parent_tid:
@@ -268,7 +297,7 @@ class BrowserRequests:
         active.finish_revocation(authorities)
         self._finish(self.session, active, active.feedback())
 
-    def close(self):
+    def close(self) -> None:
         with self.lock:
             self.closed = True
             active = self.active
@@ -279,7 +308,7 @@ class BrowserRequests:
             self.monitor.stop()
         self.session.close()
 
-    def disconnect_idle(self, authority=None):
+    def disconnect_idle(self, authority: RequestAuthority | None = None) -> None:
         with self.lock:
             idle, self.idle = self.idle, None
         if idle is None:
@@ -306,7 +335,7 @@ class BrowserRequests:
         finally:
             cleanup.done.set()
 
-    def _borrow(self, private, authority):
+    def _borrow(self, private: "BrowserSession", authority: RequestAuthority) -> None:
         from ._cdp import _CDP
 
         with self.lock, authority.gate:
@@ -326,7 +355,7 @@ class BrowserRequests:
                 policy['observation_timeout'], policy['interaction_observation_timeout'], authority,
                 connection=connection)
 
-    def _settle_repairs(self):
+    def _settle_repairs(self) -> float:
         now = time.monotonic()
         for child, began in tuple(self.repair_pending.items()):
             if child.repair_settled():
@@ -336,7 +365,7 @@ class BrowserRequests:
             self.remote_pending_since = now
         return now
 
-    def _begin_repair(self, child):
+    def _begin_repair(self, child: RequestAuthority) -> None:
         with self.lock, child.gate:
             child.check()
             now = self._settle_repairs()
@@ -345,11 +374,11 @@ class BrowserRequests:
                 self.remote_pending_since = None
             self.repair_pending[child] = now
 
-    def _end_repair(self):
+    def _end_repair(self) -> None:
         with self.lock:
             self._settle_repairs()
 
-    def _remaining_repair(self):
+    def _remaining_repair(self) -> float:
         with self.lock:
             now = self._settle_repairs()
             spent = self.repair_elapsed + sum(now - began for began in self.repair_pending.values())
@@ -357,7 +386,7 @@ class BrowserRequests:
                 spent += now - self.remote_pending_since
             return max(0, self.session._browser.settings['scout_recovery']['max_repair_seconds'] - spent)
 
-    def _owner_budget(self, response, authority):
+    def _owner_budget(self, response: "OwnerResponse", authority: RequestAuthority) -> None:
         with self.lock, authority.gate:
             authority.check()
             budget = response.get('budget', {})
@@ -368,20 +397,21 @@ class BrowserRequests:
                 self.repair_elapsed += time.monotonic() - self.remote_pending_since
                 self.remote_pending_since = None
 
-    def _restart_available(self, private):
+    def _restart_available(self, private: "BrowserSession") -> bool:
         return (private._browser.recovery is not None
                 and not self.closed and private._permissions.get('restart') == 'allowed'
                 and private._browser.settings['scout_recovery']['strategy'] != 'reconnect'
                 and self.replacements_remaining > 0 and self._remaining_repair() > 0)
 
-    def _can_reuse(self, private, authority):
+    def _can_reuse(self, private: "BrowserSession", authority: RequestAuthority) -> bool:
         return (not authority.revoked.is_set() and authority.lifecycle_settled()
                 and not self.closed and self.use is BrowserUse.READY
                 and not self.replacement_required
                 and private._browser.generation == self.session._browser.generation
                 and private._cdp is not None and private._cdp.reusable)
 
-    def _accept_view(self, private, authority, result, effects):
+    def _accept_view(self, private: "BrowserSession", authority: RequestAuthority, result: "BrowserResult",
+                     effects: EffectFacts) -> EffectFacts:
         root = self.session
         if authority.generation < root._browser.generation:
             root._view = None
@@ -403,7 +433,8 @@ class BrowserRequests:
             root._view = private._view
         return effects
 
-    def _decision(self, private, authority, result):
+    def _decision(self, private: "BrowserSession", authority: RequestAuthority,
+                  result: "BrowserResult") -> "BrowserResult":
         failure = result['data'].get('failure', {})
         recovery = result['data'].get('recovery', {})
         facts = authority.snapshot(authority.primary_kind or failure.get('kind'))
@@ -418,7 +449,7 @@ class BrowserRequests:
         self.use = decision.browser_use
         if result['status'] == 'rejected' and not effects.commands and facts.kind is None and self.use is BrowserUse.READY and 'recovery' not in result['data']:
             return result
-        data = {**result['data'], 'operation': effects.public(),
+        data: BrowserData = {**result['data'], 'operation': effects.public(),
                 'triage': {**decision.public(restart_available=restart, closed=facts.closed),
                            'secondary_failures': list(facts.secondary)}}
         if decision.mission == 'stop':
@@ -435,7 +466,8 @@ class BrowserRequests:
                                    started=effects.started, data={'operation': data['operation'], 'triage': data['triage']})
         return {**result, 'data': data}
 
-    def _finish(self, private, authority, result, *, on_terminal=None):
+    def _finish(self, private: "BrowserSession", authority: RequestAuthority, result: "BrowserResult", *,
+                on_terminal: Callable[[], None] | None = None) -> "BrowserResult":
         with self.lock:
             if self.active is not authority:
                 return authority.feedback()
@@ -455,7 +487,7 @@ class BrowserRequests:
                 return authority.feedback()
             contained = authority.snapshot().contained
             self.use = BrowserUse.BLOCKED if contained else BrowserUse.UNCONTAINED
-            fallback = {'status': 'incomplete' if contained else 'fatal',
+            fallback: BrowserResult = {'status': 'incomplete' if contained else 'fatal',
                         'reason': 'Browser result unavailable; control disabled.',
                         'execution_started': authority.facts().started,
                         'data': {**result['data'], 'capture': {'state': 'unavailable'},
@@ -465,7 +497,7 @@ class BrowserRequests:
             on_terminal()
         return fallback
 
-    def _settle_lifecycle(self):
+    def _settle_lifecycle(self) -> None:
         completed = {previous for previous in self.abandoned if previous.lifecycle_settled()}
         owners = (*self.abandoned, *((self.active,) if self.active is not None else ()))
         if any(not owned.contained and owned.generation >= self.session._browser.generation
@@ -473,21 +505,23 @@ class BrowserRequests:
             self.use = BrowserUse.UNCONTAINED
         self.abandoned = [previous for previous in self.abandoned if previous not in completed]
 
-    def containment_failed(self):
+    def containment_failed(self) -> bool:
         with self.lock:
             self._settle_lifecycle()
             return self.use is BrowserUse.UNCONTAINED
 
-    def dispatch(self, proposal, *, call_id='', on_terminal=None):
+    def dispatch(self, proposal: object, *, call_id: str = '',
+                 on_terminal: Callable[[RequestAuthority | None], object] | None = None) -> "BrowserResult | None":
         root = self.session
         policy = root._browser.settings['browser']
         crash = isinstance(proposal, Crash)
         with self.lock:
             if crash:
+                monitor = cast(CrashMonitor, self.monitor)
                 if proposal.generation != root._browser.generation:
                     return
                 self.settled.wait_for(lambda: self.active is None or self.closed)
-                if (self.closed or self.monitor.control.check() != 'research'
+                if (self.closed or monitor.control.check() != 'research'
                         or (proposal.generation, proposal.target) != (root._browser.generation, root._selected)
                         or self.unavailable_page == (proposal.generation, proposal.target)
                         or self.use is not BrowserUse.READY or self.replacement_required or self.remote_pending):
@@ -510,7 +544,7 @@ class BrowserRequests:
         private = self._fork(root, authority)
 
         stop_sent = threading.Event()
-        def notify_stop():
+        def notify_stop() -> None:
             with self.lock:
                 accepted = self.active is authority and not stop_sent.is_set()
                 if accepted:
@@ -518,26 +552,30 @@ class BrowserRequests:
             if accepted and on_terminal is not None:
                 on_terminal(None)
 
-        def expire():
+        def expire() -> None:
             authority.revoke()
             if not authority.contained:
                 notify_stop()
 
-        def work():
-            result = None
+        def work() -> "BrowserResult":
+            result: BrowserResult | None = None
             with authority.lifecycle_lock:
                 authority.worker_tid = threading.get_ident()
             try:
                 authority.check()
+                pending: tuple[_PreparedRequest, None] | tuple[None, BrowserResult]
                 if self.use is BrowserUse.UNCONTAINED:
-                    prepared, result = None, private._result('fatal', 'Browser execution containment failed.')
+                    pending = None, private._result('fatal', 'Browser execution containment failed.')
                 elif crash:
-                    prepared, result = None, self._handle_crash(private, authority)
+                    pending = None, self._handle_crash(private, authority)
                 elif proposal is PAGE_OBSERVATION:
-                    prepared, result = None, self._observe_page(private, authority)
+                    pending = None, self._observe_page(private, authority)
                 else:
-                    prepared, result = private._prepare(proposal)
-                if result is None:
+                    pending = private._prepare(proposal)
+                if pending[1] is not None:
+                    result = pending[1]
+                else:
+                    prepared = pending[0]
                     action = prepared['action']
                     if self.use is not BrowserUse.READY and action not in {'restart', 'close'}:
                         result = private._result('rejected', 'Browser control unavailable. Request eligible owned restart or report partial findings.')
@@ -642,13 +680,13 @@ class BrowserRequests:
                 else:
                     result = bounded.value
                     if private._browser.generation != root._browser.generation:
-                        root._browser.accept_replacement(private._browser)
+                        root._owner.accept_replacement(cast(_RequestBrowser, private._browser))
                         self.replacement_required = False
                         self.use = BrowserUse.READY
                     root._refs, root._selected = private._refs, private._selected
                     root._page_cursor = private._page_cursor
                     if proposal is not PAGE_OBSERVATION:
-                        self.unavailable_page = ((root._browser.generation, root._selected)
+                        self.unavailable_page = ((root._browser.generation, root._target)
                             if result['data'].get('recovery', {}).get('kind') == 'page_unavailable' else None)
             result = self._finish(private, authority, result, on_terminal=notify_stop)
         except RequestRevoked:
@@ -666,7 +704,7 @@ class BrowserRequests:
                         self.abandoned.append(authority)
                     self._settle_lifecycle()
                     if self._can_reuse(private, authority):
-                        connection = private._cdp.release()
+                        connection = private._transport.release()
                         authority.complete()
                         private._cdp = None
                         self.idle = (root._browser.generation, connection)
@@ -685,13 +723,13 @@ class BrowserRequests:
                     if not self.closed and not authority.revoked.is_set() and not failed_at_detach:
                         if crash and result['status'] != 'success':
                             self.crash_notice = CrashNotice.after(result, self.crash_notice)
-                            self.monitor.control.accept(result)
+                            monitor.control.accept(result)
                             _log(logging.WARNING, 'Scout tab crash recovery: %s', self.crash_notice.message)
                         elif proposal is PAGE_OBSERVATION and self.crash_notice:
                             result['data']['crash_notice'] = self.crash_notice.message
                             self.crash_notice = None
             if discard is not None:
-                def discard_transport():
+                def discard_transport() -> None:
                     try:
                         authority.finish_revocation(discard)
                     except Exception:
@@ -720,7 +758,7 @@ class BrowserRequests:
                         'operational_failure': True}}}
         return result
 
-    def _handle_crash(self, private, authority):
+    def _handle_crash(self, private: "BrowserSession", authority: RequestAuthority) -> "BrowserResult":
         if authority.inherited_press:
             return private._result('incomplete', 'The tab crashed during a mouse hold. An owned restart is required.',
                                    data={'failure': {'kind': 'renderer_crash'}})
@@ -736,7 +774,7 @@ class BrowserRequests:
                                  data={'failure': {'kind': 'renderer_crash'}})
         return self._recover_page(private, authority, failed, 'crashed')
 
-    def _observe_page(self, private, authority):
+    def _observe_page(self, private: "BrowserSession", authority: RequestAuthority) -> "BrowserResult":
         if self.use is not BrowserUse.READY:
             return private._result('rejected', 'Selected page is unavailable.')
         if private._browser.recovery is not None:
@@ -760,7 +798,8 @@ class BrowserRequests:
             return private._result('incomplete', 'Selected page observation is unavailable.')
 
     @staticmethod
-    def _fork(root, authority, *, keep_refs=True):
+    def _fork(root: "BrowserSession", authority: RequestAuthority, *,
+              keep_refs: bool = True) -> "BrowserSession":
         private = copy(root)
         private._browser = _RequestBrowser(root._browser, authority)
         private._authority = authority
@@ -771,7 +810,8 @@ class BrowserRequests:
         private._terminal = False
         return private
 
-    def _renderer_check(self, private, authority, *, fresh=False):
+    def _renderer_check(self, private: "BrowserSession", authority: RequestAuthority, *,
+                        fresh: bool = False) -> RendererCheck:
         settings = private._browser.settings
         browser = settings['browser']
         timeout = min(settings['scout_recovery']['attempt_timeout'], self._remaining_repair(),
@@ -785,12 +825,12 @@ class BrowserRequests:
         child = RequestAuthority(authority.call_id + '-' + phase, parent=authority, phase=phase)
         candidate = self._fork(private, child, keep_refs=False)
 
-        def inspect():
+        def inspect() -> RendererCheck:
             with child.lifecycle_lock:
                 child.worker_tid = threading.get_ident()
             try:
                 candidate._connect(timeout=min(browser['command_timeout'], browser['capture_timeout'], timeout / 2))
-                return candidate._probe_tab() if fresh else candidate._read_renderer(candidate._selected)
+                return candidate._probe_tab() if fresh else candidate._read_renderer(candidate._target)
             finally:
                 child.phase = 'cleanup'
                 try:
@@ -822,11 +862,12 @@ class BrowserRequests:
             self._end_repair()
         return RendererCheck(RendererState.INCONCLUSIVE)
 
-    def _recover_page(self, private, authority, failed, issue):
+    def _recover_page(self, private: "BrowserSession", authority: RequestAuthority, failed: "BrowserResult",
+                      issue: str) -> "BrowserResult":
         if private._cdp is not None:
             private._cdp.abort()
             private._cdp = None
-        selected = private._selected
+        selected = private._target
         check = (RendererCheck(RendererState.UNRESPONSIVE, selected) if issue == 'crashed'
                  else self._renderer_check(private, authority))
         if check.state is RendererState.RESPONSIVE:
@@ -835,26 +876,28 @@ class BrowserRequests:
             check = self._renderer_check(private, authority, fresh=True)
             if check.state is RendererState.UNRESPONSIVE:
                 return self._replace_failed(private, authority, failed)
-        recovery = {'previous_target_id': selected, 'generation': private._browser.generation,
+        recovery: RecoveryDetails = {'previous_target_id': selected, 'generation': private._browser.generation,
                     'action_replayed': False, 'session_state_lost': False}
         if check.state is RendererState.FRESH:
             private._selected = check.target
             private._page_cursor = None
             private._refs = {ref: binding for ref, binding in private._refs.items() if binding.tab != selected}
-            recovery.update(kind='fresh_tab', target_id=check.target, refs_invalidated=True)
+            recovery.update(kind='fresh_tab', target_id=private._target, refs_invalidated=True)
             reason = ' Selected a verified blank tab. Other tabs remain open. Choose a destination. No action was replayed.'
         else:
             recovery.update(kind='page_unavailable')
             reason = ' Selected page unavailable. No action was replayed.'
             if check.state is RendererState.RESPONSIVE:
-                recovery['responsive_target_id'] = check.target
+                recovery['responsive_target_id'] = cast(str, check.target)
                 reason += ' Another tab is responsive. Use switch_tab to select it.'
-        return {**failed, 'reason': failed['reason'] + reason, 'data': {
-            **failed['data'], 'target_id': private._selected, 'recovery': recovery}}
+        return {**failed, 'reason': cast(str, failed['reason']) + reason, 'data': {
+            **failed['data'], 'target_id': private._target, 'recovery': recovery}}
 
-    def _repair(self, private, authority, failed):
+    def _repair(self, private: "BrowserSession", authority: RequestAuthority,
+                failed: "BrowserResult") -> "BrowserResult":
         policy = private._browser.settings['scout_recovery']
-        diagnostics = []
+        diagnostics: list[str] = []
+        data: BrowserData
         if private._cdp is not None:
             private._cdp.abort()
             private._cdp = None
@@ -868,9 +911,10 @@ class BrowserRequests:
                 authority.phase = 'reconnect'
                 child = RequestAuthority(authority.call_id + '-reconnect-' + str(attempt), parent=authority)
                 candidate = self._fork(private, child, keep_refs=False)
-                proof = {}
+                proof: _RepairProof = {}
 
-                def reconnect(child=child, candidate=candidate, proof=proof, attempt=attempt):
+                def reconnect(child: RequestAuthority = child, candidate: "BrowserSession" = candidate,
+                              proof: _RepairProof = proof, attempt: int = attempt) -> "_Repaired":
                     with child.lifecycle_lock:
                         child.worker_tid = threading.get_ident()
                     try:
@@ -879,19 +923,19 @@ class BrowserRequests:
                         candidate._connect(timeout=timeout)
                         tabs = candidate._tabs()
                         child.check()
-                        data = {**failed['data'], 'tabs': [dict(tab) for tab in tabs],
+                        data: BrowserData = {**failed['data'], 'tabs': [tab.copy() for tab in tabs],
                                 'recovery': {'kind': 'reconnected', 'reconnect_attempts': attempt + 1,
                                              'restart_attempts': 0, 'refs_invalidated': True,
                                              'session_state_lost': False, 'action_replayed': False},
                                 'capture': {'state': 'unavailable'}}
                         proof['data'] = data
-                        if any(tab['target_id'] == candidate._selected for tab in tabs):
+                        if any(tab['target_id'] == candidate._target for tab in tabs):
                             child.phase = 'recovery_observation'
-                            candidate._cdp.capture_deadline = time.monotonic() + \
+                            candidate._transport.capture_deadline = time.monotonic() + \
                                 candidate._browser.settings['browser']['capture_timeout']
                             try:
-                                snapshot = candidate._inspect_snapshot(candidate._selected)
-                                data = {**data, 'snapshot': snapshot, 'target_id': candidate._selected,
+                                snapshot = candidate._inspect_snapshot(candidate._target)
+                                data = {**data, 'snapshot': snapshot, 'target_id': candidate._target,
                                         'capture': {'state': 'fresh'}}
                             except (RequestRevoked, OwnershipFailure):
                                 raise
@@ -899,7 +943,7 @@ class BrowserRequests:
                                 child.note('capture_unavailable' if isinstance(error, (TimeoutError, ActionRejected, BrowserFailure)) else 'unknown')
                                 _log(logging.ERROR, 'Browser reconnected but capture unavailable', exc_info=True)
                         child.check()
-                        return data, dict(candidate._refs), candidate._selected
+                        return data, dict(candidate._refs), candidate._target
                     finally:
                         child.phase = 'cleanup'
                         try:
@@ -958,12 +1002,25 @@ class BrowserRequests:
             return self._owner_status(private, authority, failed=unavailable)
         return unavailable
 
-    def _owner_status(self, private, authority, *, purpose='request', failed=None):
+    @overload
+    def _owner_status(self, private: "BrowserSession", authority: RequestAuthority, *,
+                      purpose: Literal["request", "observation", "reconcile"] = 'request',
+                      failed: "BrowserResult") -> "BrowserResult": ...
+
+    @overload
+    def _owner_status(self, private: "BrowserSession", authority: RequestAuthority, *,
+                      purpose: Literal["request", "observation", "reconcile"] = 'request',
+                      failed: None = None) -> "BrowserResult | None": ...
+
+    def _owner_status(self, private: "BrowserSession", authority: RequestAuthority, *,
+                      purpose: Literal["request", "observation", "reconcile"] = 'request',
+                      failed: "BrowserResult | None" = None) -> "BrowserResult | None":
         browser = private._browser
         try:
             authority.phase = 'owner_status'
-            response = browser.recovery.request('status', browser.generation, authority,
-                                                browser.settings['scout_recovery']['attempt_timeout'])
+            owner = cast('RecoveryClient', browser.recovery)
+            response = owner.request('status', browser.generation, authority,
+                                     browser.settings['scout_recovery']['attempt_timeout'])
             self._owner_budget(response, authority)
             if response['status'] == 'unavailable':
                 unavailable = failed or private._result('incomplete', 'Owned browser unavailable.',
@@ -995,7 +1052,8 @@ class BrowserRequests:
             authority.note('ownership')
             return failed or private._result('incomplete', 'Browser owner or ownership verification failed.')
 
-    def _replace_failed(self, private, authority, failed, *, status=None):
+    def _replace_failed(self, private: "BrowserSession", authority: RequestAuthority, failed: "BrowserResult",
+                        *, status: "OwnerResponse | None" = None) -> "BrowserResult":
         try:
             repair = self._restart(private, authority, automatic=True, status=status)
         except (OwnershipFailure, ControlUnavailable, TimeoutError):
@@ -1004,10 +1062,12 @@ class BrowserRequests:
             repair = private._result('incomplete', 'Browser owner verification failed.')
         if repair['data'].get('recovery', {}).get('kind') != 'restarted':
             authority.note('control_lost')
-        data = {**failed['data'], **repair['data'], 'failure': failed['data']['failure']}
-        return {**failed, 'reason': failed['reason'] + ' ' + repair['reason'], 'data': data}
+        data: BrowserData = {**failed['data'], **repair['data'], 'failure': failed['data']['failure']}
+        return {**failed, 'reason': cast(str, failed['reason']) + ' ' + cast(str, repair['reason']), 'data': data}
 
-    def _restart(self, private, authority, *, owned=None, automatic=False, status=None):
+    def _restart(self, private: "BrowserSession", authority: RequestAuthority, *,
+                 owned: "OwnedEndpoint | None" = None, automatic: bool = False,
+                 status: "OwnerResponse | None" = None) -> "BrowserResult":
         policy = private._browser.settings['scout_recovery']
         healthy = self.use is BrowserUse.READY and not automatic
         expected_generation = private._browser.generation
@@ -1041,7 +1101,7 @@ class BrowserRequests:
                 data={**({} if healthy else {'failure': {'kind': 'control_lost'}}),
                       'recovery': {'kind': 'exhausted', 'restart_denied': True}})
         failures = []
-        proof = {}
+        proof: _RepairProof = {}
         for attempt in range(2 if automatic else policy['restart_attempts']):
             authority.check()
             if automatic and attempt:
@@ -1057,16 +1117,18 @@ class BrowserRequests:
             candidate = self._fork(private, child, keep_refs=False)
             proof = {}
 
-            def restart(child=child, candidate=candidate, proof=proof, attempt=attempt, owned=owned,
-                        expected_generation=expected_generation):
+            def restart(child: RequestAuthority = child, candidate: "BrowserSession" = candidate,
+                        proof: _RepairProof = proof, attempt: int = attempt,
+                        owned: "OwnedEndpoint | None" = owned,
+                        expected_generation: int = expected_generation) -> "_Repaired | None":
                 with child.lifecycle_lock:
                     child.worker_tid = threading.get_ident()
                 try:
                     child.phase = 'restart'
                     descriptor = owned
+                    recovery = cast("RecoveryClient", candidate._browser.recovery)
                     if descriptor is None and attempt:
-                        status = candidate._browser.recovery.request('status', expected_generation,
-                                                                    child, timeout)
+                        status = recovery.request('status', expected_generation, child, timeout)
                         if status['status'] == 'ready':
                             descriptor = status['owned']
                         elif status['status'] == 'unavailable':
@@ -1078,8 +1140,7 @@ class BrowserRequests:
                         with self.lock, child.gate:
                             child.check()
                             self.remote_pending = True
-                        response = candidate._browser.recovery.request('restart', expected_generation,
-                                                                        child, timeout)
+                        response = recovery.request('restart', expected_generation, child, timeout)
                         self._owner_budget(response, child)
                         if response['status'] != 'ready':
                             proof['owner'] = response
@@ -1093,24 +1154,24 @@ class BrowserRequests:
                     child.phase = 'sandbox'
                     verify_sandbox(candidate)
                     child.check()
-                    data = {'recovery': {'kind': 'restarted',
+                    data: BrowserData = {'recovery': {'kind': 'restarted',
                             'generation': descriptor.generation, 'reconnect_failures': [],
                             'restart_attempts': 1 if automatic else attempt + 1, 'refs_invalidated': True,
                             'session_state_lost': True, 'action_replayed': False},
                             'capture': {'state': 'unavailable'}}
                     proof['data'] = data
                     child.phase = 'recovery_observation'
-                    candidate._cdp.capture_deadline = time.monotonic() + candidate._browser.settings['browser']['capture_timeout']
+                    candidate._transport.capture_deadline = time.monotonic() + candidate._browser.settings['browser']['capture_timeout']
                     try:
-                        data = {**data, 'snapshot': candidate._inspect_snapshot(candidate._selected),
-                                'target_id': candidate._selected, 'capture': {'state': 'fresh'}}
+                        data = {**data, 'snapshot': candidate._inspect_snapshot(candidate._target),
+                                'target_id': candidate._target, 'capture': {'state': 'fresh'}}
                     except (RequestRevoked, OwnershipFailure):
                         raise
                     except Exception as error:
                         child.note('capture_unavailable' if isinstance(error, (TimeoutError, ActionRejected, BrowserFailure)) else 'unknown')
                         _log(logging.ERROR, 'Replacement browser capture unavailable', exc_info=True)
                     child.check()
-                    return data, dict(candidate._refs), candidate._selected
+                    return data, dict(candidate._refs), candidate._target
                 finally:
                     child.phase = 'cleanup'
                     try:
@@ -1133,7 +1194,7 @@ class BrowserRequests:
                     failures.append('TimeoutError')
                     if automatic or 'data' not in proof:
                         continue
-                    data, refs, selected = proof['data'], {}, candidate._selected
+                    data, refs, selected = proof['data'], {}, candidate._target
                 elif outcome.value is None:
                     response = proof['owner']
                     expected_generation = response['generation']

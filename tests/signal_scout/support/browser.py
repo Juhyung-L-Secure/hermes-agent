@@ -1,27 +1,37 @@
+from __future__ import annotations
 
 import ipaddress
 import json
-from pathlib import Path
-import shutil
-import subprocess
 import selectors
+import shutil
 import socket
+import subprocess
 import time
 import uuid
-import yaml
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import TYPE_CHECKING, TypeAlias
 
 import pytest
+import yaml
+
+if TYPE_CHECKING:
+    from tests.signal_scout.support.stack import ScoutStack
+
+    Counts: TypeAlias = dict[str, int]
+    ReadCounts: TypeAlias = Callable[[], Counts]
+    WebFixture: TypeAlias = tuple[ScoutStack, Callable[[dict[str, list[str]]], None], ReadCounts, Counts]
 
 BASE = '/tmp/scout-network-fixture'
 IMPORT = "import importlib; Browser = importlib.import_module('plugins.signal-scout.scout_runtime.browser.owner').Browser\nconfig = importlib.import_module('plugins.signal-scout.scout_runtime.settings').load_settings()\nimportlib.import_module('plugins.signal-scout.scout_runtime.runtime_logging').configure_logging('scout', config)\n"
 
 
-def docker(*args):
+def docker(*args: str) -> str:
     return subprocess.check_output(['docker', *args], text=True).strip()
 
 
 @pytest.fixture(scope='module')
-def fixture_web(scout_stack, tmp_path_factory):
+def fixture_web(scout_stack: ScoutStack, tmp_path_factory: pytest.TempPathFactory) -> Iterator[WebFixture]:
     environment = scout_stack.environment
     public4, public6 = environment.public4, environment.public6
     ranges = [ipaddress.ip_network(environment.public_subnet), ipaddress.ip_network(environment.public6_subnet)]
@@ -29,6 +39,7 @@ def fixture_web(scout_stack, tmp_path_factory):
     owner = uuid.uuid4().hex
     labels = {'io.signal-scout.fixture': owner}
     if environment.worker_id:
+        assert environment.engine_id is not None
         labels.update({'io.signal-scout.worker': environment.worker_id, 'io.signal-scout.engine': environment.engine_id})
     existing = json.loads(docker('network', 'inspect', *docker('network', 'ls', '-q').splitlines()))
     occupied = [item['Subnet'] for network in existing for item in (network['IPAM']['Config'] or [])
@@ -80,7 +91,7 @@ def fixture_web(scout_stack, tmp_path_factory):
         scout_stack.compose_command = compose + ['-f', str(override)]
         scout_stack.browser_compose_files = (*original_files, override)
         scout_stack.compose('up', '-d', '--force-recreate', '--wait', '--no-build', '--pull', 'never', 'proxy', 'firewall')
-        def records(value):
+        def records(value: dict[str, list[str]]) -> None:
             scout_stack.exec_proxy(f"from pathlib import Path; Path('{BASE}/records.json').write_text({json.dumps(value)!r})")
         for _ in range(50):
             if scout_stack.exec_proxy(f"from pathlib import Path; print(Path('{BASE}/ready').exists())") == 'True':
@@ -96,7 +107,7 @@ def fixture_web(scout_stack, tmp_path_factory):
                         pass
         """)
         time.sleep(0.2)
-        def counts():
+        def counts() -> Counts:
             return json.loads(scout_stack.exec_proxy(f"from pathlib import Path; print(Path('{BASE}/counts.json').read_text())"))
         baseline = counts()
         assert all(baseline.get(f'{address}:{port}', 0) > 0
@@ -151,7 +162,7 @@ def successful(gate,action,args=None):
 '''
 
 
-def assert_SR_002_background_http_websocket_cannot_control_cdp(fixture_web):
+def assert_SR_002_background_http_websocket_cannot_control_cdp(fixture_web: WebFixture) -> None:
     stack, _, counts, baseline = fixture_web
     code = IMPORT + """
 with Browser(config) as browser:
@@ -269,6 +280,7 @@ with Browser(config) as browser:
         command = run.compose + ['run', '--rm', '--no-deps', '-T', *env, '--entrypoint', 'python', 'scout', '-c', code]
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True) as process:
+            assert process.stdout is not None and process.stdin is not None and process.stderr is not None
             with selectors.DefaultSelector() as selector:
                 selector.register(process.stdout, selectors.EVENT_READ)
                 while True:
@@ -277,6 +289,7 @@ with Browser(config) as browser:
                     if not line:
                         break
                     assert line.strip() == 'counter'
+                    assert isinstance(run.container, str)
                     count = docker('exec', run.container, 'python3', '-c', "from pathlib import Path; rows=[s.split()[1:] for s in Path('/proc/net/snmp').read_text().splitlines() if s.startswith('Tcp:')]; print(dict(zip(*rows))['PassiveOpens'])")
                     process.stdin.write(count + '\n')
                     process.stdin.flush()
@@ -285,7 +298,7 @@ with Browser(config) as browser:
         assert counts()[key] == value
 
 
-def assert_SR_019_public_http_https_tls_and_forbidden_main_redirects(fixture_web):
+def assert_SR_019_public_http_https_tls_and_forbidden_main_redirects(fixture_web: WebFixture) -> None:
     stack, records, counts, baseline = fixture_web
     hosts = json.loads(stack.exec_proxy(f"from pathlib import Path; print(Path('{BASE}/records.json').read_text())"))
     hosts['example.com'] = sorted({a[4][0] for a in socket.getaddrinfo(
@@ -325,9 +338,10 @@ with Browser(config) as browser:
         assert actual[key] == value, f'Forbidden listener received connection: {key}'
 
 
-def assert_SR_001_native_chromium_sandbox_and_anonymous_identity(fixture_web):
+def assert_SR_001_native_chromium_sandbox_and_anonymous_identity(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:
+        assert isinstance(run.container, str)
         docker('exec', run.container, 'python3', '-c', """
 from pathlib import Path
 chromium = [p for p in Path('/proc').iterdir() if p.name.isdigit() and (p / 'comm').read_text().strip() == 'chrome']
@@ -346,7 +360,7 @@ with Browser(config) as browser:
     assert 'Seccomp-BPF sandbox\tYes' in result['sandbox']
 
 
-def assert_SR_004_SR_019_browser_direct_egress_and_unauthorized_control_denied(scout_stack):
+def assert_SR_004_SR_019_browser_direct_egress_and_unauthorized_control_denied(scout_stack: ScoutStack) -> None:
     with scout_stack.browser_run() as run:
         scout_stack.browser_probe(IMPORT + "with Browser(config) as browser: assert browser.command('eval','true')['result'] is True", run=run)
         scout_stack.exec_proxy("""
@@ -359,6 +373,7 @@ for target in [(scout_network['browser_address'],9222), (scout_network['browser_
     else:
         raise AssertionError('Unauthorized proxy source reached browser control')
 """)
+        assert isinstance(run.container, str)
         docker('exec', run.container, 'python3', '-c', "from scout_runtime.settings import load_settings; scout_network=load_settings()['scout_network']\n" + """
 import socket
 for target in [(scout_network['scout_address'],9223),(str(__import__('ipaddress').ip_network(scout_network['subnet'])[1]),80),('172.17.0.1',80),('192.168.1.1',80),

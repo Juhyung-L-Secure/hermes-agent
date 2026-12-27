@@ -1,5 +1,6 @@
 
 import asyncio
+from collections.abc import Mapping, Sequence
 import json
 import os
 from pathlib import Path
@@ -10,11 +11,12 @@ import sys
 import tempfile
 import time
 import traceback
+from typing import IO, Literal, TypedDict, cast
 
-from websockets.asyncio.client import connect
+from websockets.asyncio.client import ClientConnection, connect
 
 from .control import discover
-from ..settings import load_settings
+from ..settings import NetworkSettings, ScoutSettings, ViewportSettings, load_settings
 from .wayland import child_environment
 from ..process_output import Lines, ProcessOutput
 
@@ -22,7 +24,23 @@ CHROME = "/opt/scout/chrome-linux64/chrome"
 READY = Path("/tmp/browser-ready.json")
 
 
-def launch_args(profile, network, viewport, mode):
+class _ReadyBrowser(TypedDict):
+    pid: int
+    endpoint: str
+
+
+class _WindowTarget(TypedDict):
+    type: str
+    targetId: str
+
+
+class _WindowReply(TypedDict, total=False):
+    targetInfos: list[_WindowTarget]
+    windowId: int
+
+
+def launch_args(profile: str | Path, network: NetworkSettings, viewport: ViewportSettings,
+                mode: Literal["headless", "headed"]) -> list[str]:
     """Build a sandboxed launch with anonymous storage and mandatory proxy policy."""
     return [CHROME, f"--user-data-dir={profile}", *(["--headless=new"] if mode == "headless" else ["--ozone-platform=wayland", "--window-position=0,0"]), "--no-first-run",
             "--no-default-browser-check", "--disable-background-networking",
@@ -38,7 +56,7 @@ def launch_args(profile, network, viewport, mode):
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "about:blank"]
 
 
-def owns_control_socket(pid, port):
+def owns_control_socket(pid: int, port: int) -> bool:
     """Require the loopback listener inode among the newly launched child's FDs."""
     inodes = set()
     for fd in Path(f"/proc/{pid}/fd").iterdir():
@@ -53,7 +71,7 @@ def owns_control_socket(pid, port):
                if len(fields := line.split()) >= 10)
 
 
-def readiness(config):
+def readiness(config: ScoutSettings) -> _ReadyBrowser:
     """Recheck current child/listener/path before returning ephemeral launch metadata."""
     record = json.loads(READY.read_text())
     network = config["scout_network"]
@@ -66,11 +84,11 @@ def readiness(config):
     return record
 
 
-async def set_main_window(connection, config):
+async def set_main_window(connection: ClientConnection, config: ScoutSettings) -> None:
     """Set the initial page window to the configured content size."""
     sequence = 0
 
-    async def command(method, params=None):
+    async def command(method: str, params: Mapping[str, object] | None = None) -> _WindowReply:
         nonlocal sequence
         sequence += 1
         message = {"id": sequence, "method": method, "params": params or {}}
@@ -92,7 +110,8 @@ async def set_main_window(connection, config):
                   "width": viewport["width"], "height": viewport["height"]})
 
 
-async def _relay_copy(reader, writer, output, identifier, direction, cancellation):
+async def _relay_copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, output: ProcessOutput,
+                      identifier: int, direction: str, cancellation: Mapping[str, str]) -> None:
     try:
         while data := await reader.read(65536):
             writer.write(data)
@@ -105,14 +124,14 @@ async def _relay_copy(reader, writer, output, identifier, direction, cancellatio
         output.emit('relay', 'relay_error', 'WARNING', str(error), connection=identifier, direction=direction, error_type=type(error).__name__)
 
 
-async def _finish_relay(copies):
+async def _finish_relay(copies: Sequence[asyncio.Task[None]]) -> None:
     for copy in copies:
         if not copy.done():
             copy.cancel()
     await asyncio.gather(*copies, return_exceptions=True)
 
 
-async def run_child(config):
+async def run_child(config: ScoutSettings) -> int:
     """Publish only verified owned Chromium; child exit closes its relay."""
     network, bounds = config["scout_network"], config["scout_lifecycle"]
     child, server = None, None
@@ -138,12 +157,12 @@ async def run_child(config):
             loop = asyncio.get_running_loop()
             output.emit('chromium', 'child_start', pid=child.pid)
 
-            async def drain(pipe, component):
+            async def drain(pipe: IO[bytes], component: str) -> None:
                 reader = asyncio.StreamReader(limit=8192)
                 transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), pipe)
                 transports.append(transport)
                 lines = Lines(output.limit)
-                def emit(line):
+                def emit(line: bytes | None) -> None:
                     if line is None:
                         output.emit('launcher', 'diagnostic_loss', 'WARNING', 'Oversized browser diagnostic line dropped.')
                     else:
@@ -157,9 +176,10 @@ async def run_child(config):
                 finally:
                     transport.close()
 
-            drains = [asyncio.create_task(drain(child.stdout, 'stdout')), asyncio.create_task(drain(child.stderr, 'stderr'))]
+            drains = [asyncio.create_task(drain(cast(IO[bytes], child.stdout), 'stdout')),
+                      asyncio.create_task(drain(cast(IO[bytes], child.stderr), 'stderr'))]
 
-            def received(sig):
+            def received(sig: signal.Signals) -> None:
                 nonlocal shutdown_reason
                 output.emit('launcher', 'signal_received', received_signal=int(sig))
                 if child.poll() is None:
@@ -179,7 +199,7 @@ async def run_child(config):
                                close_timeout=bounds["control_connect_timeout"], ping_interval=None) as startup:
                 await set_main_window(startup, config)
 
-            async def accept(reader, writer):
+            async def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
                 nonlocal connection_id
                 connection_id += 1
                 identifier = connection_id
@@ -255,7 +275,7 @@ async def run_child(config):
             output.close(bounds['shutdown_timeout'])
 
 
-def main():
+def main() -> int:
     """Start one child, or report its current control endpoint to the host."""
     os.umask(0o077)
     config = load_settings()

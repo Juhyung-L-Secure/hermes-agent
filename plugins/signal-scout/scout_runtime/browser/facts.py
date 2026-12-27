@@ -1,5 +1,7 @@
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from enum import StrEnum
+from typing import TypedDict, cast
 
 
 class Intent(StrEnum):
@@ -35,7 +37,7 @@ _MUTATE_COMMANDS = frozenset({'Target.activateTarget', 'Target.createTarget', 'T
                               'DOM.scrollIntoViewIfNeeded', 'Input.insertText'})
 
 
-def command_intent(method, params):
+def command_intent(method: str, params: Mapping[str, object]) -> Intent:
     if method in _READ_COMMANDS:
         return Intent.READ
     if method in _MUTATE_COMMANDS:
@@ -51,6 +53,33 @@ def command_intent(method, params):
     return Intent.UNKNOWN
 
 
+class PublicCommand(TypedDict):
+    id: int
+    method: str
+    intent: Intent
+    phase: str
+    sent: bool
+    response_received: bool
+    response_valid: bool
+    acknowledged: bool
+    send_started: bool
+
+
+class _NoCommand(TypedDict):
+    pass
+
+
+class PublicEffects(TypedDict):
+    phase: str
+    command: PublicCommand | _NoCommand
+    commands: list[PublicCommand]
+    action_acknowledged: bool
+    effect_commands_sent: int
+    effect_commands_acknowledged: int
+    remote_effects: str
+    unresolved_input: bool
+
+
 @dataclass(frozen=True)
 class CommandTicket:
     id: int
@@ -62,8 +91,8 @@ class CommandTicket:
     response_valid: bool = False
     acknowledged: bool = False
 
-    def public(self):
-        return {**asdict(self), 'send_started': True}
+    def public(self) -> PublicCommand:
+        return cast(PublicCommand, {**asdict(self), 'send_started': True})
 
 
 @dataclass(frozen=True)
@@ -76,11 +105,11 @@ class EffectFacts:
     continued_press: bool = False
 
     @property
-    def mutations(self):
+    def mutations(self) -> tuple[CommandTicket, ...]:
         return tuple(ticket for ticket in self.commands if ticket.intent is not Intent.READ)
 
     @property
-    def unresolved_input(self):
+    def unresolved_input(self) -> bool:
         pressed = {'Input.dispatchMouseEvent': int(self.inherited_press)}
         for ticket in self.mutations:
             if ticket.intent is Intent.PRESS:
@@ -91,7 +120,7 @@ class EffectFacts:
             pressed['Input.dispatchMouseEvent'] -= 1
         return any(pressed.values())
 
-    def public(self):
+    def public(self) -> PublicEffects:
         mutations = self.mutations
         certainty = ('acknowledged' if self.action_acknowledged else
                      'unknown' if mutations else 'not_started')

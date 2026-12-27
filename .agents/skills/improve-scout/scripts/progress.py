@@ -7,9 +7,11 @@ import json
 import os
 import sys
 import tempfile
+from collections.abc import Sequence
 from contextlib import redirect_stdout
 from pathlib import Path
 from time import time
+from typing import Literal, NotRequired, TypedDict, TypeGuard, cast
 
 import budget
 import trial
@@ -26,41 +28,149 @@ class Rejected(ValueError):
     pass
 
 
-def text(value):
-    return isinstance(value, str) and value.strip() and "\0" not in value
+class Benchmark(TypedDict):
+    mission: str
+    success_criteria: dict[str, str]
 
 
-def read_benchmarks(choices):
-    benchmarks = {}
+class Plan(TypedDict):
+    mode: Literal["goal", "pilot", "duration"]
+    environment: str
+    worker_id: str | None
+    started_at: int
+    deadline: int | None
+    benchmarks: dict[str, Benchmark]
+    order: NotRequired[list[str]]
+    max_trials: int | None
+    attempts: int
+    live_seconds: int | None
+    rounds: int | None
+
+
+class Remaining(TypedDict):
+    seconds: int | None
+    trials: int | None
+    live_seconds: int | None
+
+
+Verdict = Literal["pass", "fail", "unverified"]
+
+
+class Grade(TypedDict):
+    verdict: Verdict
+    evidence: str
+    cause: NotRequired[str]
+
+
+class Execution(trial.TrialResult):
+    evidence_sha256: str
+    mission_id: object
+    revision: str | None
+    success: bool
+
+
+class Trial(TypedDict):
+    id: str
+    seconds: int
+    benchmark: str
+    repair: str | None
+    execution: NotRequired[Execution]
+    grades: NotRequired[dict[str, Grade]]
+    verdict: NotRequired[Verdict]
+
+
+class Repair(TypedDict):
+    id: str
+    issue: str
+    after_trial: int
+    outcome: NotRequired[Literal["verified", "failed", "unverified"]]
+    evidence: NotRequired[str]
+    trial: NotRequired[str | None]
+
+
+class Comparison(TypedDict):
+    trial: str
+    previous: str | None
+    comparison: str
+    repairs: list[str]
+    changes: dict[str, dict[str, Verdict]]
+    failed: list[str]
+    unverified: list[str]
+
+
+class Round(TypedDict):
+    revision: str | None
+    trials: dict[str, str]
+    remaining: list[str]
+    status: str
+    misses: list[str]
+    pending: NotRequired[str]
+
+
+class RepairCandidate(TypedDict):
+    cause: str
+    cases: list[str]
+    trials: dict[str, list[str]]
+
+
+class Replay(TypedDict, total=False):
+    rounds: list[Round]
+    rounds_passed: int
+    next_benchmark: str
+    criterion_history: dict[str, list[Comparison]]
+    repair_candidates: list[RepairCandidate]
+
+
+class Run(Replay):
+    plan: Plan
+    budget: budget.Budget
+    trials: list[Trial]
+    repairs: list[Repair]
+    remaining: NotRequired[Remaining]
+    stop_reason: NotRequired[str | None]
+    phase: NotRequired[Literal["running", "stopped", "review", "repairing", "ready"]]
+
+
+def text(value: object) -> TypeGuard[str]:
+    return isinstance(value, str) and bool(value.strip()) and "\0" not in value
+
+
+def read_benchmarks(choices: Sequence[str]) -> dict[str, Benchmark]:
+    benchmarks: dict[str, Benchmark] = {}
     for choice in choices:
         path = BENCHMARKS / f"{choice}.json" if choice in DEFAULTS else Path(choice)
         definition = trial.document(path)
         criteria = definition.get("success_criteria")
         name = definition.get("name")
-        if (not text(name) or not text(definition.get("mission")) or name in benchmarks
+        mission = definition.get("mission")
+        if (not text(name) or not text(mission) or name in benchmarks
                 or not isinstance(criteria, dict) or not criteria or COMMON.intersection(criteria)
                 or not all(text(key) and text(value) for key, value in criteria.items())):
             raise Rejected("Expected distinct benchmark names, public missions and named success criteria.")
-        benchmarks[name] = {"mission": definition["mission"], "success_criteria": criteria}
+        benchmarks[name] = {"mission": mission, "success_criteria": criteria}
     return benchmarks
 
 
-def read_grades(path, criteria, evidence_sha256):
-    review = trial.document(path)
-    if review.get("evidence_sha256") != evidence_sha256:
-        raise Rejected("Use this trial's execution.evidence_sha256 in the review file.")
-    grades = trial.mapping(review.get("grades"))
-    if set(grades) != COMMON.union(criteria) or any(
+def valid_grades(grades: dict[str, object]) -> TypeGuard[dict[str, Grade]]:
+    return not any(
         not isinstance(grade, dict) or grade.get("verdict") not in ("pass", "fail", "unverified")
         or not text(grade.get("evidence"))
         or ("cause" in grade and (grade["verdict"] != "fail" or not text(grade["cause"])))
         for grade in grades.values()
-    ):
+    )
+
+
+def read_grades(path: Path, criteria: dict[str, str], evidence_sha256: str) -> dict[str, Grade]:
+    review = trial.document(path)
+    if review.get("evidence_sha256") != evidence_sha256:
+        raise Rejected("Use this trial's execution.evidence_sha256 in the review file.")
+    grades = trial.mapping(review.get("grades"))
+    if set(grades) != COMMON.union(criteria) or not valid_grades(grades):
         raise Rejected("Give each criterion a verdict and evidence. Only failures may include a nonempty cause.")
     return grades
 
 
-def create(args):
+def create(args: argparse.Namespace) -> Run:
     goal = args.mode == "goal"
     if args.mode == "duration" and not args.seconds:
         raise Rejected("Duration mode requires --seconds.")
@@ -74,7 +184,7 @@ def create(args):
     environment = args.environment.resolve()
     _, worker, _ = trial.load_runtime(environment)
     start = int(time())
-    plan = {
+    plan: Plan = {
         "mode": args.mode, "environment": str(environment), "worker_id": worker.worker_id,
         "started_at": start, "deadline": start + duration if duration else None,
         "benchmarks": benchmarks, "order": list(benchmarks),
@@ -84,9 +194,10 @@ def create(args):
     return {"plan": plan, "budget": subscription, "trials": [], "repairs": []}
 
 
-def remaining(run, now):
+def remaining(run: Run, now: int) -> Remaining:
     plan = run["plan"]
-    deadline, launches, live = plan["deadline"], plan["max_trials"], plan["live_seconds"]
+    deadline, launches = plan["deadline"], plan["max_trials"]
+    live: float | None = plan["live_seconds"]
     if None in (deadline, launches, live) and not (plan["mode"] == "goal" and run["budget"]):
         raise Rejected("Missing run limits require a subscription budget in goal mode.")
     if live is not None:
@@ -100,9 +211,9 @@ def remaining(run, now):
     }
 
 
-def comparison(item, previous, repairs):
+def comparison(item: Trial, previous: tuple[Trial, int] | None, repairs: list[str]) -> Comparison:
     grades = item["grades"]
-    result = {
+    result: Comparison = {
         "trial": item["id"], "previous": None, "comparison": "first result", "repairs": [], "changes": {},
         "failed": [key for key, grade in grades.items() if grade["verdict"] == "fail"],
         "unverified": [key for key, grade in grades.items() if grade["verdict"] == "unverified"],
@@ -123,18 +234,19 @@ def comparison(item, previous, repairs):
     return result
 
 
-def replay(run):
+def replay(run: Run) -> Replay:
     plan = run["plan"]
     order = plan.get("order") or list(plan["benchmarks"])
-    boundaries = {}
+    boundaries: dict[int, list[str]] = {}
     for repair in run["repairs"]:
         boundaries.setdefault(repair["after_trial"], []).append(repair["id"])
-    repairs = []
-    rounds = []
-    history = {}
-    previous = {}
-    candidates = {}
-    current = revision = None
+    repairs: list[str] = []
+    rounds: list[Round] = []
+    history: dict[str, list[Comparison]] = {}
+    previous: dict[str, tuple[Trial, int]] = {}
+    candidates: dict[str, RepairCandidate] = {}
+    current: Round | None = None
+    revision = None
     streak = 0
 
     for index, item in enumerate([*run["trials"], None]):
@@ -166,6 +278,7 @@ def replay(run):
             current["pending"] = item["id"]
             break
 
+        execution = item["execution"]
         current["trials"][name] = item["id"]
         current["remaining"].remove(name)
         if item["verdict"] != "pass" or not execution["success"] or not revision:
@@ -195,23 +308,23 @@ def replay(run):
     }
 
 
-def pending_trial(run):
+def pending_trial(run: Run) -> Trial | None:
     if run["trials"] and "grades" not in run["trials"][-1]:
         return run["trials"][-1]
 
 
-def active_repair(run):
+def active_repair(run: Run) -> Repair | None:
     if run["repairs"] and "outcome" not in run["repairs"][-1]:
         return run["repairs"][-1]
 
 
-def refresh(directory, run):
+def refresh(directory: Path, run: Run) -> None:
     plan = run["plan"]
     pending = pending_trial(run)
     repair = active_repair(run)
-    run.update(replay(run))
+    run.update(**replay(run))
     left = run["remaining"] = remaining(run, int(time()))
-    reason = run.get("stop_reason") or trial.document(directory / "stop.json").get("reason")
+    reason = run.get("stop_reason") or cast(str | None, trial.document(directory / "stop.json").get("reason"))
     if not reason:
         if left["seconds"] == 0:
             reason = "deadline"
@@ -235,29 +348,29 @@ def refresh(directory, run):
         run["phase"] = "repairing" if repair else "ready"
 
 
-def save(directory, run):
+def save(directory: Path, run: Run) -> None:
     refresh(directory, run)
     publish(directory / "run.json", run)
 
 
-def sample(directory, run):
+def sample(directory: Path, run: Run) -> str | None:
     reason = budget.check(run["budget"], Path(run["plan"]["environment"]))
     run["stop_reason"] = run.get("stop_reason") or reason
     save(directory, run)
     return run["stop_reason"]
 
 
-def digest(value):
+def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def evidence_digest(out):
+def evidence_digest(out: Path) -> str:
     files = ("receipt.json", "request.txt", "mission.exit", "mission.stderr", "report.json", "answer.md")
     return digest("".join(digest(trial.read(out / name)) for name in files))
 
 
-def read_run(path):
-    run = json.loads(path.read_text())
+def read_run(path: Path) -> Run:
+    run: Run = json.loads(path.read_text())
     for item in run["trials"]:
         evidence = item.get("execution")
         if evidence and evidence["outcome"] == "unknown" and not evidence.get("gaps"):
@@ -276,30 +389,34 @@ def read_run(path):
     return run
 
 
-def reconcile(directory, run, code=None):
+def reconcile(directory: Path, run: Run, code: int | None = None) -> None:
     item = pending_trial(run)
+    assert item is not None
     out = directory / item["id"]
     receipt = trial.document(out / "receipt.json")
     summary = trial.analyze(out) if out.is_dir() else {}
     plan = run["plan"]
     mission = plan["benchmarks"][item["benchmark"]]["mission"]
     identifier = receipt.get("mission_id")
-    result = {key: summary.get(key) for key in (
-        "outcome", "stop_reason", "exit_code", "cancellation", "trial_elapsed_seconds", "cleanup",
-        "browser_results", "screenshot_commands", "completion_review",
+    version = {key: receipt.get(key) for key in (
+        "git_head", "tracked_diff_sha256", "settings_sha256", "images", "host_source_sha256",
     )}
-    result["evidence_sha256"] = evidence_digest(out)
-    result["mission_id"] = identifier
-    gaps = result["gaps"] = summary.get("gaps", ["trial_directory"])
+    gaps = summary.get("gaps", ["trial_directory"])
+    result: Execution = {
+        "outcome": summary.get("outcome"), "stop_reason": summary.get("stop_reason"),
+        "exit_code": summary.get("exit_code"), "cancellation": summary.get("cancellation"),
+        "trial_elapsed_seconds": summary.get("trial_elapsed_seconds"), "cleanup": summary.get("cleanup"),
+        "browser_results": summary.get("browser_results"), "screenshot_commands": summary.get("screenshot_commands"),
+        "completion_review": summary.get("completion_review"), "evidence_sha256": evidence_digest(out),
+        "mission_id": identifier, "gaps": gaps,
+        "revision": digest(json.dumps(version, sort_keys=True)) if all(version.values()) else None,
+        "success": False,
+    }
     if (receipt.get("worker_id") != plan["worker_id"] or receipt.get("request_sha256") != digest(mission)
             or "unmatched_receipt" in gaps):
         if "unmatched_receipt" not in gaps:
             gaps.append("unmatched_receipt")
         result.update(cleanup="unknown", trial_elapsed_seconds=None)
-    version = {key: receipt.get(key) for key in (
-        "git_head", "tracked_diff_sha256", "settings_sha256", "images", "host_source_sha256",
-    )}
-    result["revision"] = digest(json.dumps(version, sort_keys=True)) if all(version.values()) else None
     if not result["revision"]:
         gaps.append("revision")
     if not identifier:
@@ -331,10 +448,10 @@ def reconcile(directory, run, code=None):
         run["stop_reason"] = run["stop_reason"] or "trial evidence incomplete"
 
 
-def launch(directory, run, args):
+def launch(directory: Path, run: Run, args: argparse.Namespace) -> int:
     stop = directory / "stop.json"
 
-    def monitor():
+    def monitor() -> str | None:
         if stop.exists():
             return "operator stop"
         reason = sample(directory, run)
@@ -348,8 +465,8 @@ def launch(directory, run, args):
     seconds = min(value for value in (args.seconds, left["seconds"], left["live_seconds"]) if value is not None)
     if not seconds or left["trials"] == 0:
         raise Rejected("No live trial allowance remains.")
-    item = {"id": f"T{len(run['trials']) + 1}", "seconds": seconds, "benchmark": name,
-            "repair": repair["id"] if repair else None}
+    item: Trial = {"id": f"T{len(run['trials']) + 1}", "seconds": seconds, "benchmark": name,
+                   "repair": repair["id"] if repair else None}
     run["trials"].append(item)
     save(directory, run)
     if run["stop_reason"]:
@@ -376,7 +493,7 @@ def launch(directory, run, args):
     return code
 
 
-def review(directory, run, args):
+def review(directory: Path, run: Run, args: argparse.Namespace) -> None:
     item = next((t for t in run["trials"] if t["id"] == args.id), None)
     if not item or "execution" not in item:
         raise Rejected("Review requires a finished trial. Resume interrupted work first.")
@@ -397,7 +514,7 @@ def review(directory, run, args):
         item["verdict"] = "pass" if verdicts == {"pass"} else "unverified"
 
 
-def finish_repair(run, args):
+def finish_repair(run: Run, args: argparse.Namespace) -> None:
     repair = active_repair(run)
     if not repair or repair["id"] != args.id or pending_trial(run) or not text(args.evidence):
         raise Rejected("Finish the active attempt with evidence after reviewing all trials.")
@@ -409,7 +526,7 @@ def finish_repair(run, args):
     repair.update(outcome=args.outcome, evidence=args.evidence, trial=args.trial)
 
 
-def advance(directory, run, args):
+def advance(directory: Path, run: Run, args: argparse.Namespace) -> int:
     action = args.action
     if action == "review":
         review(directory, run, args)
@@ -452,7 +569,7 @@ def advance(directory, run, args):
     return 0
 
 
-def execute(args):
+def execute(args: argparse.Namespace) -> tuple[Run, int]:
     directory = args.run.resolve()
     path = directory / "run.json"
     if args.action == "start":
@@ -481,18 +598,18 @@ def execute(args):
         return run, code
 
 
-def positive(value):
+def positive(value: str) -> int:
     number = int(value)
     if number < 1:
         raise argparse.ArgumentTypeError("Expected a positive integer.")
     return number
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
 
-    def command(action):
+    def command(action: str) -> argparse.ArgumentParser:
         sub = commands.add_parser(action)
         sub.add_argument("run", type=Path)
         return sub

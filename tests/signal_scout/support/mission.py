@@ -1,23 +1,34 @@
+from __future__ import annotations
+
 import base64
 import json
 import os
-from pathlib import Path
 import selectors
 import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Iterator
+from pathlib import Path
+from subprocess import CompletedProcess, Popen
+from typing import TYPE_CHECKING, TypeAlias
 
 import pytest
 
 from tests.signal_scout.support.stack import lifecycle
+
+if TYPE_CHECKING:
+    from tests.signal_scout.support.browser import Counts, ReadCounts, WebFixture
+    from tests.signal_scout.support.stack import Project, ScoutStack
+
+    CliStack: TypeAlias = tuple[ScoutStack, list[str], ReadCounts, Counts]
 
 ROOT = Path(__file__).resolve().parents[3]
 CLI = ROOT / "docker/signal-scout/mission_run.py"
 
 
 @pytest.fixture(scope="module")
-def cli_images(tmp_path_factory, scout_stack):
+def cli_images(tmp_path_factory: pytest.TempPathFactory, scout_stack: ScoutStack) -> Iterator[Path]:
     directory = tmp_path_factory.mktemp("scout-cli-inference")
     owner = uuid.uuid4().hex
     prefix = "scout-cli-fixture-" + owner
@@ -56,7 +67,7 @@ def cli_images(tmp_path_factory, scout_stack):
 
 
 @pytest.fixture(scope="module")
-def cli_stack(cli_images, fixture_web):
+def cli_stack(cli_images: Path, fixture_web: WebFixture) -> CliStack:
     stack, _, counts, baseline = fixture_web
     command = [sys.executable, str(CLI)]
     for path in (*stack.browser_compose_files, cli_images):
@@ -65,17 +76,17 @@ def cli_stack(cli_images, fixture_web):
     return stack, command, counts, baseline
 
 
-def assert_clean(stack):
+def assert_clean(stack: Project) -> None:
     for service in ("scout", "browser"):
         assert lifecycle.checked(["docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=" + stack.project + "",
             "--filter", "label=com.docker.compose.service=" + service]) == ""
 
 
-def helper_state(stack):
+def helper_state(stack: ScoutStack) -> set[str]:
     return set(stack.compose("ps", "--services", "--status", "running").splitlines()) & {"proxy", "firewall"}
 
 
-def browser_runs(stack):
+def browser_runs(stack: ScoutStack) -> set[str]:
     return set(json.loads(stack.exec_proxy(r"""
 import json,re
 from pathlib import Path
@@ -84,26 +95,27 @@ print(json.dumps(sorted({match for path in Path('/var/log/scout').glob('browser.
 """)))
 
 
-def receipt(directory, result):
+def receipt(directory: Path, result: CompletedProcess[str]) -> None:
     (directory / "stdout.txt").write_text(result.stdout)
     (directory / "stderr.txt").write_text(result.stderr)
     (directory / "exit.txt").write_text(str(result.returncode) + "\n")
 
 
-def wait_for_text(child, text, prefix="", *, timeout=60):
+def wait_for_text(child: Popen[str], text: str, prefix: str = "", *, timeout: float = 60) -> str:
     selector = selectors.DefaultSelector()
+    assert child.stderr is not None
     selector.register(child.stderr, selectors.EVENT_READ)
     lines = [prefix]
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         assert child.poll() is None, "Mission exited before expected progress\n" + "".join(lines)
         for key, _ in selector.select(timeout=0.2):
-            lines.append(os.read(key.fileobj.fileno(), 65536).decode(errors="replace"))
+            lines.append(os.read(key.fd, 65536).decode(errors="replace"))
             if text in "".join(lines):
                 selector.close()
                 return "".join(lines)
     raise AssertionError("Mission never reached expected progress\n" + "".join(lines))
 
 
-def wait_pending(child, *, timeout=60):
+def wait_pending(child: Popen[str], *, timeout: float = 60) -> str:
     return wait_for_text(child, "Scout model working (step 1).", timeout=timeout)

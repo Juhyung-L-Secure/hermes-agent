@@ -1,3 +1,20 @@
+# Check types throughout Scout
+
+Developers should be able to read a signature and know what they can pass and what comes back. For example, `decide(facts: RequestFacts, previous: BrowserUse) -> TriageDecision` keeps the existing decision order and public result. A mistaken call with swapped arguments should fail a static check. The user requested stricter typing. I chose to include Scout tests and development tools as well as the plugin and Docker scripts.
+
+## Scope and decisions
+
+- Follow [IN_002](plugins/signal-scout/specs.json) for the local developer check. Preserve BT_001 through BT_007, the [browser contracts](plugins/signal-scout/browser_tools/specs.json), [mission contracts](plugins/signal-scout/missions/specs.json), [security contracts](plugins/signal-scout/security/specs.json), [reports](plugins/signal-scout/reporting/specs.json) and [improvement workflow](.agents/skills/improve-scout/specs.json). Keep the Hermes source, public commands, data on the wire, error handling, test scenarios and credentials unchanged.
+- Use the repository's pinned Ruff annotation rules and ty checker. Keep Python 3.11 compatibility. Infer local variables where their types are clear. Type every function's parameters and return, including private helpers and test fixtures. Python supplies the receiver type for ordinary instance and class methods.
+- Use existing domain classes, precise collection elements, callback signatures and typed records beside their producers. Keep dynamic input at the edge. Use type-only imports to avoid runtime cycles. Preserve import-time behavior for isolated Docker modules and dynamically loaded dataclasses. Avoid blanket suppressions, pervasive dynamic types or validation added only for the checker.
+
+## Order and proof
+
+1. Record the baseline. Run the triage and mission tests. Confirm that the proposed type check detects missing signatures and a caller passing the wrong domain object. Check the tool against a working import and a broken one.
+2. Type the browser facts, commands, action results and recovery paths. In parallel, type mission, reporting and provider boundaries, and migrate test fixtures and callers. Split work by file ownership. Keep test discovery and assertions intact.
+3. Type host commands and verification tooling. Check dynamic imports using the same names Scout uses. Run each check over all Scout sources, including new files.
+4. Review the combined diff and compare test results with the baseline. Run the Scout test runner and targeted offline Docker checks with the assigned worker. Check spec links separately. Investigate any new failure before declaring completion.
+
 # Use viewport screenshots for mouse input
 
 Scout needs to operate visible controls such as a drawing surface that have no useful element reference. The user wants these six actions grouped as vision actions and requires a screenshot first. Keep the existing browser tool, reference clicks, keyboard, scroll, screenshot and compact snapshot intact. No new browser service, model call, site-specific behavior or Hermes core change is needed.

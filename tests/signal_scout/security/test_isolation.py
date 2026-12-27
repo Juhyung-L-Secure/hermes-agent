@@ -1,9 +1,9 @@
+from __future__ import annotations
 
 import importlib
 import json
 import os
 import re
-from pathlib import Path
 import selectors
 import socket
 import subprocess
@@ -11,11 +11,16 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 import yaml
 
 from tests.signal_scout.support.stack import lifecycle
+
+if TYPE_CHECKING:
+    from tests.signal_scout.support.stack import ScoutStack
 
 control = importlib.import_module('plugins.signal-scout.scout_runtime.browser.control')
 chromium = importlib.import_module('plugins.signal-scout.scout_runtime.browser.chromium')
@@ -23,11 +28,11 @@ ROOT = Path(__file__).resolve().parents[3]
 IMPORT = "import importlib; Browser = importlib.import_module('plugins.signal-scout.scout_runtime.browser.owner').Browser\nconfig = importlib.import_module('plugins.signal-scout.scout_runtime.settings').load_settings()\nimportlib.import_module('plugins.signal-scout.scout_runtime.runtime_logging').configure_logging('scout', config)\n"
 
 
-def docker(*args):
+def docker(*args: str) -> str:
     return subprocess.check_output(['docker', *args], text=True, timeout=60).strip()
 
 
-def test_SR_004_endpoint_and_discovery_reject_redirects_wrong_hosts_and_paths():
+def test_SR_004_endpoint_and_discovery_reject_redirects_wrong_hosts_and_paths() -> None:
     endpoint = 'ws://172.30.242.4:9223/devtools/browser/01234567-89ab-cdef-0123-456789abcdef'
     assert control.validate_endpoint(endpoint, '172.30.242.4', 9223) == endpoint
     for invalid in (endpoint.replace('172.30.242.4', '127.0.0.1'), endpoint.replace(':9223', ':9222'),
@@ -38,9 +43,9 @@ def test_SR_004_endpoint_and_discovery_reject_redirects_wrong_hosts_and_paths():
             control.validate_endpoint(invalid, '172.30.242.4', 9223)
     requests = []
     class Redirect(BaseHTTPRequestHandler):
-        def log_message(self, *_):
+        def log_message(self, format: str, *args: object) -> None:
             pass
-        def do_GET(self):
+        def do_GET(self) -> None:
             requests.append(self.path)
             self.send_response(302)
             self.send_header('Location', '/stale')
@@ -57,7 +62,7 @@ def test_SR_004_endpoint_and_discovery_reject_redirects_wrong_hosts_and_paths():
             worker.join()
 
 
-def test_SR_004_listener_ownership_checks_socket_inode():
+def test_SR_004_listener_ownership_checks_socket_inode() -> None:
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
         listener.listen()
@@ -71,7 +76,7 @@ def test_SR_004_listener_ownership_checks_socket_inode():
                 child.wait(timeout=5)
 
 
-def test_SR_005_wrong_container_and_run_ownership_reject_cleanup(monkeypatch):
+def test_SR_005_wrong_container_and_run_ownership_reject_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
     run = lifecycle.BrowserRun.__new__(lifecycle.BrowserRun)
     run.container, run.run, run.project = 'a' * 64, 'b' * 32, 'signal-scout-bootstrap'
     labels = {'com.docker.compose.project': run.project, 'com.docker.compose.service': 'browser',
@@ -90,8 +95,9 @@ def test_SR_005_wrong_container_and_run_ownership_reject_cleanup(monkeypatch):
         run.inspect_owned()
 
 
-def test_SR_004_container_mount_pid_network_and_resource_separation(scout_stack):
+def test_SR_004_container_mount_pid_network_and_resource_separation(scout_stack: ScoutStack) -> None:
     with scout_stack.browser_run() as run:
+        assert isinstance(run.container, str)
         scout = lifecycle.checked(run.compose + ['run', '--rm', '--no-deps', '-d', '--entrypoint', 'sleep', 'scout', '120'])
         try:
             browser = run.inspect_owned()
@@ -146,7 +152,7 @@ assert all(int(state[key].strip(),16) == 0 for key in ('CapEff','CapBnd','CapPrm
             docker('stop', '-t', '1', scout)
 
 
-def test_SR_004_browser_cannot_read_hermes_fixture_or_connect_back(scout_stack):
+def test_SR_004_browser_cannot_read_hermes_fixture_or_connect_back(scout_stack: ScoutStack) -> None:
     fixture = '/var/lib/scout/isolation-fixture-' + os.urandom(8).hex()
     code = f"""
 import socket
@@ -160,6 +166,7 @@ with socket.socket() as listener:
         connection.sendall(b'fixture'); connection.close()
 """
     with scout_stack.browser_run() as run:
+        assert isinstance(run.container, str)
         scout = lifecycle.checked(run.compose + ['run', '--rm', '--no-deps', '-d', '--entrypoint', 'python', 'scout', '-c', code])
         try:
             for _ in range(50):
@@ -199,20 +206,22 @@ with Browser(config) as browser:
             docker('stop', '-t', '1', scout)
 
 
-def test_SR_004_SR_019_browser_direct_egress_and_unauthorized_control_denied(scout_stack):
+def test_SR_004_SR_019_browser_direct_egress_and_unauthorized_control_denied(scout_stack: ScoutStack) -> None:
     assert_SR_004_SR_019_browser_direct_egress_and_unauthorized_control_denied(scout_stack)
 
 
-def test_SR_005_single_claim_fresh_profile_and_ordinary_fatal_teardown(scout_stack):
+def test_SR_005_single_claim_fresh_profile_and_ordinary_fatal_teardown(scout_stack: ScoutStack) -> None:
     identities, profiles = [], []
     for number in range(2):
         with scout_stack.browser_run() as run:
+            assert isinstance(run.container, str)
             identities.append(run.container)
             with pytest.raises(RuntimeError, match='Another Scout browser run is active'):
                 with scout_stack.browser_run():
                     pytest.fail('Concurrent browser admitted')
             assert run.inspect_owned()['State']['Running']
             if number == 0:
+                assert run.lock is not None
                 os.close(run.lock)
                 run.lock = None
                 with pytest.raises(RuntimeError, match='Existing Scout browser requires operator inspection'):
@@ -230,13 +239,15 @@ def test_SR_005_single_claim_fresh_profile_and_ordinary_fatal_teardown(scout_sta
     assert identities[0] != identities[1] and profiles[0] != profiles[1]
     with pytest.raises(RuntimeError, match='surfaced fatal failure'):
         with scout_stack.browser_run() as run:
+            assert isinstance(run.container, str)
             fatal = run.container
             raise RuntimeError('surfaced fatal failure')
     assert subprocess.run(['docker', 'inspect', fatal], capture_output=True).returncode != 0
 
 
-def test_SR_004_existing_listener_never_adopted_or_disturbed(scout_stack):
+def test_SR_004_existing_listener_never_adopted_or_disturbed(scout_stack: ScoutStack) -> None:
     with scout_stack.browser_run() as run:
+        assert isinstance(run.container, str)
         before = docker('exec', run.container, 'python3', '-m', 'scout_runtime.browser.chromium', '--status')
         rejected = subprocess.run(['docker', 'exec', run.container, 'python3', '-m', 'scout_runtime.browser.chromium'],
                                   text=True, capture_output=True, timeout=10)
@@ -245,8 +256,9 @@ def test_SR_004_existing_listener_never_adopted_or_disturbed(scout_stack):
         scout_stack.browser_probe(IMPORT + "with Browser(config) as browser: assert browser.command('eval','true')['result'] is True", run=run)
 
 
-def test_SR_005_child_exit_closes_relay_and_never_replaces_browser(scout_stack):
+def test_SR_005_child_exit_closes_relay_and_never_replaces_browser(scout_stack: ScoutStack) -> None:
     with scout_stack.browser_run() as run:
+        assert isinstance(run.container, str)
         identity = run.container
         docker('exec', identity, 'python3', '-c', "import json,os,signal; from pathlib import Path; r=json.loads(Path('/tmp/browser-ready.json').read_text()); os.kill(r['pid'],signal.SIGKILL)")
         deadline = time.monotonic() + 5
@@ -260,8 +272,9 @@ def test_SR_005_child_exit_closes_relay_and_never_replaces_browser(scout_stack):
     assert subprocess.run(['docker', 'inspect', identity], capture_output=True).returncode != 0
 
 
-def test_SR_005_stale_endpoint_fails_without_local_fallback(scout_stack):
+def test_SR_005_stale_endpoint_fails_without_local_fallback(scout_stack: ScoutStack) -> None:
     with scout_stack.browser_run() as run:
+        assert run.endpoint is not None
         stale = run.endpoint.rsplit('/', 1)[0] + '/00000000-0000-0000-0000-000000000000'
         scout_stack.browser_probe(IMPORT + """
 from pathlib import Path
@@ -276,8 +289,9 @@ assert not list(Path('/tmp').glob('agent-browser-*'))
         assert run.inspect_owned()['State']['Running']
 
 
-def test_SR_005_command_hang_is_terminal_and_owned_container_removed(scout_stack):
+def test_SR_005_command_hang_is_terminal_and_owned_container_removed(scout_stack: ScoutStack) -> None:
     with scout_stack.browser_run() as run:
+        assert isinstance(run.container, str)
         identity = run.container
         scout_stack.browser_probe(IMPORT + """
 with Browser(config) as browser:
@@ -300,13 +314,15 @@ with Browser(config) as browser:
     assert subprocess.run(['docker', 'inspect', identity], capture_output=True).returncode != 0
 
 
-def test_SR_005_unavailable_relay_cleans_new_child_only(scout_stack, monkeypatch):
+def test_SR_005_unavailable_relay_cleans_new_child_only(
+    scout_stack: ScoutStack, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """SR_023 SR_024"""
     from tests.signal_scout.support.diagnostics import saved_run
     run = scout_stack.browser_run()
     start_helpers = run.start_helpers
     relay = None
-    def start():
+    def start() -> None:
         nonlocal relay
         start_helpers()
         network = run.config['scout_network']
@@ -321,6 +337,7 @@ with socket.socket() as fixture:
         relay = subprocess.Popen(run.compose + ['exec', '-T', '-u', '10000', 'firewall', 'python3', '-c', code],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         with selectors.DefaultSelector() as selector:
+            assert relay.stdout is not None
             selector.register(relay.stdout, selectors.EVENT_READ)
             assert selector.select(timeout=10), 'Relay fixture did not start'
             assert relay.stdout.readline() == 'ready\n', 'Relay fixture did not bind'
@@ -333,6 +350,7 @@ with socket.socket() as fixture:
         saved = saved_run(scout_stack, run.run)
         assert 'event=launcher_error' in saved and 'address already in use' in saved.lower()
         assert 'event=child_exit' in saved and 'phase=pre_stop' in saved and 'phase=after_stop_attempt' in saved
+        assert relay is not None
         assert relay.poll() is None
         network = run.config['scout_network']
         scout_stack.probe(f"import socket; s=socket.create_connection({(network['browser_address'], network['relay_port'])!r},timeout=2); s.close()")
@@ -347,7 +365,9 @@ with socket.socket() as fixture:
             assert relay.returncode == 0, error[-4000:]
 
 
-def test_SR_004_BT_004_changed_compose_limits_reach_real_containers(scout_stack, tmp_path):
+def test_SR_004_BT_004_changed_compose_limits_reach_real_containers(
+    scout_stack: ScoutStack, tmp_path: Path
+) -> None:
     override = tmp_path / 'limits.yaml'
     override.write_text(yaml.safe_dump({'services': {
         'browser': {'mem_limit': 1_800_000_000, 'memswap_limit': 1_800_000_000, 'pids_limit': 480},

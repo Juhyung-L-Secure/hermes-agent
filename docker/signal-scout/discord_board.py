@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 if TYPE_CHECKING:
     from discord_session import View
+    from scout_runtime.hermes import Task
 
 
 _WIDTH = 1280
@@ -35,7 +36,7 @@ _PHASE_COLORS = {
 
 
 @lru_cache
-def _font(size):
+def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     for name in ("NotoSansCJK-Bold.ttc", "DejaVuSans-Bold.ttf"):
         try:
             return ImageFont.truetype(name, size)
@@ -44,7 +45,7 @@ def _font(size):
     return ImageFont.load_default(size)
 
 
-def _fit(text, width, large, small):
+def _fit(text: str, width: int, large: int, small: int) -> tuple[int, list[str]]:
     text = " ".join(text.split())
     if _font(large).getlength(text) <= width:
         return large, [text]
@@ -81,7 +82,7 @@ def progress(view: View) -> str:
     return f"{done} of {len(view.tasks)} done"
 
 
-def _header(draw, view, size, lines):
+def _header(draw: ImageDraw.ImageDraw, view: View, size: int, lines: list[str]) -> None:
     draw.ellipse((40, 72, 56, 88), fill=_GREEN)
     for radius in (32, 55):
         draw.arc((48 - radius, 80 - radius, 48 + radius, 80 + radius), -90, 0, _GREEN, 11)
@@ -98,7 +99,7 @@ def _header(draw, view, size, lines):
         draw.text((40, y + 17), notice, _GOLD, _font(37), anchor="lm")
 
 
-def _row(draw, task, y):
+def _row(draw: ImageDraw.ImageDraw, task: Task, y: int) -> None:
     status = task["status"]
     label, color, badge = _TASKS[status]
     active = status == "in_progress"

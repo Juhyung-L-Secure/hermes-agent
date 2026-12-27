@@ -15,10 +15,15 @@ scores, review decisions, and the mission ID for the saved report.
     cat "$receipt"
 """
 
+from __future__ import annotations
+
 import json
 import re
 import subprocess
 import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 import yaml
@@ -27,6 +32,10 @@ from tests.signal_scout.support.browser import BASE, SETUP
 from tests.signal_scout.support.browser_policy import settings
 from tests.signal_scout.support.mission import CLI
 
+if TYPE_CHECKING:
+    from tests.signal_scout.support.browser import WebFixture
+    from tests.signal_scout.support.stack import ScoutStack
+
 
 GOAL = ('At http://public.test/visual, draw a line from the blue dot to the orange dot, '
         'move the purple tile into the outlined area, and make the landscape image black and white. '
@@ -34,7 +43,7 @@ GOAL = ('At http://public.test/visual, draw a line from the blue dot to the oran
 FINISHED = {'drawing': True, 'tile': True, 'grayscale': True}
 
 
-def scores(stack):
+def scores(stack: ScoutStack) -> dict[str, bool]:
     return json.loads(stack.exec_proxy(f"""
         from pathlib import Path
         path = Path('{BASE}/visual.json')
@@ -42,7 +51,7 @@ def scores(stack):
     """))
 
 
-def test_AG_011_visual_editor_scores_real_browser_changes(fixture_web):
+def test_AG_011_visual_editor_scores_real_browser_changes(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + r'''
 with Browser(config) as browser:
@@ -77,7 +86,9 @@ with Browser(config) as browser:
 
 
 @pytest.mark.live
-def test_scout_chooses_visual_actions_and_finishes_the_editor(fixture_web, tmp_path, record_testsuite_property):
+def test_scout_chooses_visual_actions_and_finishes_the_editor(
+    fixture_web: WebFixture, tmp_path: Path, record_testsuite_property: Callable[[str, object], None]
+) -> None:
     stack, _, _, _ = fixture_web
     stack.exec_proxy(f"from pathlib import Path; Path('{BASE}/visual.json').unlink(missing_ok=True)")
     config = settings.load_settings(stack.browser_config_path)

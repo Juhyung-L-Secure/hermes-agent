@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 import os
 import signal
@@ -6,10 +8,22 @@ import sys
 import time
 from contextlib import nullcontext
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
+from typing import TypedDict
 from unittest.mock import Mock, call
 
 import pytest
+
+
+class UsageWindow(TypedDict):
+    used: float
+    reset: int
+    minutes: int
+
+
+class UsageReading(TypedDict):
+    identity: str
+    windows: dict[str, UsageWindow]
 
 SCRIPTS = Path(__file__).resolve().parents[2] / ".agents/skills/improve-scout/scripts"
 RESET = 100_000
@@ -17,7 +31,7 @@ WEEK = 10_080
 
 
 @pytest.fixture
-def budget(monkeypatch):
+def budget(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     monkeypatch.syspath_prepend(str(SCRIPTS))
     import budget
 
@@ -26,13 +40,15 @@ def budget(monkeypatch):
 
 
 @pytest.fixture
-def probe(monkeypatch):
+def probe(monkeypatch: pytest.MonkeyPatch) -> Mock:
     reader = SimpleNamespace(sample=Mock(), UsageUnavailable=RuntimeError)
     monkeypatch.setitem(sys.modules, "subscription", reader)
     return reader.sample
 
 
-def reading(used, *, reset=RESET, minutes=WEEK, identity="private", window="weekly"):
+def reading(
+    used: float, *, reset: int = RESET, minutes: int = WEEK, identity: str = "private", window: str = "weekly"
+) -> UsageReading:
     return {"identity": identity, "windows": {window: {"used": used, "reset": reset, "minutes": minutes}}}
 
 
@@ -40,14 +56,16 @@ def reading(used, *, reset=RESET, minutes=WEEK, identity="private", window="week
     "unknown.weekly=20", "codex.monthly=10", "session=50", "scout.weekly=",
     "scout.weekly=-0.1", "scout.session=100.1", "codex.weekly=nan", "codex.weekly=inf",
 ])
-def test_IM_002_invalid_thresholds_fail_before_probing(budget, setting):
+def test_IM_002_invalid_thresholds_fail_before_probing(budget: ModuleType, setting: str) -> None:
     with pytest.raises(ValueError):
         budget.create([setting], [])
     with pytest.raises(ValueError):
         budget.create([], [setting])
 
 
-def test_IM_002_duplicate_rules_fail_and_no_rules_skip_probes(budget, probe, tmp_path):
+def test_IM_002_duplicate_rules_fail_and_no_rules_skip_probes(
+    budget: ModuleType, probe: Mock, tmp_path: Path
+) -> None:
     with pytest.raises(ValueError):
         budget.create(["scout.session=1", "scout.session=2"], [])
     with pytest.raises(ValueError):
@@ -59,7 +77,9 @@ def test_IM_002_duplicate_rules_fail_and_no_rules_skip_probes(budget, probe, tmp
     assert probe.call_args_list == []
 
 
-def test_IM_002_weekly_only_cap_survives_repeated_samples_and_restart(budget, probe, tmp_path):
+def test_IM_002_weekly_only_cap_survives_repeated_samples_and_restart(
+    budget: ModuleType, probe: Mock, tmp_path: Path
+) -> None:
     state = budget.create(["codex.weekly=0.2"], [])
     probe.side_effect = [reading(20.1), reading(20.2), reading(20.2), reading(20.3)]
     assert budget.check(state, tmp_path) is None
@@ -76,7 +96,9 @@ def test_IM_002_weekly_only_cap_survives_repeated_samples_and_restart(budget, pr
     assert probe.call_args_list == [call("codex", tmp_path)] * 4
 
 
-def test_IM_002_accounts_and_windows_use_separate_allowances(budget, probe, tmp_path):
+def test_IM_002_accounts_and_windows_use_separate_allowances(
+    budget: ModuleType, probe: Mock, tmp_path: Path
+) -> None:
     state = budget.create(["codex.weekly=10", "scout.weekly=5"], ["scout.session=20"])
     scout = reading(33, identity="worker")
     scout["windows"]["session"] = {"used": 79, "reset": RESET, "minutes": 300}
@@ -93,7 +115,9 @@ def test_IM_002_accounts_and_windows_use_separate_allowances(budget, probe, tmp_
 
 
 @pytest.mark.parametrize("identity, shared", [("private", True), ("other", False)])
-def test_IM_002_early_limit_keeps_both_role_readings_separate(budget, probe, tmp_path, identity, shared):
+def test_IM_002_early_limit_keeps_both_role_readings_separate(
+    budget: ModuleType, probe: Mock, tmp_path: Path, identity: str, shared: bool
+) -> None:
     state = budget.create(["codex.weekly=2", "scout.weekly=5"], [])
     assert budget.shared_account(state) is None
     probe.side_effect = [reading(11), reading(11, identity=identity), reading(13), reading(13, identity=identity)]
@@ -106,7 +130,9 @@ def test_IM_002_early_limit_keeps_both_role_readings_separate(budget, probe, tmp
 
 
 @pytest.mark.parametrize("first, second", [(11, 12), (12, 11)])
-def test_IM_002_shared_account_applies_fresh_usage_to_both_limits(budget, probe, tmp_path, first, second):
+def test_IM_002_shared_account_applies_fresh_usage_to_both_limits(
+    budget: ModuleType, probe: Mock, tmp_path: Path, first: int, second: int
+) -> None:
     state = budget.create(["codex.weekly=2", "scout.weekly=10"], [])
     probe.side_effect = [reading(10), reading(10), reading(first), reading(second)]
     assert budget.check(state, tmp_path) is None
@@ -119,7 +145,9 @@ def test_IM_002_shared_account_applies_fresh_usage_to_both_limits(budget, probe,
         assert (rule["used"], rule["spent"], rule["remaining"]) == (12, 2, 88)
 
 
-def test_IM_002_shared_allowance_starts_at_first_reading_and_survives_reset(budget, probe, tmp_path, monkeypatch):
+def test_IM_002_shared_allowance_starts_at_first_reading_and_survives_reset(
+    budget: ModuleType, probe: Mock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     state = budget.create(["codex.weekly=10", "scout.weekly=3"], [])
     next_reset = RESET + WEEK * 60
     probe.side_effect = [reading(10), reading(11), reading(1, reset=next_reset), reading(2, reset=next_reset)]
@@ -134,7 +162,9 @@ def test_IM_002_shared_allowance_starts_at_first_reading_and_survives_reset(budg
     assert summary["scout.weekly"]["allowance"] == 0
 
 
-def test_IM_002_shared_reserve_uses_other_sign_in_reported_windows(budget, probe, tmp_path):
+def test_IM_002_shared_reserve_uses_other_sign_in_reported_windows(
+    budget: ModuleType, probe: Mock, tmp_path: Path
+) -> None:
     state = budget.create([], ["codex.session=20", "scout.weekly=70"])
     codex = reading(10)
     codex["windows"].update(reading(79, window="session", minutes=300)["windows"])
@@ -154,7 +184,10 @@ def test_IM_002_shared_reserve_uses_other_sign_in_reported_windows(budget, probe
     (reading(11), reading(11, minutes=300), "codex.weekly duration changed", 10),
     (reading(1, window="session", minutes=300), reading(11), "codex.weekly usage unavailable", 10),
 ])
-def test_IM_002_shared_usage_cannot_mask_bad_readings(budget, probe, tmp_path, first, second, reason, used):
+def test_IM_002_shared_usage_cannot_mask_bad_readings(
+    budget: ModuleType, probe: Mock, tmp_path: Path, first: UsageReading, second: UsageReading, reason: str,
+    used: int,
+) -> None:
     state = budget.create(["codex.weekly=2", "scout.weekly=10"], [])
     probe.side_effect = [reading(10), reading(10), first, second]
     assert budget.check(state, tmp_path) is None
@@ -167,12 +200,16 @@ def test_IM_002_shared_usage_cannot_mask_bad_readings(budget, probe, tmp_path, f
     ([], ["codex.weekly=100"], 0, "reserve reached"),
     (["codex.weekly=50"], [], 100, "quota exhausted"),
 ])
-def test_IM_002_initial_threshold_can_prohibit_work(budget, probe, tmp_path, limits, reserves, used, reason):
+def test_IM_002_initial_threshold_can_prohibit_work(
+    budget: ModuleType, probe: Mock, tmp_path: Path, limits: list[str], reserves: list[str], used: int, reason: str
+) -> None:
     probe.return_value = reading(used)
     assert budget.check(budget.create(limits, reserves), tmp_path) == "codex.weekly " + reason
 
 
-def test_IM_002_confirmed_reset_keeps_prior_spending(budget, probe, tmp_path, monkeypatch):
+def test_IM_002_confirmed_reset_keeps_prior_spending(
+    budget: ModuleType, probe: Mock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     state = budget.create(["codex.weekly=10"], ["codex.weekly=1"])
     next_reset = RESET + WEEK * 60
     probe.side_effect = [reading(80), reading(86), reading(3, reset=next_reset), reading(4, reset=next_reset)]
@@ -198,7 +235,10 @@ def test_IM_002_confirmed_reset_keeps_prior_spending(budget, probe, tmp_path, mo
     (RESET + WEEK * 60, reading(1, reset=RESET + WEEK * 120), "codex.weekly reset uncertain"),
     (RESET, RuntimeError("private provider data"), "codex usage unavailable"),
 ])
-def test_IM_002_unreliable_readings_stop_without_rebasing(budget, probe, tmp_path, monkeypatch, now, update, reason):
+def test_IM_002_unreliable_readings_stop_without_rebasing(
+    budget: ModuleType, probe: Mock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, now: int,
+    update: UsageReading | RuntimeError, reason: str,
+) -> None:
     state = budget.create(["codex.weekly=10"], [])
     probe.side_effect = [reading(50), update]
     assert budget.check(state, tmp_path) is None
@@ -207,16 +247,20 @@ def test_IM_002_unreliable_readings_stop_without_rebasing(budget, probe, tmp_pat
     assert budget.summary(state)["codex.weekly"]["used"] == 50
 
 
-def test_IM_002_weekly_only_reading_cannot_supply_a_session_limit(budget, probe, tmp_path):
+def test_IM_002_weekly_only_reading_cannot_supply_a_session_limit(
+    budget: ModuleType, probe: Mock, tmp_path: Path
+) -> None:
     state = budget.create(["scout.session=10"], [])
     probe.return_value = reading(40)
     assert budget.check(state, tmp_path) == "scout.session usage unavailable"
 
 
-def test_IM_002_first_window_cannot_expire_during_second_probe(budget, probe, tmp_path, monkeypatch):
+def test_IM_002_first_window_cannot_expire_during_second_probe(
+    budget: ModuleType, probe: Mock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     state = budget.create(["codex.weekly=30", "scout.weekly=20"], [])
 
-    def sample(account, environment):
+    def sample(account: str, environment: Path | None) -> UsageReading:
         if account == "scout":
             monkeypatch.setattr(budget, "time", lambda: RESET)
             return reading(30, reset=RESET + 100)
@@ -227,14 +271,14 @@ def test_IM_002_first_window_cannot_expire_during_second_probe(budget, probe, tm
 
 
 @pytest.fixture
-def trial(monkeypatch):
+def trial(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     monkeypatch.syspath_prepend(str(SCRIPTS))
     import trial
 
     return trial
 
 
-def test_IM_002_trial_counts_only_observed_results_and_screenshots(trial, tmp_path):
+def test_IM_002_trial_counts_only_observed_results_and_screenshots(trial: ModuleType, tmp_path: Path) -> None:
     empty = trial.analyze(tmp_path)
     assert (empty["browser_results"], empty["screenshot_commands"]) == (None, None)
     events = (
@@ -254,7 +298,7 @@ def test_IM_002_trial_counts_only_observed_results_and_screenshots(trial, tmp_pa
 
 
 @pytest.fixture
-def mission(trial, monkeypatch, tmp_path):
+def mission(trial: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, Path, Path]:
     environment = SimpleNamespace(
         source_root=tmp_path, path=tmp_path / "env.json", config_path=tmp_path / "config",
         test_lock=tmp_path / "lock", worker_id="worker", project="worker",
@@ -288,13 +332,15 @@ time.sleep(8)
 
 
 @pytest.mark.platforms("linux")
-def test_IM_002_live_limit_interrupts_and_reaps_the_launcher(trial, mission, budget, probe, tmp_path):
+def test_IM_002_live_limit_interrupts_and_reaps_the_launcher(
+    trial: ModuleType, mission: tuple[Path, Path, Path], budget: ModuleType, probe: Mock, tmp_path: Path
+) -> None:
     environment, request, out = mission
     state = budget.create(["scout.weekly=3"], [])
     probe.side_effect = [reading(20), reading(21), reading(23)]
     assert budget.check(state, environment) is None
 
-    def monitor():
+    def monitor() -> str | None:
         if (tmp_path / "ready").exists():
             return budget.check(state, environment)
 
@@ -307,7 +353,9 @@ def test_IM_002_live_limit_interrupts_and_reaps_the_launcher(trial, mission, bud
         os.waitpid(int((tmp_path / "ready").read_text()), os.WNOHANG)
 
 
-def test_IM_002_expired_deadline_after_preflight_prevents_launch(trial, mission, monkeypatch):
+def test_IM_002_expired_deadline_after_preflight_prevents_launch(
+    trial: ModuleType, mission: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
     environment, request, out = mission
     monkeypatch.setattr(trial, "time", SimpleNamespace(time=lambda: RESET, monotonic=time.monotonic))
     start = Mock()
@@ -319,12 +367,14 @@ def test_IM_002_expired_deadline_after_preflight_prevents_launch(trial, mission,
 
 
 @pytest.mark.platforms("linux")
-def test_IM_002_slow_probe_cannot_extend_the_mission_deadline(trial, mission, tmp_path, monkeypatch):
+def test_IM_002_slow_probe_cannot_extend_the_mission_deadline(
+    trial: ModuleType, mission: tuple[Path, Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     environment, request, out = mission
     monkeypatch.setattr(trial, "time", SimpleNamespace(time=lambda: RESET, monotonic=time.monotonic))
     acknowledged = []
 
-    def monitor():
+    def monitor() -> str | None:
         if not (tmp_path / "ready").exists():
             return
         deadline = time.monotonic() + 5
@@ -349,10 +399,12 @@ def test_IM_002_slow_probe_cannot_extend_the_mission_deadline(trial, mission, tm
     ("interrupt", "interrupt", 130),
     ("probe error", "budget", 130),
 ])
-def test_IM_002_first_stop_owns_cancellation_and_cleanup(trial, mission, tmp_path, trigger, expected, code):
+def test_IM_002_first_stop_owns_cancellation_and_cleanup(
+    trial: ModuleType, mission: tuple[Path, Path, Path], tmp_path: Path, trigger: str, expected: str, code: int
+) -> None:
     environment, request, out = mission
 
-    def monitor():
+    def monitor() -> str | None:
         if not (tmp_path / "ready").exists():
             return
         if trigger == "interrupt":

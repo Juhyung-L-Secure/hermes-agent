@@ -7,6 +7,7 @@ import socket
 import threading
 import time
 import uuid
+from typing import TYPE_CHECKING, Literal, NotRequired, Self, TypedDict
 
 from .control import discover
 from ._errors import OwnershipFailure
@@ -17,22 +18,35 @@ from ..runtime_logging import event
 from ..network.urls import validate_url
 
 
+if TYPE_CHECKING:
+    from ..settings import ScoutSettings
+    from .lifetime import _RequestBrowser
+    from .session import BrowserSession
+
+
+class SelectedPage(TypedDict):
+    url: str | None
+    observed_at: str | None
+    state: Literal['unavailable', 'last_known', 'current']
+    recovering: NotRequired[bool]
+
+
 class Browser:
     """Use native Hermes CDP against the host-owned disposable browser only."""
 
-    def __init__(self, config):
+    def __init__(self, config: "ScoutSettings") -> None:
         self.settings = config
         self.task = "scout-" + uuid.uuid4().hex
         self.ready = False
         self.failed = False
-        self._session = None
+        self._session: BrowserSession | None = None
         self.endpoint = os.environ.get("BROWSER_CDP_URL", "")
         self.recovery, self.generation = RecoveryClient.from_environment(config)
-        self.sandbox_status = None
-        self._native = NativeBrowser(self.endpoint)
-        self._generation_helper = None
+        self.sandbox_status: str | None = None
+        self._native: NativeBrowser | None = NativeBrowser(self.endpoint)
+        self._generation_helper: GenerationHelper | None = None
 
-    def verify_control(self):
+    def verify_control(self) -> None:
         """Reject unavailable or stale discovery before any sandbox/navigation work."""
         network = self.settings["scout_network"]
         actual = discover(network["browser_address"], network["relay_port"],
@@ -40,16 +54,20 @@ class Browser:
         if actual != self.endpoint:
             raise OwnershipFailure("Browser ownership verification failed.")
 
-    def command(self, name, *args):
+    @property
+    def _bootstrap(self) -> NativeBrowser:
+        native = self._native
+        if native is None:
+            raise RuntimeError("Native bootstrap session was retired after browser replacement.")
+        return native
+
+    def command(self, name: str, *args: str) -> dict[str, object]:
         """Invoke the pinned driver for trusted operator commands."""
         if self.failed:
             raise RuntimeError("Browser control unavailable.")
         if not self.ready:
             raise RuntimeError("Browser sandbox has not been verified.")
-        native = self._native
-        if native is None:
-            raise RuntimeError("Native bootstrap session was retired after browser replacement.")
-        result = native.command(name, list(args), timeout=self.settings["browser"]["command_timeout"])
+        result = self._bootstrap.command(name, list(args), timeout=self.settings["browser"]["command_timeout"])
         if result.get("success"):
             return result.get("data", {})
         error = str(result.get("error", "")).lower()
@@ -67,12 +85,12 @@ class Browser:
             self.failed = True
         raise RuntimeError("Browser command failed.")
 
-    def start(self):
+    def start(self) -> Self:
         """Require actual namespace and seccomp status from Chromium's internal page."""
         try:
             self.sandbox_status = startup_sandbox(self)
             self._generation_helper = GenerationHelper(self.task, self.endpoint)
-            self._native.helper = self._generation_helper
+            self._bootstrap.helper = self._generation_helper
             self._generation_helper.start(wait=True)
             self.ready = True
             event("scout", "sandbox_verified")
@@ -85,7 +103,7 @@ class Browser:
             event("scout", "sandbox_failed", "WARNING")
             raise RuntimeError("Chromium sandbox unavailable.") from None
 
-    def navigate(self, url):
+    def navigate(self, url: str) -> dict[str, object]:
         """Validate raw URL input, then let proxy enforce every connection destination."""
         if not self.ready:
             raise RuntimeError("Browser sandbox has not been verified.")
@@ -102,7 +120,7 @@ class Browser:
         event("scout", "navigation_allowed")
         return result
 
-    def session(self, target_id=None):
+    def session(self, target_id: str | None = None) -> "BrowserSession":
         """Bind one cached action session to the original selected page."""
         if self._session is None:
             from .session import BrowserSession
@@ -113,10 +131,10 @@ class Browser:
             raise ValueError("Invalid trusted browser gate binding.")
         return self._session
 
-    def observe_selected_page(self, timeout):
+    def observe_selected_page(self, timeout: float) -> SelectedPage:
         from websockets.sync.client import connect
 
-        unavailable = {'url': None, 'observed_at': None, 'state': 'unavailable'}
+        unavailable: SelectedPage = {'url': None, 'observed_at': None, 'state': 'unavailable'}
         root = self._session
         if root is None or not self.ready or self.failed:
             return unavailable
@@ -167,7 +185,7 @@ class Browser:
                     pass
                 connection.socket.close()
 
-    def close(self):
+    def close(self) -> None:
         """Release native session transport; host lifecycle removes browser/profile."""
         self.ready = False
         try:
@@ -182,7 +200,7 @@ class Browser:
             self.failed = True
             event("scout", "closed")
 
-    def accept_replacement(self, replacement):
+    def accept_replacement(self, replacement: "_RequestBrowser") -> None:
         native, self._native = self._native, None
         self.endpoint, self.generation = replacement.endpoint, replacement.generation
         self.sandbox_status = replacement.sandbox_status
@@ -195,8 +213,8 @@ class Browser:
             previous.retire()
         helper.start()
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         return self.start()
 
-    def __exit__(self, *_):
+    def __exit__(self, *_: object) -> None:
         self.close()

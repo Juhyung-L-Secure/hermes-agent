@@ -1,11 +1,20 @@
+from __future__ import annotations
+
 import importlib
 import json
 import logging
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 
-from tests.signal_scout.support.unit_browser import transport, navigation, page_transport
+from tests.signal_scout.support.unit_browser import navigation, page_transport, transport
+
+if TYPE_CHECKING:
+    from scout_runtime.browser.cdp_types import CommandResult
+
+    from tests.signal_scout.support.model import JsonObject
+    from tests.signal_scout.support.unit_browser import BrowserBoundary, InvokeEffect
 
 
 cdp_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser._cdp')
@@ -13,7 +22,9 @@ session_module = importlib.import_module('plugins.signal-scout.scout_runtime.bro
 
 
 @pytest.mark.parametrize('stage', ['send', 'response'])
-def test_SR_022_cdp_failure_preserves_original_error_and_wait_state(caplog, monkeypatch, stage):
+def test_SR_022_cdp_failure_preserves_original_error_and_wait_state(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
     error = OSError('fixture send failed') if stage == 'send' else TimeoutError('fixture response deadline')
     cdp, sent = transport([{'id':99,'result':{}}, {'method':'unrelated','params':{'body':'bulk-packet-marker'}}],
         send_error=error if stage == 'send' else None, receive_error=error)
@@ -26,6 +37,7 @@ def test_SR_022_cdp_failure_preserves_original_error_and_wait_state(caplog, monk
     assert 'method=Page.navigate' in message and 'timeout_seconds=30' in message
     assert 'elapsed_ms=0' in message and 'response_received=False' in message
     assert f"wait_state={'send' if stage == 'send' else 'command_response'}" in message
+    assert record.exc_info
     assert record.levelno == logging.ERROR and record.exc_info[1] is error
     assert record.exc_info[2] is not None and 'bulk-' not in caplog.text
     assert sent == [{'id':1,'method':'Page.navigate','params':{'url':'https://bulk-params-marker.test/'},'sessionId':'owned'}]
@@ -38,8 +50,11 @@ def test_SR_022_cdp_failure_preserves_original_error_and_wait_state(caplog, monk
     ('Page.createIsolatedWorld', -32602, 'No frame for given id found', 'frame_unavailable', logging.INFO),
     ('Target.createTarget', -32000, 'Failed to open a new tab', 'tab_creation_failed', logging.ERROR),
 ])
-def test_SR_022_protocol_detail_is_logged_before_generic_exception(caplog, method, code, message, flag, expected_level):
-    cdp, _ = transport([{'id':1,'error':{'code':code,'message':message,'data':'bulk-error-marker'}}])
+def test_SR_022_protocol_detail_is_logged_before_generic_exception(
+    caplog: pytest.LogCaptureFixture, method: str, code: int, message: str, flag: str | None,
+    expected_level: int | None,
+) -> None:
+    cdp, _sent = transport([{'id':1,'error':{'code':code,'message':message,'data':'bulk-error-marker'}}])
     with caplog.at_level(logging.INFO), pytest.raises(cdp_module._ProtocolError) as caught:
         cdp.command(method, {'text':'bulk-params-marker'})
     assert str(caught.value) == 'Browser inspection protocol failed.'
@@ -51,6 +66,7 @@ def test_SR_022_protocol_detail_is_logged_before_generic_exception(caplog, metho
     public = repr((caught.value, caught.value.args, vars(caught.value)))
     assert message not in public and str(code) not in public and 'bulk-' not in public
     record, = [r for r in caplog.records if r.name == cdp_module.__name__ and r.exc_info]
+    assert record.exc_info
     assert record.levelno == expected_level and record.exc_info[1] is caught.value
     assert f'method={method}' in record.getMessage()
     assert f'protocol_code={code}' in record.getMessage() and message in record.getMessage()
@@ -58,13 +74,15 @@ def test_SR_022_protocol_detail_is_logged_before_generic_exception(caplog, metho
 
 
 @pytest.mark.parametrize('method', ['Runtime.evaluate', 'Runtime.callFunctionOn'])
-def test_SR_022_runtime_result_logs_selected_native_error_not_remote_packet(caplog, method):
+def test_SR_022_runtime_result_logs_selected_native_error_not_remote_packet(
+    caplog: pytest.LogCaptureFixture, method: str
+) -> None:
     result = {'exceptionDetails': {'text':'native runtime text', 'exception':{
         'description':'native runtime description', 'className':'NativeFixtureError',
         'value':'bulk-value-marker', 'preview':{'description':'bulk-preview-marker'}},
         'stackTrace':{'callFrames':[{'url':'bulk-stack-marker'}]}},
         'result':{'value':'bulk-result-marker'}}
-    cdp, _ = transport([{'id':1,'result':result}])
+    cdp, _sent = transport([{'id':1,'result':result}])
     with caplog.at_level(logging.INFO):
         assert cdp.command(method, {'expression':'bulk-expression-marker'}) == result
     record, = [r for r in caplog.records if r.name == cdp_module.__name__ and 'Browser runtime failed' in r.getMessage()]
@@ -81,8 +99,10 @@ def test_SR_022_runtime_result_logs_selected_native_error_not_remote_packet(capl
     ({'errorText':'net::ERR_ABORTED','isDownload':False}, logging.ERROR),
     ({'errorText':'net::ERR_ABORTED','isDownload':True}, None),
 ])
-def test_SR_022_navigation_native_error_and_exact_download_success(caplog, result, expected_level):
-    cdp, _ = transport([{'id':1,'sessionId':'owned','result':{'frameId':'root',**result,'private':'bulk-result-marker'}}])
+def test_SR_022_navigation_native_error_and_exact_download_success(
+    caplog: pytest.LogCaptureFixture, result: JsonObject, expected_level: int | None
+) -> None:
+    cdp, _sent = transport([{'id':1,'sessionId':'owned','result':{'frameId':'root',**result,'private':'bulk-result-marker'}}])
     with caplog.at_level(logging.INFO):
         assert navigation(cdp) is (
             cdp_module._NavigationOutcome.DOWNLOAD_DENIED if expected_level is None else cdp_module._NavigationOutcome.LOADING_ERROR)
@@ -97,23 +117,25 @@ def test_SR_022_navigation_native_error_and_exact_download_success(caplog, resul
 
 
 @pytest.mark.parametrize('phase', ['inspection','execution','observation','explicit_snapshot'])
-def test_SR_022_actual_gate_phases_preserve_result_and_browser_availability(boundary, monkeypatch, caplog, phase):
+def test_SR_022_actual_gate_phases_preserve_result_and_browser_availability(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, phase: str
+) -> None:
     error = RuntimeError('original phase exception')
-    def fail(*_, **__):
+    def fail(*_: object, **__: object) -> None:
         raise error
     if phase == 'inspection':
         monkeypatch.setattr(boundary.session, '_execute', fail)
     else:
         monkeypatch.setattr(boundary.session, '_execute', session_module.BrowserSession._execute.__get__(boundary.session))
-        boundary.session._frames = lambda _, **kwargs: session_module._FrameScan({
-            'root': SimpleNamespace(parent=None, session='owned', loader='old', document=1)})
+        monkeypatch.setattr(boundary.session, '_frames', lambda _, **kwargs: session_module._FrameScan({
+            'root': SimpleNamespace(parent=None, session='owned', loader='old', document=1)}))
         messages = []
         if phase == 'observation':
             messages.append({'id': 3, 'sessionId': 'owned', 'result': {'frameId': 'root'}})
         boundary.session._cdp, _ = page_transport(messages, receive_error=error)
-        boundary.session._page = fail
-        boundary.session._inspect_snapshot = fail
-        boundary.session._snapshot = fail
+        monkeypatch.setattr(boundary.session, '_page', fail)
+        monkeypatch.setattr(boundary.session, '_inspect_snapshot', fail)
+        monkeypatch.setattr(boundary.session, '_snapshot', fail)
     monkeypatch.setattr(session_module, 'time', SimpleNamespace(monotonic=lambda: 100.0))
     request = {'action':'snapshot','args':{}} if phase == 'explicit_snapshot' else {
         'action':'navigate','args':{'url':'https://bulk-proposal-marker.test/'},'activity':'bulk-activity-marker'}
@@ -125,31 +147,35 @@ def test_SR_022_actual_gate_phases_preserve_result_and_browser_availability(boun
     record, = [r for r in caplog.records if r.name == session_module.__name__]
     assert f"action={request['action']}" in record.getMessage()
     assert f"phase={'execution' if phase == 'explicit_snapshot' else 'preparation' if phase == 'inspection' else phase}" in record.getMessage()
+    assert record.exc_info
     assert 'elapsed_ms=0' in record.getMessage() and record.exc_info[1] is error
     assert record.exc_info[2] is not None and record.levelno == logging.ERROR
     assert 'bulk-' not in caplog.text and 'exception' not in repr(result)
     assert not boundary.closed and not boundary.session._terminal and boundary.browser.ready
 
 
-def test_SR_022_evidence_conversion_logs_original_before_suppression(caplog):
+def test_SR_022_evidence_conversion_logs_original_before_suppression(caplog: pytest.LogCaptureFixture) -> None:
     browser = SimpleNamespace(failed=False)
     evidence = session_module.BrowserSession(browser)
     original = ValueError('original local evidence error')
-    def fail():
+    def fail() -> None:
         raise original
     with caplog.at_level(logging.INFO), pytest.raises(ValueError) as caught:
         evidence._run(fail)
     assert caught.value is original and not browser.failed
     record, = [r for r in caplog.records if r.name == session_module.__name__]
+    assert record.exc_info
     assert record.exc_info[1] is original and record.exc_info[2] is not None
     assert 'elapsed_ms=' in record.getMessage() and record.levelno == logging.ERROR
 
 
 @pytest.mark.parametrize('method', ['Runtime.evaluate','Runtime.callFunctionOn'])
-def test_SR_022_runtime_detail_survives_actual_evidence_conversion(caplog, method):
+def test_SR_022_runtime_detail_survives_actual_evidence_conversion(
+    caplog: pytest.LogCaptureFixture, method: str
+) -> None:
     browser = SimpleNamespace(failed=False)
     evidence = session_module.BrowserSession(browser)
-    cdp, _ = transport([{'id':1,'sessionId':'owned','result':{'exceptionDetails':{
+    cdp, _sent = transport([{'id':1,'sessionId':'owned','result':{'exceptionDetails':{
         'text':'native evaluator failure','exception':{'description':'fixture JavaScript cause'}}}}])
     evidence._command = cdp.command
     frame = SimpleNamespace(session='owned',context=1)
@@ -166,10 +192,12 @@ def test_SR_022_runtime_detail_survives_actual_evidence_conversion(caplog, metho
 
 @pytest.mark.parametrize('original', [session_module.ActionRejected('fixture rejected'),
     cdp_module._ProtocolError({'code':-32000,'message':'No node with given id found'})])
-def test_SR_022_evidence_expected_rejection_does_not_poison_browser(caplog, original):
+def test_SR_022_evidence_expected_rejection_does_not_poison_browser(
+    caplog: pytest.LogCaptureFixture, original: Exception
+) -> None:
     browser = SimpleNamespace(failed=False)
     evidence = session_module.BrowserSession(browser)
-    def fail():
+    def fail() -> None:
         raise original
     with caplog.at_level(logging.INFO), pytest.raises(session_module.ActionRejected) as caught:
         evidence._run(fail)
@@ -178,25 +206,28 @@ def test_SR_022_evidence_expected_rejection_does_not_poison_browser(caplog, orig
     assert not browser.failed and [r for r in caplog.records if r.levelno >= logging.ERROR] == []
 
 
-def test_SR_022_invalid_transport_json_keeps_original_parser_error(caplog):
+def test_SR_022_invalid_transport_json_keeps_original_parser_error(caplog: pytest.LogCaptureFixture) -> None:
     cdp, _ = transport()
-    cdp.connection.recv = lambda **_: 'not JSON'
+    setattr(cdp.connection, 'recv', lambda **_: 'not JSON')
     with caplog.at_level(logging.INFO), pytest.raises(json.JSONDecodeError) as caught:
         cdp.command('Target.getTargets')
     record, = [r for r in caplog.records if r.name == cdp_module.__name__ and r.exc_info]
+    assert record.exc_info
     assert record.exc_info[1] is caught.value and 'method=Target.getTargets' in record.getMessage()
     assert 'response_received=False' in record.getMessage() and 'wait_state=command_response' in record.getMessage()
 
 
 @pytest.mark.parametrize('kind', ['blocked','rejected','stale','no_hit'])
-def test_SR_022_expected_rejections_keep_healthy_gate_without_error(boundary, caplog, kind):
+def test_SR_022_expected_rejections_keep_healthy_gate_without_error(
+    boundary: BrowserBoundary, caplog: pytest.LogCaptureFixture, kind: str
+) -> None:
     if kind == 'blocked':
         boundary.session._permissions['navigate'] = 'blocked'
     else:
-        def reject(*_, **__):
+        def reject(*_: object, **__: object) -> None:
             if kind == 'rejected':
                 raise session_module.ActionRejected('fixture changed')
-            cdp, _ = transport([{'id':1,'error':{'code':-32000,'message':
+            cdp, _sent = transport([{'id':1,'error':{'code':-32000,'message':
                 'No node with given id found' if kind == 'stale' else 'No node found at given location'}}])
             try:
                 cdp.command('DOM.resolveNode')
@@ -204,7 +235,7 @@ def test_SR_022_expected_rejections_keep_healthy_gate_without_error(boundary, ca
                 if error.no_hit:
                     raise session_module.ActionRejected('No visible target') from None
                 raise
-        boundary.session._execute = reject
+        setattr(boundary.session, '_execute', reject)
     with caplog.at_level(logging.INFO):
         result = boundary.session.dispatch({'action':'navigate','args':{'url':'https://example.test/'},'activity':'Inspect'})
     assert result == {'status':'rejected','reason':'Browser action is blocked.' if kind == 'blocked' else 'Browser context changed.',
@@ -215,9 +246,11 @@ def test_SR_022_expected_rejections_keep_healthy_gate_without_error(boundary, ca
         assert 'protocol_code=-32000' in caplog.text
 
 
-def test_SR_022_post_started_stale_retains_native_detail_and_browser_availability(boundary, monkeypatch, caplog):
-    cdp, _ = transport([{'id':1,'error':{'code':-32000,'message':'No node with given id found'}}])
-    def execute(action, args, invoke):
+def test_SR_022_post_started_stale_retains_native_detail_and_browser_availability(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    cdp, _sent = transport([{'id':1,'error':{'code':-32000,'message':'No node with given id found'}}])
+    def execute(action: str, args: dict[str, str], invoke: InvokeEffect) -> CommandResult:
         return invoke(lambda: cdp.command('DOM.resolveNode'))
     monkeypatch.setattr(boundary.session, '_execute', execute)
     with caplog.at_level(logging.INFO):
@@ -231,9 +264,11 @@ def test_SR_022_post_started_stale_retains_native_detail_and_browser_availabilit
 
 @pytest.mark.parametrize('boundary_name', ['gate','evidence','cdp','protocol','runtime','navigation'])
 @pytest.mark.parametrize('failure', ['handler','record_factory'])
-def test_SR_022_broken_logging_cannot_replace_failure_or_cleanup(boundary, monkeypatch, boundary_name, failure):
+def test_SR_022_broken_logging_cannot_replace_failure_or_cleanup(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, boundary_name: str, failure: str
+) -> None:
     module = {'gate':session_module,'evidence':session_module}.get(boundary_name, cdp_module)
-    def broken(*_, **__):
+    def broken(*_: object, **__: object) -> None:
         raise RuntimeError('logging delivery failed')
     if failure == 'handler':
         handler = logging.Handler()
@@ -244,10 +279,10 @@ def test_SR_022_broken_logging_cannot_replace_failure_or_cleanup(boundary, monke
     else:
         monkeypatch.setattr(logging, '_logRecordFactory', broken)
     original = OSError('original boundary failure')
-    def fail(*_, **__):
+    def fail(*_: object, **__: object) -> None:
         raise original
     if boundary_name == 'gate':
-        boundary.session._execute = fail
+        monkeypatch.setattr(boundary.session, '_execute', fail)
         result=boundary.session.dispatch({'action':'navigate','args':{'url':'https://example.test/'},'activity':'Inspect'})
         assert result['status']=='incomplete' and result['data']['failure']['kind']=='control_lost'
         assert not boundary.closed and boundary.browser.ready
@@ -262,12 +297,12 @@ def test_SR_022_broken_logging_cannot_replace_failure_or_cleanup(boundary, monke
             cdp.command('Target.getTargets')
         assert caught.value is original
     elif boundary_name == 'protocol':
-        cdp, _ = transport([{'id':1,'error':{'code':-32601,'message':'native unsupported method'}}])
+        cdp, _sent = transport([{'id':1,'error':{'code':-32601,'message':'native unsupported method'}}])
         with pytest.raises(cdp_module._ProtocolError) as caught:
             cdp.command('Fixture.unsupported')
         assert str(caught.value) == 'Browser inspection protocol failed.'
     else:
         result = {'exceptionDetails':{'text':'native evaluator failure'}} if boundary_name == 'runtime' else {
             'errorText':'net::ERR_NAME_NOT_RESOLVED'}
-        cdp, _ = transport([{'id':1,'result':result}])
+        cdp, _sent = transport([{'id':1,'result':result}])
         assert cdp.command('Runtime.evaluate' if boundary_name == 'runtime' else 'Page.navigate') == result

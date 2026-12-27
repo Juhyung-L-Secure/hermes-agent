@@ -1,50 +1,72 @@
+from __future__ import annotations
+
 import subprocess
+from typing import TYPE_CHECKING, Literal
 
 import pytest
 
 from tests.signal_scout.browser_tools.test_native_integration import SETUP
 from tests.signal_scout.support.model_fixture import FAKE_MAIN
 
+if TYPE_CHECKING:
+    from tests.signal_scout.support.browser import WebFixture
 
-def test_BR_003_BR_004_AG_006_native_timeout_and_acknowledged_observation_continue(fixture_web):
+
+@pytest.mark.parametrize(
+    ("delayed_method", "expected_capture"),
+    [("Accessibility.getFullAXTree", "fresh"), ("Runtime.evaluate", "unavailable")],
+)
+def test_BR_003_BR_004_AG_006_native_timeout_and_acknowledged_observation_continue(
+    fixture_web: WebFixture,
+    delayed_method: Literal["Accessibility.getFullAXTree", "Runtime.evaluate"],
+    expected_capture: Literal["fresh", "unavailable"],
+) -> None:
     """AE_006"""
     stack, _, _, _ = fixture_web
-    stack.browser_probe(SETUP + FAKE_MAIN + r'''
+    case = f"\ndelayed_method = {delayed_method!r}\nexpected_capture = {expected_capture!r}\n"
+    stack.browser_probe(SETUP + FAKE_MAIN + case + r'''
 with Browser(config) as browser:
     tab=open_fixture(browser)
     gate=browser.session(target_id=tab)
-    original=g._CDP.command;native_init=g._CDP.__init__
-    sent=[];failing=[True]
+    original=g._CDP.command
+    sent=[];delayed=threading.Event()
+    snapshot_turn=2 if expected_capture=='fresh' else 3
     def command(self,method,params=None,session=None,**kwargs):
         if method=='Page.navigate': sent.append(params['url'])
-        return original(self,method,params,session,**kwargs)
-    def init(self,*args,**kwargs):
-        native_init(self,*args,**kwargs);self.timeout=.25
+        if method!=delayed_method or delayed.is_set() or not self.authority.action_acknowledged:
+            return original(self,method,params,session,**kwargs)
         receive=self.connection.recv
         def recv(**kwargs):
             raw=receive(**kwargs);row=json.loads(raw)
-            facts=self.authority.facts()
-            if facts.commands[-1].method=='Runtime.evaluate' and any(ticket.acknowledged for ticket in facts.mutations) and failing[0] and row.get('id')==self.sequence:
-                failing[0]=False;time.sleep(.35)
+            if row.get('id')==self.sequence:
+                delayed.set();time.sleep(.35)
             return raw
-        self.connection.recv=recv
+        with patch.object(self,'timeout',.25),patch.object(self.connection,'recv',recv):
+            return original(self,method,params,session,**kwargs)
     def plan(index,kwargs):
         if index==1:
             return response([tool({'action':'navigate','args':{'url':'http://public.test/evidence'}})],content='')
         result=model_result(wire_tool_replies(kwargs)[-1])
         assert browser.ready and not browser.failed
         if index==2:
-            assert result['status']=='incomplete',result
-            assert result['data']['failure']['phase']=='observation',result
-            assert result['data']['failure']['action_acknowledged'] is True
-            assert result['data']['capture']['state']=='fresh'
-            refs.append(reference(result['data']['snapshot'],'Below fold'))
-            return response([tool({'action':'click','args':{'ref':refs[-1]}})],content='')
-        assert index==3 and result['status']=='success',result
+            assert delayed.is_set() and result['status']=='incomplete',result
+            failure=result['data']['failure']
+            assert failure['kind']=='command_timeout' and failure['phase']=='observation',result
+            assert failure['command']['method']==delayed_method and failure['action_acknowledged'] is True,result
+            assert result['data']['capture']['state']==expected_capture,result
+            if expected_capture=='unavailable':
+                assert 'snapshot' not in result['data'],result
+                return response([tool({'action':'snapshot','args':{}})],content='')
+        else:
+            assert result['status']=='success',result
+        if index==snapshot_turn:
+            assert result['data']['target_id']==tab,result
+            ref=reference(result['data']['snapshot'],'Below fold')
+            return response([tool({'action':'click','args':{'ref':ref}})],content='')
+        assert index==snapshot_turn+1,result
         assert browser.command('eval','window.counts.click')['result']==1
         return response()
-    refs=[]
-    with patch.object(g._CDP,'command',command),patch.object(g._CDP,'__init__',init),fake_main(plan) as (agent,requests):
+    with patch.object(g._CDP,'command',command),fake_main(plan) as (agent,requests):
         agent._api_max_retries=1
         with adapter.bind_browser(gate,action_reference=action_reference,on_fatal=partial(agent.interrupt,hard_cancel=True)):
             outcome=agent.run_conversation('Continue after failed observation; do not replay input.')
@@ -55,7 +77,9 @@ with Browser(config) as browser:
 
 
 @pytest.mark.parametrize('position',['before_gate','before_send','inside_send'])
-def test_BR_003_BR_004_AG_006_abandoned_send_cannot_affect_continuing_browser(fixture_web,position):
+def test_BR_003_BR_004_AG_006_abandoned_send_cannot_affect_continuing_browser(
+    fixture_web: WebFixture, position: str
+) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + FAKE_MAIN + '\nposition='+repr(position)+'\n'+r'''
 with Browser(config) as browser:
@@ -129,7 +153,7 @@ with Browser(config) as browser:
 ''',timeout=150)
 
 
-def test_BR_004_AG_006_delayed_reply_is_uncertain_and_does_not_repair(fixture_web):
+def test_BR_004_AG_006_delayed_reply_is_uncertain_and_does_not_repair(fixture_web: WebFixture) -> None:
     """AE_006"""
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + FAKE_MAIN + r'''
@@ -178,7 +202,7 @@ with Browser(config) as browser:
 ''',timeout=150)
 
 
-def test_BR_003_BR_004_AG_006_late_fatal_state_and_cleanup_are_private(fixture_web):
+def test_BR_003_BR_004_AG_006_late_fatal_state_and_cleanup_are_private(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + FAKE_MAIN + r'''
 with Browser(config) as browser:
@@ -223,7 +247,7 @@ with Browser(config) as browser:
 ''',timeout=150)
 
 
-def test_BR_003_BR_004_AG_006_native_backstop_revokes_exact_request(fixture_web):
+def test_BR_003_BR_004_AG_006_native_backstop_revokes_exact_request(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + FAKE_MAIN + r'''
 with Browser(config) as browser:
@@ -267,7 +291,7 @@ with Browser(config) as browser:
 ''',timeout=150)
 
 
-def test_BR_003_AG_006_whole_deadline_includes_owned_cleanup(fixture_web):
+def test_BR_003_AG_006_whole_deadline_includes_owned_cleanup(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + FAKE_MAIN + r'''
 with Browser(config) as browser:
@@ -313,10 +337,11 @@ with Browser(config) as browser:
 ''',timeout=150)
 
 
-def test_BR_004_AG_010_confirmed_loss_reconnects_same_browser_without_replay(fixture_web):
+def test_BR_004_AG_010_confirmed_loss_reconnects_same_browser_without_replay(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:
         owned = run.container
+        assert isinstance(owned, str)
         stack.browser_probe(SETUP + FAKE_MAIN + r'''
 with Browser(config) as browser:
     tab=open_fixture(browser);gate=browser.session(target_id=tab)
@@ -362,7 +387,9 @@ with Browser(config) as browser:
 
 
 @pytest.mark.parametrize('case', ['close', 'fatal'])
-def test_BR_003_AG_006_real_owner_cleanup_is_bounded_and_stop_precedes_cleanup(fixture_web, case):
+def test_BR_003_AG_006_real_owner_cleanup_is_bounded_and_stop_precedes_cleanup(
+    fixture_web: WebFixture, case: str
+) -> None:
     """AG_005"""
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + FAKE_MAIN + '\ncase='+repr(case)+'\n'+r'''
@@ -425,10 +452,13 @@ with Browser(config) as browser:
 ''', timeout=150)
 
 
-def test_BR_003_AG_005_AG_006_MI_035_native_completed_close_allows_final_answer(fixture_web):
+def test_BR_003_AG_005_AG_006_MI_035_native_completed_close_allows_final_answer(
+    fixture_web: WebFixture,
+) -> None:
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:
         owned = run.container
+        assert isinstance(owned, str)
         stack.browser_probe(SETUP + FAKE_MAIN + r'''
 mission=importlib.import_module('plugins.signal-scout.scout_runtime.mission')
 plugin=get_plugin_manager()._plugins['signal-scout'].module

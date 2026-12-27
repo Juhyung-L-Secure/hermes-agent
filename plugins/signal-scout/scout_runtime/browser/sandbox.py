@@ -1,8 +1,14 @@
 import re
 import time
+from typing import TYPE_CHECKING
 
 from ._errors import OwnershipFailure
 from .facts import Intent
+
+
+if TYPE_CHECKING:
+    from .owner import Browser
+    from .session import BrowserSession
 
 
 _PROTECTIONS = tuple(re.compile(re.escape(label) + r'\s+Yes\b') for label in (
@@ -10,8 +16,8 @@ _PROTECTIONS = tuple(re.compile(re.escape(label) + r'\s+Yes\b') for label in (
 ))
 
 
-def verify_sandbox(candidate):
-    connection = candidate._cdp
+def verify_sandbox(candidate: "BrowserSession") -> None:
+    connection = candidate._transport
     deadline = time.monotonic() + connection.timeout
     connection.capture_deadline = deadline
     try:
@@ -38,7 +44,7 @@ def verify_sandbox(candidate):
         connection.capture_deadline = None
 
 
-def startup_sandbox(browser):
+def startup_sandbox(browser: "Browser") -> str | None:
     from .lifetime import RequestAuthority, _RequestBrowser
     from .session import BrowserSession
 

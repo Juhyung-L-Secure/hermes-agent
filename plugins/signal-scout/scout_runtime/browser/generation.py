@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from typing import NotRequired, TypedDict
 
 import psutil
 
@@ -19,19 +20,25 @@ logger = logging.getLogger(__name__)
 _DRIVER = '/usr/local/bin/agent-browser'
 
 
+class _NativeResponse(TypedDict):
+    success: bool
+    error: NotRequired[str]
+    data: NotRequired[dict[str, object]]
+
+
 class GenerationHelper:
-    def __init__(self, task, endpoint):
+    def __init__(self, task: str, endpoint: str) -> None:
         self.task, self.endpoint = task, endpoint
         self.retired = threading.Event()
         self.finished = threading.Event()
 
-    def start(self, *, wait=False):
+    def start(self, *, wait: bool = False) -> None:
         if wait:
             self._start()
         else:
             threading.Thread(target=self._start, daemon=True, name='scout-generation-helper').start()
 
-    def _start(self):
+    def _start(self) -> None:
         try:
             if not self.retired.is_set():
                 SUPERVISOR_REGISTRY.get_or_start(self.task, self.endpoint)
@@ -42,26 +49,26 @@ class GenerationHelper:
         finally:
             self.finished.set()
 
-    def retire(self):
+    def retire(self) -> None:
         self.retired.set()
         threading.Thread(target=SUPERVISOR_REGISTRY.stop, args=(self.task,), daemon=True,
                          name='scout-retire-generation').start()
 
 
-def _owns_daemon(pid, directory):
+def _owns_daemon(pid: int, directory: Path) -> bool:
     process = psutil.Process(pid)
     return process.exe() == _DRIVER and process.environ().get('AGENT_BROWSER_SOCKET_DIR') == str(directory)
 
 
 class NativeBrowser:
-    def __init__(self, endpoint):
+    def __init__(self, endpoint: str) -> None:
         self.endpoint = endpoint
         self.helper: GenerationHelper | None = None
         self.directory: Path | None = None
         self._lock = threading.Lock()
         self._closed = False
 
-    def command(self, name, args, *, timeout):
+    def command(self, name: str, args: list[str], *, timeout: float) -> _NativeResponse:
         with self._lock:
             if self._closed:
                 raise RuntimeError('Native browser session closed.')
@@ -98,7 +105,7 @@ class NativeBrowser:
                 return {'success': False, 'error': 'Invalid browser command response.'}
             return result
 
-    def close(self):
+    def close(self) -> None:
         with self._lock:
             self._closed = True
             directory, self.directory = self.directory, None

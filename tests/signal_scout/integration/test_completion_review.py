@@ -1,6 +1,10 @@
-from datetime import datetime, timezone
+from __future__ import annotations
+
 import importlib
 import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import httpx
 import pytest
@@ -12,6 +16,11 @@ from tests.signal_scout.integration.test_research_context_delivery import (
     research_texts,
 )
 from tests.signal_scout.reporting.test_reports import Console, settings
+from tests.signal_scout.support.model import FakeSession
+
+if TYPE_CHECKING:
+    from tests.signal_scout.integration.test_research_context_delivery import PlanReply
+    from tests.signal_scout.support.model import JsonObject
 
 
 GOAL = 'Check the admission fee and opening day. Use only public information.'
@@ -21,21 +30,21 @@ OPENING = 'The exhibit opens on Friday.'
 MODES = ['codex_responses', 'chat_completions']
 
 
-def navigate(path):
+def navigate(path: str) -> JsonObject:
     return {'action': 'navigate', 'args': {'url': 'https://museum.example/' + path}}
 
 
-def observed(snapshot):
+def observed(snapshot: str) -> JsonObject:
     return {'status': 'success', 'execution_started': True, 'reason': None,
             'data': {'snapshot': snapshot, 'target_id': 'museum'}}
 
 
-def approve(fee, opening):
+def approve(fee: int, opening: int) -> str:
     return json.dumps({'verdict': 'complete', 'support': [
         {'id': fee, 'quote': FEE}, {'id': opening, 'quote': OPENING}]})
 
 
-def review_case(request, mode):
+def review_case(request: JsonObject, mode: str) -> JsonObject:
     assert not request.get('tools') and not request.get('previous_response_id')
     records = content(request, mode)
     if mode == 'chat_completions':
@@ -53,7 +62,9 @@ def review_case(request, mode):
 
 
 @pytest.mark.parametrize('mode', MODES)
-def test_MI_039_RP_038_native_review_uses_isolated_evidence_and_reports_usage(tmp_path, monkeypatch, mode):
+def test_MI_039_RP_038_native_review_uses_isolated_evidence_and_reports_usage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
     reporting = importlib.import_module('plugins.signal-scout.reporting')
     page = importlib.import_module('plugins.signal-scout.scout_runtime.browser.observation')
     observations = iter([None, None, None, page.PageObservation(changes=(OPENING,))])
@@ -107,8 +118,10 @@ def test_MI_039_RP_038_native_review_uses_isolated_evidence_and_reports_usage(tm
 
 
 @pytest.mark.parametrize('refusal', [False, True])
-def test_MI_039_rejects_mixed_tool_and_review(tmp_path, monkeypatch, refusal):
-    def plan(index, body):
+def test_MI_039_rejects_mixed_tool_and_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: bool
+) -> None:
+    def plan(index: int, body: JsonObject) -> PlanReply:
         if index == 1:
             return navigate('schedule')
         if index == 2:
@@ -127,14 +140,19 @@ def test_MI_039_rejects_mixed_tool_and_review(tmp_path, monkeypatch, refusal):
                          browser_result=lambda _: observed(ANSWER)) as (research, _, wires, _, _, control):
         result = research.resolve(GOAL)
         assert len(wires) == 3 and review_case(wires[-1], 'chat_completions')['draft'] == ANSWER
+        assert isinstance(control.browser, FakeSession)
         assert control.browser.requests == [navigate('schedule')]
+        assert result['final_response'] is not None
         assert result['scout_incomplete'] and 'Unverified draft.' in result['final_response']
         assert ANSWER in result['final_response'] and 'private-refusal' not in result['final_response']
+        assert control.reason is not None
         assert ('provider refusal' if refusal else 'unexpected output') in control.reason
 
 
 @pytest.mark.parametrize('mode', MODES)
-def test_MI_040_native_correction_preserves_goal_and_tasks_after_compaction(tmp_path, monkeypatch, mode):
+def test_MI_040_native_correction_preserves_goal_and_tasks_after_compaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
     tasks = [
         {'id': 'fee', 'content': 'Fee confirmed on the admissions page.', 'status': 'completed'},
         {'id': 'day', 'content': 'Find the opening day.', 'status': 'in_progress'},
@@ -150,7 +168,7 @@ def test_MI_040_native_correction_preserves_goal_and_tasks_after_compaction(tmp_
         ANSWER, approve(1, len(actions)),
     ])
 
-    def source(proposal):
+    def source(proposal: JsonObject) -> JsonObject:
         if proposal == actions[0]:
             return observed(FEE)
         if proposal == actions[-1]:
@@ -162,6 +180,7 @@ def test_MI_040_native_correction_preserves_goal_and_tasks_after_compaction(tmp_
                          threshold_tokens=52000, observe_page=lambda: None,
                          on_compress=lambda _, index: boundaries.append(index)) as (
                              research, agent, wires, _, summaries, control):
+        assert isinstance(control.browser, FakeSession)
         browser = control.browser
         initial = agent.session_id
         result = research.resolve(GOAL)
@@ -188,8 +207,8 @@ def test_MI_040_native_correction_preserves_goal_and_tasks_after_compaction(tmp_
             assert 'Skipped the members-only portal.' in text
 
 
-def test_MI_040_native_interruption_bypasses_review(tmp_path, monkeypatch):
-    def cancel(_):
+def test_MI_040_native_interruption_bypasses_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def cancel(_: object) -> JsonObject:
         agent.interrupt(hard_cancel=True)
         return observed(FEE)
 
@@ -197,7 +216,9 @@ def test_MI_040_native_interruption_bypasses_review(tmp_path, monkeypatch):
             research, agent, wires, _, _, control):
         result = research.resolve(GOAL)
         assert result['interrupted'] and result['scout_incomplete']
+        assert result['final_response'] is not None
         assert result['final_response'].startswith('Partial research report')
         assert len(wires) == 1 and wires[0]['tools']
+        assert isinstance(control.browser, FakeSession)
         assert control.browser.requests == [navigate('admissions')]
         assert list(control.requests.values()) == ['research']

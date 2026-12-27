@@ -1,7 +1,12 @@
+from collections.abc import Sequence
+
 from ._errors import ActionRejected
 
 
-def _clip(points, width, height):
+Point = tuple[float, float]
+
+
+def _clip(points: list[Point], width: float, height: float) -> list[Point]:
     for axis, bound, greater in ((0, 0, True), (0, width, False),
                                  (1, 0, True), (1, height, False)):
         result = []
@@ -21,7 +26,8 @@ def _clip(points, width, height):
     return points
 
 
-def _project(point, quad, width, height, *, inverse=False):
+def _project(point: Point, quad: Sequence[float], width: float, height: float, *,
+             inverse: bool = False) -> Point:
     a, b, c, d = [quad[i:i + 2] for i in range(0, 8, 2)]
     dx, dy = a[0] - b[0] + c[0] - d[0], a[1] - b[1] + c[1] - d[1]
     if dx == dy == 0:

@@ -1,3 +1,4 @@
+from __future__ import annotations
 
 import importlib
 import json
@@ -6,6 +7,8 @@ import selectors
 import subprocess
 import time
 from contextlib import ExitStack
+from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import Mock
 
 import pytest
@@ -13,15 +16,23 @@ import yaml
 
 from tests.signal_scout.support.stack import lifecycle
 
+if TYPE_CHECKING:
+    from browser_run import ContainerInfo
+
+    from tests.signal_scout.support.model import JsonObject
+    from tests.signal_scout.support.stack import ScoutStack
+
 browser_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser.owner')
 
 
-def docker(*args):
+def docker(*args: str) -> str:
     return subprocess.check_output(['docker', *args], text=True, timeout=90).strip()
 
 
 @pytest.mark.parametrize('foreign_collision', [False, True])
-def test_SR_005_create_then_start_failure_removes_only_attempted_owner(scout_stack, tmp_path, monkeypatch, foreign_collision):
+def test_SR_005_create_then_start_failure_removes_only_attempted_owner(
+    scout_stack: ScoutStack, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, foreign_collision: bool
+) -> None:
     """SR_024"""
     from tests.signal_scout.support.diagnostics import saved_run
     override = tmp_path / 'cannot-start.yaml'
@@ -36,7 +47,7 @@ def test_SR_005_create_then_start_failure_removes_only_attempted_owner(scout_sta
     cleanup.callback(docker, 'rm', foreign)
     create = run._create_browser
     creation_rejected = False
-    def observe_create(name, *, timeout=lifecycle.DOCKER_COMMAND_TIMEOUT):
+    def observe_create(name: str, *, timeout: float = lifecycle.DOCKER_COMMAND_TIMEOUT) -> str:
         nonlocal creation_rejected
         try:
             return create(name, timeout=timeout)
@@ -46,7 +57,7 @@ def test_SR_005_create_then_start_failure_removes_only_attempted_owner(scout_sta
     monkeypatch.setattr(run, '_create_browser', observe_create)
     observed = []
     inspect = run.inspect_owned
-    def observe_owned(*, timeout=lifecycle.DOCKER_COMMAND_TIMEOUT):
+    def observe_owned(*, timeout: float = lifecycle.DOCKER_COMMAND_TIMEOUT) -> ContainerInfo:
         info = inspect(timeout=timeout)
         observed.append(info)
         return info
@@ -83,8 +94,11 @@ def test_SR_005_create_then_start_failure_removes_only_attempted_owner(scout_sta
                 assert foreign_collision and creation_rejected
                 info = json.loads(docker('inspect', foreign))[0]
                 assert info['Name'] == '/' + foreign_name and info['State']['Status'] == 'created'
+                assert run.lock is not None
                 cleanup.callback(os.close, run.lock)
+                assert run._config_override is not None
                 cleanup.callback(run._config_override.unlink, missing_ok=True)
+                assert run._diagnostics is not None
                 cleanup.callback(run._diagnostics.close)
 
 
@@ -94,13 +108,15 @@ def test_SR_005_create_then_start_failure_removes_only_attempted_owner(scout_sta
     ('CDP WebSocket connect failed: connection refused', True),
     ('net::ERR_PROXY_CONNECTION_FAILED', False),
 ])
-def test_SR_005_driver_transport_failure_is_terminal_with_healthy_discovery(monkeypatch, error, terminal):
+def test_SR_005_driver_transport_failure_is_terminal_with_healthy_discovery(
+    monkeypatch: pytest.MonkeyPatch, error: str, terminal: bool
+) -> None:
     monkeypatch.setenv('BROWSER_CDP_URL', 'owned-endpoint')
     browser = browser_module.Browser({'browser': {'command_timeout': 30}})
     browser.ready = True
     monkeypatch.setattr(browser, 'verify_control', lambda: None)
     calls = []
-    def command(*args, **kwargs):
+    def command(*args: object, **kwargs: object) -> JsonObject:
         calls.append(args)
         return {'success': False, 'error': error} if len(calls) == 1 else {'success': True, 'data': {'result': True}}
     monkeypatch.setattr(browser._native, 'command', command)
@@ -116,8 +132,9 @@ def test_SR_005_driver_transport_failure_is_terminal_with_healthy_discovery(monk
         assert len(calls) == 2
 
 
-def test_SR_005_live_driver_reset_is_terminal_with_healthy_discovery(scout_stack):
+def test_SR_005_live_driver_reset_is_terminal_with_healthy_discovery(scout_stack: ScoutStack) -> None:
     with pytest.raises(RuntimeError, match='observed driver transport loss'), scout_stack.browser_run() as run:
+        assert isinstance(run.container, str)
         identity = run.container
         code = """
 import http.client, importlib, json, os, signal, socket, threading, time
@@ -196,6 +213,7 @@ print('terminal; discovery healthy', flush=True)
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             with selectors.DefaultSelector() as selector:
+                assert process.stdout is not None
                 selector.register(process.stdout, selectors.EVENT_READ)
                 assert selector.select(timeout=30), 'Driver fixture did not become ready'
                 port = int(process.stdout.readline())
@@ -224,7 +242,7 @@ print('terminal; discovery healthy', flush=True)
 
 
 @pytest.mark.parametrize('grace', [65, 120, 300])
-def test_SR_005_shutdown_deadline_includes_supported_grace(monkeypatch, grace):
+def test_SR_005_shutdown_deadline_includes_supported_grace(monkeypatch: pytest.MonkeyPatch, grace: int) -> None:
     run = lifecycle.BrowserRun.__new__(lifecycle.BrowserRun)
     run.config = lifecycle.settings.load_settings(lifecycle.CONFIG)
     run.config['scout_lifecycle']['shutdown_timeout'] = grace
@@ -243,11 +261,14 @@ def test_SR_005_shutdown_deadline_includes_supported_grace(monkeypatch, grace):
     assert run.container is None
 
 
-def test_SR_005_configured_long_shutdown_removes_stopped_launcher(scout_stack, tmp_path):
+def test_SR_005_configured_long_shutdown_removes_stopped_launcher(
+    scout_stack: ScoutStack, tmp_path: Path
+) -> None:
     with scout_stack.browser_run() as run:
         identity = run.container
+        assert isinstance(identity, str)
         config = run.config.copy()
-        config['scout_lifecycle'] = dict(config['scout_lifecycle'], shutdown_timeout=65)
+        config['scout_lifecycle'] = {**config['scout_lifecycle'], 'shutdown_timeout': 65}
         path = tmp_path / 'long-shutdown.yaml'
         path.write_text(yaml.safe_dump(config))
         run.config = lifecycle.settings.load_settings(path)

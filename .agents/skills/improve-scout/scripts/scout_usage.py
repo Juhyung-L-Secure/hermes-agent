@@ -1,9 +1,15 @@
 import hashlib
 import json
 import signal
+from typing import NoReturn, TypedDict
 
 
-def _read():
+class ProbeResult(TypedDict):
+    identity: str
+    windows: list[list[float]]
+
+
+def _read() -> ProbeResult:
     from agent.codex_headers import codex_cloudflare_headers
     from hermes_cli.auth import read_credential_pool
     import httpx
@@ -33,8 +39,8 @@ def _read():
     return {"identity": hashlib.sha256(account.encode()).hexdigest(), "windows": windows}
 
 
-def probe():
-    def expire(*_):
+def probe() -> None:
+    def expire(*_: object) -> NoReturn:
         raise SystemExit(1)
 
     signal.signal(signal.SIGALRM, expire)

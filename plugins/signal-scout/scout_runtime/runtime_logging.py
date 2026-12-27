@@ -7,10 +7,13 @@ import re
 import signal
 import sys
 import time
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .settings import ScoutSettings
 
 
-
-def diagnostic():
+def diagnostic() -> None:
     """Emit fixed diagnostic; exception text, paths, and input never enter stderr."""
     try:
         print("scout logging write failed", file=sys.stderr)
@@ -18,14 +21,14 @@ def diagnostic():
         pass
 
 
-def _rotating_handler(component, config, *, directory=None):
+def _rotating_handler(component: str, config: "ScoutSettings", *, directory: Path | None = None) -> RotatingFileHandler:
     settings = config['logging']
     directory = Path('/var/log/scout') if directory is None else directory
     return RotatingFileHandler(directory / (component + '.log'),
         maxBytes=settings['max_size_mb'] * 1024 ** 2, backupCount=settings['backup_count'], encoding='utf-8')
 
 
-def configure_logging(component, config):
+def configure_logging(component: str, config: "ScoutSettings") -> None:
     """Reuse Hermes queue/rotation for Scout; use stdlib rotation for network helpers.
 
     Native diagnostics retain their context under Hermes secret redaction.
@@ -37,15 +40,15 @@ def configure_logging(component, config):
     root.setLevel(logging.DEBUG)
     if not any(getattr(handler, "_scout_console", False) for handler in root.handlers):
         console = logging.StreamHandler()
-        console._scout_console = True
+        setattr(console, "_scout_console", True)
         console.setLevel(logging.WARNING)
         if component == "scout":
             from agent.redact import RedactingFormatter
 
             console.setFormatter(RedactingFormatter())
-        console.handleError = lambda _record: diagnostic()
+        console.handleError = lambda record: diagnostic()
         root.addHandler(console)
-    handlers = []
+    handlers: list[RotatingFileHandler] = []
     try:
         if component == "scout":
             import hermes_logging
@@ -76,26 +79,26 @@ def configure_logging(component, config):
             if Path(handler.baseFilename).name == "errors.log":
                 level = max(logging.WARNING, level)
             handler.setLevel(level)
-            handler.handleError = lambda _record: diagnostic()
+            handler.handleError = lambda record: diagnostic()
 
 
-def event(component, code, level="INFO"):
+def event(component: str, code: str, level: str = "INFO") -> None:
     """Attempt one sanitized event; no caller-supplied data is interpolated."""
     logging.getLogger("signal_scout." + component).log(getattr(logging, level), "event=" + code,
                                                       extra={"scout_component": component, "scout_event": code})
 
 
-def _writer_path(run):
+def _writer_path(run: str) -> Path:
     if not re.fullmatch('[0-9a-f]{32}', run):
         raise ValueError('Invalid browser writer ownership.')
     return Path('/tmp/scout-browser-writer-' + run + '.json')
 
 
-def _process_start(pid):
+def _process_start(pid: int) -> str:
     return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
 
 
-def stop_browser_writer(run, timeout):
+def stop_browser_writer(run: str, timeout: float) -> bool:
     path = _writer_path(run)
     if not path.exists():
         return True
@@ -121,7 +124,7 @@ def stop_browser_writer(run, timeout):
     return True
 
 
-def browser_writer(run):
+def browser_writer(run: str) -> None:
     from .settings import load_settings
     from .process_output import Lines
 
@@ -135,7 +138,7 @@ def browser_writer(run):
         owned = True
         handler = _rotating_handler('browser', config)
         handler.setFormatter(logging.Formatter('%(message)s'))
-        def failed(_record):
+        def failed(record: logging.LogRecord) -> None:
             raise OSError('Browser diagnostic storage unavailable.')
         handler.handleError = failed
         lines = Lines(config['scout_diagnostics']['max_record_bytes'])

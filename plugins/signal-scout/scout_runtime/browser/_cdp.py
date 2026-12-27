@@ -1,24 +1,31 @@
 
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 import json
 import logging
 import time
+from typing import TYPE_CHECKING, cast, overload
 from urllib.parse import urlsplit
 
-from websockets.sync.client import connect
+from websockets.sync.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 
-from .facts import command_intent
+from . import cdp_types
+from .facts import Intent, command_intent
 from ._errors import RequestRevoked
+
+
+if TYPE_CHECKING:
+    from .lifetime import RequestAuthority
 
 
 logger = logging.getLogger(__name__)
 EVIDENCE_WORLD = 'scout-evidence'
 
 
-def _destination(url):
+def _destination(url: str) -> tuple[str, str | None, int | None, tuple[str, ...], str, str, bool, bool]:
     parts = urlsplit(url)
     port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
     segments = parts.path.removeprefix("/").split("/")
@@ -96,7 +103,7 @@ class _Observation:
     same_document: bool = False
     acknowledged: float | None = None
 
-    def event(self, response):
+    def event(self, response: cdp_types._Packet) -> None:
         if not self.sent or response.get("sessionId") != self.session:
             return
         values = response.get("params", {})
@@ -140,14 +147,15 @@ class _Observation:
             elif method == "Page.navigatedWithinDocument":
                 self.same_document = True
 
-    def ready_loaders(self):
+    def ready_loaders(self) -> set[str]:
         anchored = self.starts & self.commits
         if self.expected is not None:
             anchored.add(self.expected)
+        frame, deadline = cast(str, self.frame), cast(float, self.deadline)
         return {loader for loader in anchored - self.restorations
-                if (self.frame, loader) in self.ready and self.ready[self.frame, loader] <= self.deadline}
+                if (frame, loader) in self.ready and self.ready[frame, loader] <= deadline}
 
-    def candidate(self, key):
+    def candidate(self, key: _DocumentKey) -> _NavigationOutcome:
         if (key.session, key.frame) != (self.session, self.frame):
             return _NavigationOutcome.UNCONFIRMED
         if self.native is not None:
@@ -164,7 +172,7 @@ class _Observation:
             return _NavigationOutcome.READY
         return _NavigationOutcome.UNCONFIRMED
 
-    def classify(self, page):
+    def classify(self, page: _Page) -> tuple[_NavigationOutcome, str]:
         key = page.key
         outcome = self.candidate(key)
         if outcome in {_NavigationOutcome.READY, _NavigationOutcome.RESTORED} and key != self.confirmed:
@@ -172,7 +180,8 @@ class _Observation:
         if self.baseline is not None:
             return outcome, "same" if key == self.baseline else "changed"
         if outcome is _NavigationOutcome.SAME_DOCUMENT:
-            if self.commits or key != self.confirmed or _destination(page.url) != _destination(self.requested_url):
+            if (self.commits or key != self.confirmed
+                    or _destination(page.url) != _destination(cast(str, self.requested_url))):
                 return _NavigationOutcome.UNCONFIRMED, "unknown"
             return outcome, "same"
         if self.expected is not None and not page.url.startswith(("http://", "https://")):
@@ -185,7 +194,7 @@ class _Observation:
 
 
 class _ProtocolError(Exception):
-    def __init__(self, error):
+    def __init__(self, error: Mapping[str, object]) -> None:
         code, message = error.get("code"), error.get("message")
         self.frame_unavailable = code in {-32602, -32000} and message in {
             "No frame for given id found", "Frame with the given id was not found.",
@@ -206,20 +215,20 @@ class _ProtocolError(Exception):
 
 @dataclass
 class _Connection:
-    socket: object
+    socket: ClientConnection
     sequence: int = 0
     sessions: dict[str, str] = field(default_factory=dict)
     observers: set[str] = field(default_factory=set)
-    dialogs: set[str] = field(default_factory=set)
+    dialogs: set[str | None] = field(default_factory=set)
     reusable: bool = True
 
-    def abort(self):
+    def abort(self) -> None:
         self.reusable = False
         self.sessions.clear()
         self.observers.clear()
         self.socket.close_socket()
 
-    def close(self):
+    def close(self) -> None:
         self.reusable = False
         self.sessions.clear()
         self.observers.clear()
@@ -227,17 +236,29 @@ class _Connection:
 
 
 class _CDP:
-    def __init__(self, endpoint, timeout, observation_timeout, interaction_observation_timeout, authority=None,
-                 *, connection=None):
+    @overload
+    def __init__(self, endpoint: str, timeout: float, observation_timeout: float,
+                 interaction_observation_timeout: float, authority: "RequestAuthority | None" = None,
+                 *, connection: None = None) -> None: ...
+
+    @overload
+    def __init__(self, endpoint: str, timeout: float, observation_timeout: float,
+                 interaction_observation_timeout: float, authority: "RequestAuthority",
+                 *, connection: _Connection | None = None) -> None: ...
+
+    def __init__(self, endpoint: str, timeout: float, observation_timeout: float,
+                 interaction_observation_timeout: float, authority: "RequestAuthority | None" = None,
+                 *, connection: _Connection | None = None) -> None:
         self.authority = authority
-        self.capture_deadline = None
+        self.capture_deadline: float | None = None
         self.timeout = timeout
         self.observation_timeout = observation_timeout
         self.interaction_observation_timeout = interaction_observation_timeout
-        self._observation = None
+        self._observation: _Observation | None = None
+        self._connection: _Connection | None
         if connection is not None:
             self._connection = connection
-            authority.transport = self
+            cast("RequestAuthority", authority).transport = self
         else:
             if authority is not None:
                 authority.check()
@@ -248,46 +269,51 @@ class _CDP:
                 authority.attach(self)
 
     @property
-    def connection(self):
+    def owned(self) -> _Connection:
         if self._connection is None:
             raise RequestRevoked('Browser connection ownership released.')
-        return self._connection.socket
+        return self._connection
 
     @property
-    def sequence(self):
-        return self._connection.sequence
+    def connection(self) -> ClientConnection:
+        return self.owned.socket
 
     @property
-    def reusable(self):
+    def sequence(self) -> int:
+        return self.owned.sequence
+
+    @property
+    def reusable(self) -> bool:
         return self._connection is not None and self._connection.reusable
 
-    def release(self):
+    def release(self) -> _Connection:
         connection, self._connection = self._connection, None
         self.authority = None
-        return connection
+        return cast(_Connection, connection)
 
-    def _log(self, level, message, *args, **kwargs):
+    def _log(self, level: int, message: str, *args: object, exc_info: bool | None = None) -> None:
         try:
             logger.log(level, "utc=%s local=%s remote=%s " + message,
                 datetime.now(timezone.utc).isoformat(),
                 getattr(self.connection, "local_address", None),
-                getattr(self.connection, "remote_address", None), *args, **kwargs)
+                getattr(self.connection, "remote_address", None), *args, exc_info=exc_info)
         except Exception:
             pass
 
-    def _event(self, response):
+    def _event(self, response: cdp_types._Packet) -> None:
         method = response.get("method")
         values = response.get("params", {})
         if not isinstance(values, dict):
             raise ValueError("Invalid browser protocol event.")
-        sessions = self._connection.sessions
+        connection = self.owned
+        sessions = connection.sessions
         if method in {'Target.detachedFromTarget', 'Target.targetDestroyed', 'Inspector.detached'}:
             detached = values.get('sessionId', response.get('sessionId'))
             for target, session in tuple(sessions.items()):
                 if target == values.get('targetId') or session == detached:
                     del sessions[target]
-                    self._connection.observers.discard(session)
-                    self._connection.dialogs.discard(session)
+                    connection.observers.discard(session)
+                    connection.dialogs.discard(session)
                     if self.authority is not None:
                         self.authority.renderer_issues.pop(target, None)
         elif (method in {'Inspector.targetCrashed', 'Target.targetCrashed'} and self.authority is not None
@@ -297,9 +323,9 @@ class _CDP:
                         or method == 'Target.targetCrashed' and target == values.get('targetId')):
                     self.authority.renderer_issues[target] = 'crashed'
         elif method == 'Page.javascriptDialogOpening':
-            self._connection.dialogs.add(response.get('sessionId'))
+            connection.dialogs.add(response.get('sessionId'))
         elif method == 'Page.javascriptDialogClosed':
-            self._connection.dialogs.discard(response.get('sessionId'))
+            connection.dialogs.discard(response.get('sessionId'))
         if method in {"Page.lifecycleEvent", "Page.frameNavigated", "Page.frameStartedNavigating",
                       "Page.frameRequestedNavigation", "Page.frameStartedLoading", "Page.navigatedWithinDocument"}:
             frame = values.get("frame", {})
@@ -315,7 +341,7 @@ class _CDP:
         if self._observation is not None:
             self._observation.event(response)
 
-    def _receive(self, deadline):
+    def _receive(self, deadline: float) -> cdp_types._Packet:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Browser receive deadline reached.")
@@ -336,7 +362,9 @@ class _CDP:
             self._event(response)
         return response
 
-    def command(self, method, params=None, session=None, *, intent=None, authority=None, root_target=None):
+    def command(self, method: str, params: Mapping[str, object] | None = None, session: str | None = None, *,
+                intent: Intent | None = None, authority: "RequestAuthority | None" = None,
+                root_target: str | None = None) -> cdp_types.CommandResult:
         if self._connection is None:
             raise RequestRevoked('Browser connection ownership released.')
         self._connection.sequence += 1
@@ -415,7 +443,7 @@ class _CDP:
                                 command_id, method, session, result["errorText"])
                     elif "loaderId" not in result:
                         observation.native = _NavigationOutcome.SAME_DOCUMENT
-                        observation.requested_url = params["url"]
+                        observation.requested_url = cast(Mapping[str, str], params)["url"]
                     else:
                         observation.expected = result["loaderId"]
                         observation.ready = {key: stamp for key, stamp in observation.ready.items()
@@ -445,15 +473,20 @@ class _CDP:
                 response_received, wait_state, protocol_code, protocol_message, exc_info=True)
             raise
 
-    def observe(self, effect, origin, inspect, capture, *, explicit=False, interaction=False, authority=None,
-                after_ack=None):
+    def observe(self, effect: Callable[[], object], origin: str | _DocumentKey,
+                inspect: Callable[[], _DocumentKey], capture: Callable[[], _Page], *, explicit: bool = False,
+                interaction: bool = False, authority: "RequestAuthority | None" = None,
+                after_ack: Callable[[], None] | None = None) -> _ObservedEffect:
         if self._observation is not None:
             raise RuntimeError("Browser observation is already active.")
         authority = authority or self.authority or getattr(self, '_local_authority', None)
         if authority is not None:
             authority.action_acknowledged = False
-        observation = (_Observation(origin) if explicit else
-                       _Observation(origin.session, origin.frame, origin, interaction, navigation=not interaction))
+        if explicit:
+            observation = _Observation(cast(str, origin))
+        else:
+            baseline = cast(_DocumentKey, origin)
+            observation = _Observation(baseline.session, baseline.frame, baseline, interaction, navigation=not interaction)
         connection = self.connection
         self._observation = observation
         try:
@@ -463,7 +496,7 @@ class _CDP:
                 raise ValueError("Browser effect acknowledgment unavailable.")
             authority = authority or self.authority or self._local_authority
             authority.action_acknowledged = True
-            began = observation.acknowledged
+            began = cast(float, observation.acknowledged)
             deadline = began + self.observation_timeout
             observation.deadline = deadline
             short_deadline = began + self.interaction_observation_timeout
@@ -497,15 +530,15 @@ class _CDP:
                     "response_received=True wait_state=document_observation", self.observation_timeout, int(elapsed * 1000))
             return _ObservedEffect(outcome, relation, page, self.observation_timeout, elapsed)
         except (ValueError, ConnectionClosed, OSError):
-            self._connection.reusable = False
+            self.owned.reusable = False
             raise
         finally:
             self._observation = None
 
-    def abort(self):
+    def abort(self) -> None:
         if self._connection is not None:
             self._connection.abort()
 
-    def close(self):
+    def close(self) -> None:
         if self._connection is not None:
             self._connection.close()

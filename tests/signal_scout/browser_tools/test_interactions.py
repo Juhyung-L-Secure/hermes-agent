@@ -1,14 +1,20 @@
+from __future__ import annotations
+
 import importlib
 import json
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tests.signal_scout.support.unit_browser import BrowserBoundary
 
 session = importlib.import_module('plugins.signal-scout.scout_runtime.browser.session')
 
 
-def test_AE_001_incomplete_label_metadata_keeps_unambiguous_controls(boundary):
+def test_AE_001_incomplete_label_metadata_keeps_unambiguous_controls(boundary: BrowserBoundary) -> None:
     gate = boundary.session
     del gate._execute, gate._snapshot
     frame = session._Frame(gate._selected, 'session', 7, 9, 'loader', None)
-    gate._frames = lambda _: session._FrameScan({'root': frame})
+    setattr(gate, '_frames', lambda _: session._FrameScan({'root': frame}))
     nodes = [
         {'nodeId': '1', 'frameId': 'root', 'backendDOMNodeId': 11, 'role': {'value': 'radio'}},
         {'nodeId': '2', 'frameId': 'root', 'backendDOMNodeId': 12, 'role': {'value': 'checkbox'},
@@ -19,7 +25,7 @@ def test_AE_001_incomplete_label_metadata_keeps_unambiguous_controls(boundary):
              {'nativeSource': 'labelfor', 'nativeSourceValue': {'relatedNodes': [{'backendDOMNodeId': 14}]}},
          ]}},
     ]
-    gate._accessibility = lambda _: {'root': nodes}
+    setattr(gate, '_accessibility', lambda _: {'root': nodes})
     snapshot = gate.dispatch({'action': 'snapshot', 'args': {}})
     assert snapshot['status'] == 'success'
     assert snapshot['data']['snapshot'].splitlines() == [
@@ -29,16 +35,16 @@ def test_AE_001_incomplete_label_metadata_keeps_unambiguous_controls(boundary):
     ]
 
 
-def test_AE_001_checked_state_changes_reach_review_without_rebinding(boundary):
+def test_AE_001_checked_state_changes_reach_review_without_rebinding(boundary: BrowserBoundary) -> None:
     review = importlib.import_module('plugins.signal-scout.scout_runtime.review')
     evidence = importlib.import_module('plugins.signal-scout.scout_runtime.review_evidence').Evidence()
     gate = boundary.session
     del gate._execute, gate._snapshot
     frame = session._Frame(gate._selected, 'session', 7, 9, 'loader', None)
-    gate._frames = lambda _: session._FrameScan({'root': frame})
+    setattr(gate, '_frames', lambda _: session._FrameScan({'root': frame}))
     node = {'nodeId': '1', 'frameId': 'root', 'backendDOMNodeId': 11,
             'role': {'value': 'checkbox'}, 'name': {'value': 'Updates'}}
-    gate._accessibility = lambda _: {'root': [node]}
+    setattr(gate, '_accessibility', lambda _: {'root': [node]})
     request = {'action': 'snapshot', 'args': {}}
     for state in ('mixed', 'true', 'false'):
         node['properties'] = [{'name': 'checked', 'value': {'type': 'tristate', 'value': state}}]

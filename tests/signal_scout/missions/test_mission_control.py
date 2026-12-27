@@ -1,14 +1,25 @@
-from copy import deepcopy
+from __future__ import annotations
+
 import importlib
-from types import SimpleNamespace
+from copy import deepcopy
+from types import ModuleType, SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from scout_runtime.browser.results import BrowserResult, BrowserStatus
+    from scout_runtime.browser.triage import PublicTriage
+    from scout_runtime.hermes import ConversationResult, Message
+    from scout_runtime.mission import MissionControl
+
+    from tests.signal_scout.support.model import JsonObject
 
 mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
 models = importlib.import_module('plugins.signal-scout.scout_runtime.model_requests')
 
 
-def control(**overrides):
+def control(**overrides: object) -> MissionControl:
     policy = {'research_model_requests': 1, 'research_seconds': 100,
               'finalization_model_requests': 2, 'finalization_seconds': 10,
               'max_consecutive_failures': 2}
@@ -16,7 +27,7 @@ def control(**overrides):
     return mission.MissionControl(policy, clock=lambda: 0)
 
 
-def test_MI_032_MI_035_logical_reserve_preserves_request_prefix_and_tools():
+def test_MI_032_MI_035_logical_reserve_preserves_request_prefix_and_tools() -> None:
     state = control()
     stopped, calls = [], []
     agent = SimpleNamespace(session_id='one', interrupt=lambda **kwargs: stopped.append(kwargs))
@@ -38,7 +49,7 @@ def test_MI_032_MI_035_logical_reserve_preserves_request_prefix_and_tools():
     assert state.finish({'completed': True, 'final_response': 'One finding.'})['scout_incomplete'] is True
 
 
-def test_MI_035_no_model_answer_has_truthful_fallback_and_nonzero_outcome():
+def test_MI_035_no_model_answer_has_truthful_fallback_and_nonzero_outcome() -> None:
     state = control()
     state.require_report('Browser unavailable.')
     result = state.finish({'completed': False})
@@ -54,24 +65,25 @@ def test_MI_035_no_model_answer_has_truthful_fallback_and_nonzero_outcome():
     pytest.param(2, 'Verified fixture finding.', id='interrupted-retry-with-finding'),
 ])
 def test_MI_032_MI_035_real_native_middleware_short_circuits_denied_nonstreaming_provider(
-        native_plugin, max_attempts, finding):
-    import json
+    native_plugin: ModuleType, max_attempts: int, finding: str | None
+) -> None:
     from functools import partial
     from hermes_cli.plugins import get_plugin_manager
     from tests.signal_scout.support.model import FakeSession
-    from tests.signal_scout.support.model_fixture import FAKE_MAIN
+    from tests.signal_scout.support.model_fixture import load_model_fixture
 
-    scope = {'json': json}
-    exec(FAKE_MAIN, scope)
+    scope = load_model_fixture()
     state = control(finalization_model_requests=1)
     gate = FakeSession()
-    history = [{'role': 'user', 'content': 'Check the first source.'},
+    history: list[Message] = [{'role': 'user', 'content': 'Check the first source.'},
                {'role': 'assistant', 'content': finding}] if finding else []
-    def plan(index, kwargs):
+    def plan(index: int, kwargs: JsonObject) -> SimpleNamespace:
         assert index <= 2, 'Denied logical request reached provider'
         assert kwargs.get('stream') is not True
         return scope['response']([scope['tool']({'action': 'snapshot', 'args': {}}, call_id=str(index))], content='')
-    plugin_models = get_plugin_manager()._plugins['signal-scout'].module.model_requests
+    plugin = get_plugin_manager()._plugins['signal-scout'].module
+    assert plugin is not None
+    plugin_models = plugin.model_requests
     with scope['fake_main'](plan, iterations=8) as (agent, requests):
         agent._api_max_retries = max_attempts
         with native_plugin.bind_browser(gate, action_reference=native_plugin.load_action_reference(),
@@ -92,26 +104,31 @@ def test_MI_032_MI_035_real_native_middleware_short_circuits_denied_nonstreaming
         assert requests[1]['messages'][0] == requests[0]['messages'][0]
 
 
-def test_MI_035_failed_native_diagnostic_keeps_visible_findings_and_incomplete_answer_fails():
+def test_MI_035_failed_native_diagnostic_keeps_visible_findings_and_incomplete_answer_fails() -> None:
     from agent.message_sanitization import close_interrupted_tool_sequence
 
-    messages = [{'role': 'assistant', 'content': 'Verified fixture finding.', 'reasoning': 'Hidden reasoning.'},
+    messages: list[Message] = [{'role': 'assistant', 'content': 'Verified fixture finding.', 'reasoning': 'Hidden reasoning.'},
                 {'role': 'tool', 'content': 'Raw tool content.'}]
-    failure = {'completed': False, 'failed': True, 'final_response': 'API call failed: diagnostic, not findings.'}
+    failure: ConversationResult = {'completed': False, 'failed': True, 'final_response': 'API call failed: diagnostic, not findings.'}
     reason = 'Research incomplete. Native model conversation could not complete.'
     expected = 'Partial research report\n\nVerified fixture finding.\n\n' + reason
     result = control().finish({**failure, 'messages': messages})
     assert result['final_response'] == expected
     assert 'diagnostic' not in result['final_response'] and 'Hidden reasoning' not in result['final_response']
 
-    answer = {'role': 'assistant', 'content': 'A second verified finding.'}
+    answer: Message = {'role': 'assistant', 'content': 'A second verified finding.'}
+    assert failure['final_response'] is not None
     result = control().finish({**failure, 'error': failure['final_response'], 'messages': [*messages, answer]})
     assert result['final_response'] == 'Partial research report\n\nA second verified finding.\n\n' + reason
 
     error = 'Unknown tool.'
     reports = []
-    for native in ({'interrupted': True, 'final_response': ''},
-                   {'partial': True, 'error': error, 'final_response': error}):
+    failures: tuple[ConversationResult, ...] = (
+        {'interrupted': True, 'final_response': ''},
+        {'partial': True, 'error': error, 'final_response': error},
+    )
+    for native in failures:
+        assert native['final_response'] is not None
         closed = messages.copy()
         assert close_interrupted_tool_sequence(closed, native['final_response'])
         result = control().finish({**native, 'completed': False, 'messages': closed})
@@ -122,23 +139,31 @@ def test_MI_035_failed_native_diagnostic_keeps_visible_findings_and_incomplete_a
         'final_response': 'Useful partial finding.', 'scout_incomplete': True}) == mission.MissionOutcome.FAILURE
 
 
-def test_MI_032_MI_035_operational_streak_ignores_local_rejection_and_recovery_is_not_progress():
+def test_MI_032_MI_035_operational_streak_ignores_local_rejection_and_recovery_is_not_progress() -> None:
+    def feedback(status: BrowserStatus, *, failed: bool, ready: bool = False) -> BrowserResult:
+        triage: PublicTriage = {'mission': 'continue', 'allowed_operations': [], 'operational_failure': failed}
+        if ready:
+            triage['browser_use'] = 'ready'
+        return {'status': status, 'reason': None, 'execution_started': True, 'data': {'triage': triage}}
+
     state = control(max_consecutive_failures=3)
-    state.accept({'status': 'incomplete', 'data': {'triage': {'operational_failure': True, 'browser_use': 'ready'}}})
-    state.accept({'status': 'rejected', 'data': {}})
+    state.accept(feedback('incomplete', failed=True, ready=True))
+    state.accept({'status': 'rejected', 'reason': None, 'execution_started': False, 'data': {}})
     assert state.failures == 1
-    state.accept({'status': 'incomplete', 'data': {'triage': {'operational_failure': True, 'browser_use': 'ready'}}})
+    state.accept(feedback('incomplete', failed=True, ready=True))
     assert state.failures == 2 and state.mode == 'research'
-    state.accept({'status': 'success', 'data': {'triage': {'operational_failure': False, 'browser_use': 'ready'}}})
+    state.accept(feedback('success', failed=False, ready=True))
     assert state.failures == 0
-    state.accept({'status': 'incomplete', 'data': {'triage': {'operational_failure': True}}})
-    state.accept({'status': 'incomplete', 'data': {'triage': {'operational_failure': True}}})
-    state.accept({'status': 'incomplete', 'data': {'triage': {'operational_failure': True}}})
+    state.accept(feedback('incomplete', failed=True))
+    state.accept(feedback('incomplete', failed=True))
+    state.accept(feedback('incomplete', failed=True))
     assert state.mode == 'report_only' and state.failures == 3
 
 
 @pytest.mark.parametrize('limit', ['failures', 'time'])
-def test_AG_005_MI_032_current_tool_feedback_publishes_effective_mission_permission(native_plugin, limit):
+def test_AG_005_MI_032_current_tool_feedback_publishes_effective_mission_permission(
+    native_plugin: ModuleType, limit: str
+) -> None:
     import json
     from tests.signal_scout.support.model import FakeSession, dispatch
 
@@ -155,7 +180,7 @@ def test_AG_005_MI_032_current_tool_feedback_publishes_effective_mission_permiss
                        'operational_failure': limit == 'failures', 'allowed_operations': ['ordinary', 'close']}}}
     gate = FakeSession(original)
     native_dispatch = gate.dispatch
-    def action(request):
+    def action(request: JsonObject) -> JsonObject:
         result = native_dispatch(request)
         if limit == 'time':
             now[0] = 2
@@ -176,7 +201,7 @@ def test_AG_005_MI_032_current_tool_feedback_publishes_effective_mission_permiss
         assert len(gate.requests) == (2 if limit == 'failures' else 1)
 
 
-def test_AG_005_MI_035_effective_mission_feedback_preserves_containment_stop(native_plugin):
+def test_AG_005_MI_035_effective_mission_feedback_preserves_containment_stop(native_plugin: ModuleType) -> None:
     import json
     from tests.signal_scout.support.model import FakeSession, dispatch
 
@@ -194,7 +219,7 @@ def test_AG_005_MI_035_effective_mission_feedback_preserves_containment_stop(nat
         assert len(gate.requests) == 1 and stops == [True]
 
 
-def test_MI_032_MI_035_time_boundary_without_tool_output_keeps_reporting_reserve():
+def test_MI_032_MI_035_time_boundary_without_tool_output_keeps_reporting_reserve() -> None:
     now = [0]
     state = control(research_seconds=2, finalization_seconds=3)
     state.clock = lambda: now[0]
@@ -207,22 +232,20 @@ def test_MI_032_MI_035_time_boundary_without_tool_output_keeps_reporting_reserve
     assert state.requests == {'first': 'research', 'report': 'report_only'}
 
 
-def test_MI_035_real_native_hanging_report_provider_obeys_remaining_reserve(native_plugin):
-    import json
+def test_MI_035_real_native_hanging_report_provider_obeys_remaining_reserve(native_plugin: ModuleType) -> None:
     import threading
     import time
     from functools import partial
     from hermes_cli.plugins import get_plugin_manager
     from tests.signal_scout.support.model import FakeSession
-    from tests.signal_scout.support.model_fixture import FAKE_MAIN
+    from tests.signal_scout.support.model_fixture import load_model_fixture
 
-    scope = {'json': json}
-    exec(FAKE_MAIN, scope)
+    scope = load_model_fixture()
     policy = control(finalization_seconds=.2).policy
     state = mission.MissionControl(policy)
     gate = FakeSession()
     release, entered, returned = threading.Event(), threading.Event(), threading.Event()
-    def plan(index, kwargs):
+    def plan(index: int, kwargs: JsonObject) -> SimpleNamespace:
         if index == 1:
             return scope['response']([scope['tool']({'action': 'snapshot', 'args': {}}, call_id='initial')], content='')
         assert index == 2
@@ -232,7 +255,9 @@ def test_MI_035_real_native_hanging_report_provider_obeys_remaining_reserve(nati
             return scope['response'](content='Late discarded answer.')
         finally:
             returned.set()
-    plugin_models = get_plugin_manager()._plugins['signal-scout'].module.model_requests
+    plugin = get_plugin_manager()._plugins['signal-scout'].module
+    assert plugin is not None
+    plugin_models = plugin.model_requests
     try:
         with scope['fake_main'](plan, iterations=8) as (agent, requests):
             began = time.monotonic()

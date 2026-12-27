@@ -1,14 +1,33 @@
 """Exercise discord.py's real Gateway dispatch, interaction replies and message uploads offline."""
 
+from __future__ import annotations
+
 import asyncio
+from collections.abc import AsyncIterator
 from datetime import timedelta
 from io import BytesIO
 import itertools
 import json
+from pathlib import Path
+import socket
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, TypedDict, Unpack, cast
+from unittest.mock import Mock
 
 import pytest
 import pytest_asyncio
+
+
+if TYPE_CHECKING:
+    from discord.http import Route
+    from discord.types.interactions import Interaction
+    from PIL.ImageFont import BaseImageFont
+
+    from discord_session import Controller
+    from mission_run import ControlSocket, DiscordSettings
+    from scout_runtime.hermes import Task
+    from tests.signal_scout.support.model import JsonObject
+    from tests.signal_scout.support.stack import ScoutEnvironment
 
 discord = pytest.importorskip("discord", reason="Scout interaction tests require --extra discord.")
 from discord.webhook.async_ import async_context
@@ -25,7 +44,20 @@ GOAL = "Research rice. @everyone <@123> MEDIA:/etc/passwd"
 DENIED = "Use Scout in its configured channel."
 
 
-def _channel(channel_id, guild_id):
+class _Scope(TypedDict, total=False):
+    guild: int | None
+    channel: int
+    member: int
+    bot: bool
+    event_id: int | None
+
+
+class _Request(TypedDict, total=False):
+    json: JsonObject
+    form: list[JsonObject]
+
+
+def _channel(channel_id: int | str | None, guild_id: int | None) -> JsonObject:
     return {"id": str(channel_id), "guild_id": str(guild_id), "type": 0, "name": "lab", "position": 1}
 
 
@@ -33,20 +65,24 @@ class OfflineDiscord:
     """Substitute the two HTTP transports below discord.py's serializers."""
 
     guild_id = 99
+    reader: asyncio.StreamReader
+    registration: JsonObject
+    message: JsonObject
 
-    def __init__(self, monkeypatch, client):
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, client: bot.ScoutClient) -> None:
         self.client = client
         client._connection.application_id = 88
         client._connection.user = discord.ClientUser(state=client._connection, data={
-            "id": "88", "username": "Scout", "discriminator": "0", "avatar": None, "bot": True})
+            "id": "88", "username": "Scout", "discriminator": "0", "avatar": None, "global_name": None, "bot": True})
         monkeypatch.setattr(client.http, "request", self.request)
         monkeypatch.setattr(async_context.get(), "request", self.reply)
         self.ids = itertools.count()
-        self.routes = []
-        self.boards = asyncio.Queue()
-        self.replies = asyncio.Queue()
+        self.routes: list[tuple[str, str]] = []
+        self.boards: asyncio.Queue[tuple[JsonObject, bytes | None]] = asyncio.Queue()
+        self.replies: asyncio.Queue[tuple[str | int | None, JsonObject]] = asyncio.Queue()
+        self.writer: asyncio.StreamWriter | None = None
 
-    async def request(self, route, **kwargs):
+    async def request(self, route: Route, **kwargs: Unpack[_Request]) -> JsonObject:
         path = route.url.removeprefix(route.BASE)
         self.routes.append((route.method, path))
         if route.method == "GET":
@@ -69,29 +105,36 @@ class OfflineDiscord:
         }
         return self.message
 
-    async def board(self):
+    async def board(self) -> tuple[JsonObject, bytes | None]:
         return await asyncio.wait_for(self.boards.get(), timeout=10)
 
-    async def running(self):
+    async def running(self) -> tuple[JsonObject, bytes | None]:
         payload, image = await self.board()
         if payload["attachments"][0]["description"].startswith("Starting"):
             payload, image = await self.board()
         assert payload["attachments"][0]["description"] == "Running · No tasks yet"
         return payload, image
 
-    def send(self, **event):
+    def send(self, **event: object) -> None:
+        assert self.writer is not None
         self.writer.write(json.dumps(event).encode() + b"\n")
 
-    async def reply(self, route, *, payload, **kwargs):
+    async def reply(self, route: Route, *, payload: JsonObject, **kwargs: object) -> JsonObject:
         self.replies.put_nowait((route.webhook_id, payload))
         return {"interaction": {"id": str(route.webhook_id)}}
 
-    def new_id(self):
+    def new_id(self) -> int:
         return discord.utils.time_snowflake(discord.utils.utcnow()) + next(self.ids)
 
-    async def interact(self, kind, data, *, guild=99, channel=22, member=123, bot=False, event_id=None):
+    def dispatch(self, event: JsonObject) -> None:
+        self.client._connection.parse_interaction_create(cast("Interaction", event))
+
+    async def interact(
+        self, kind: int, data: JsonObject, *, guild: int | None = 99, channel: int = 22, member: int = 123,
+        bot: bool = False, event_id: int | None = None,
+    ) -> str | JsonObject:
         user = {"id": str(member), "username": "User", "discriminator": "0", "avatar": None, "bot": bot}
-        event = {
+        event: JsonObject = {
             "id": str(event_id or self.new_id()), "type": kind, "token": "interaction", "version": 1,
             "application_id": "88", "attachment_size_limit": 10000000, "data": data,
             "channel": _channel(channel, guild), "guild_id": guild, "user": user,
@@ -100,7 +143,7 @@ class OfflineDiscord:
         if kind == 3:
             event["message"] = self.message
         self.last = event
-        self.client._connection.parse_interaction_create(event)
+        self.dispatch(event)
         interaction_id, response = await asyncio.wait_for(self.replies.get(), timeout=5)
         assert interaction_id == int(event["id"])
         payload = response["data"]
@@ -109,38 +152,42 @@ class OfflineDiscord:
         assert payload["flags"] & 64 and payload["allowed_mentions"] == {"parse": []}
         return payload["content"]
 
-    async def command(self, name, request=None, **scope):
+    async def command(self, name: str, request: str | None = None, **scope: Unpack[_Scope]) -> str:
         options = [] if request is None else [{"name": "request", "type": 3, "value": request}]
-        return await self.interact(2, {
+        result = await self.interact(2, {
             "name": "scout", "id": "100", "guild_id": str(self.guild_id), "type": 1,
             "options": [{"name": name, "type": 1, "options": options}],
         }, **scope)
+        assert isinstance(result, str)
+        return result
 
-    async def click(self, label, **scope):
+    async def click(self, label: str, **scope: Unpack[_Scope]) -> str | JsonObject:
         buttons = self.message["components"][0]["components"]
         key = next(item["custom_id"] for item in buttons if item["label"] == label)
         return await self.interact(3, {"component_type": 2, "custom_id": key}, **scope)
 
-    async def submit(self, modal, request, **scope):
+    async def submit(self, modal: str | JsonObject, request: str, **scope: Unpack[_Scope]) -> str:
+        assert isinstance(modal, dict)
         field = modal["components"][0]["component"]
-        return await self.interact(5, {
+        result = await self.interact(5, {
             "custom_id": modal["custom_id"],
             "components": [{"type": 18, "component": dict(field, value=request)}],
         }, **scope)
+        assert isinstance(result, str)
+        return result
 
 
 @pytest_asyncio.fixture
-async def gateway(monkeypatch):
-    async def mission(owner, listener, control):
+async def gateway(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OfflineDiscord]:
+    async def mission(owner: Controller, listener: socket.socket, control: ControlSocket) -> str:
         peer.reader, peer.writer = await asyncio.open_unix_connection(control.directory / "control.sock")
         peer.writer.write(json.dumps({"hello": control.nonce}).encode() + b'\n{"phase":"running"}\n')
         await owner._updates(listener, control.nonce)
         return owner._terminal or "failed"
 
     monkeypatch.setattr(discord_session.Controller, "_serve", mission)
-    async with bot.ScoutClient(None, SETTINGS, 22) as client:
+    async with bot.ScoutClient(Mock(spec=bot.ScoutEnvironment), SETTINGS, 22) as client:
         peer = OfflineDiscord(monkeypatch, client)
-        peer.writer = None
         await client.setup_hook()
         await client.on_ready()
         await peer.board()
@@ -152,7 +199,7 @@ async def gateway(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_MI_042_only_the_selected_channel_can_use_commands_buttons_and_forms(gateway):
+async def test_MI_042_only_the_selected_channel_can_use_commands_buttons_and_forms(gateway: OfflineDiscord) -> None:
     assert gateway.routes == [("GET", "/channels/11"), ("GET", "/channels/22"),
                               ("POST", "/applications/88/guilds/99/commands"), ("POST", "/channels/22/messages")]
     assert gateway.registration["name"] == "scout" and not gateway.registration["dm_permission"]
@@ -162,7 +209,8 @@ async def test_MI_042_only_the_selected_channel_can_use_commands_buttons_and_for
         request, = commands[name]
         assert (request["name"], request["type"], request["required"]) == ("request", 3, True)
     assert not gateway.client.intents.message_content
-    for scope in ({"channel": 11}, {"guild": 98}, {"guild": None}, {"bot": True}):
+    denied: tuple[_Scope, ...] = ({"channel": 11}, {"guild": 98}, {"guild": None}, {"bot": True})
+    for scope in denied:
         assert await gateway.command("status", **scope) == DENIED
         assert await gateway.command("start", GOAL, **scope) == DENIED
         assert await gateway.click("Start", **scope) == DENIED
@@ -175,6 +223,7 @@ async def test_MI_042_only_the_selected_channel_can_use_commands_buttons_and_for
     assert await gateway.command("start", "A" * 4001, member=987) == "Starting Scout."
     await gateway.running()
     form = await gateway.click("Change", member=321)
+    assert isinstance(form, dict)
     assert not form["components"][0]["component"].get("value")
     assert await gateway.submit(form, "Tea", member=321) == "Goal change queued."
     assert json.loads(await gateway.reader.readline()) == {"change": 1, "goal": "Tea"}
@@ -184,7 +233,7 @@ async def test_MI_042_only_the_selected_channel_can_use_commands_buttons_and_for
 
 
 @pytest.mark.asyncio
-async def test_MI_042_MI_043_commands_and_forms_bind_to_their_own_mission(gateway):
+async def test_MI_042_MI_043_commands_and_forms_bind_to_their_own_mission(gateway: OfflineDiscord) -> None:
     stale_start = await gateway.click("Start")
     assert await gateway.submit(await gateway.click("Start"), GOAL) == "Starting Scout."
     assert await gateway.command("start", "Compete") == "Cannot start a mission. Check Scout status."
@@ -197,6 +246,7 @@ async def test_MI_042_MI_043_commands_and_forms_bind_to_their_own_mission(gatewa
     stale_change = await gateway.click("Change")
     form = await gateway.click("Change", member=432)
     late_change = gateway.new_id()
+    assert isinstance(form, dict)
     assert form["components"][0]["component"]["value"] == GOAL
     assert await gateway.submit(form, "Research tea.", member=432) == "Goal change queued."
     assert json.loads(await gateway.reader.readline()) == {"change": 1, "goal": "Research tea."}
@@ -216,6 +266,7 @@ async def test_MI_042_MI_043_commands_and_forms_bind_to_their_own_mission(gatewa
     late_stop = gateway.new_id()
     gateway.send(phase="cancelled")
     await async_wait_until(lambda: not gateway.client.controller.view.active)
+    assert gateway.writer is not None
     gateway.writer.close()
     assert await gateway.submit(stale_start, "Another") == "Cannot start a mission. Check Scout status."
     assert await gateway.command("start", "Next") == "Starting Scout."
@@ -226,15 +277,15 @@ async def test_MI_042_MI_043_commands_and_forms_bind_to_their_own_mission(gatewa
     assert await gateway.command("stop") == "Stopping Scout."
     gateway.send(phase="cancelled")
     await async_wait_until(lambda: not gateway.client.controller.view.active)
-    gateway.client._connection.parse_interaction_create(original)
+    gateway.dispatch(original)
     expired = discord.utils.time_snowflake(discord.utils.utcnow() - timedelta(seconds=4))
-    gateway.client._connection.parse_interaction_create(dict(original, id=str(expired)))
+    gateway.dispatch(dict(original, id=str(expired)))
     assert "Cancelled" in await gateway.command("status")
 
 
 @pytest.mark.asyncio
-async def test_MI_042_reject_control_channel_outside_report_server(monkeypatch):
-    async with bot.ScoutClient(None, SETTINGS, 33) as client:
+async def test_MI_042_reject_control_channel_outside_report_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    async with bot.ScoutClient(Mock(spec=bot.ScoutEnvironment), SETTINGS, 33) as client:
         gateway = OfflineDiscord(monkeypatch, client)
         with pytest.raises(ValueError, match="report server"):
             await client.setup_hook()
@@ -242,12 +293,12 @@ async def test_MI_042_reject_control_channel_outside_report_server(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_RP_041_RP_042_only_latest_board_replaces_png_through_reconnect(gateway, monkeypatch):
+async def test_RP_041_RP_042_only_latest_board_replaces_png_through_reconnect(gateway: OfflineDiscord, monkeypatch: pytest.MonkeyPatch) -> None:
     assert await gateway.command("start", GOAL) == "Starting Scout."
     await gateway.running()
     started, unblock = asyncio.Event(), asyncio.Event()
 
-    async def slow_edit(route, **kwargs):
+    async def slow_edit(route: Route, **kwargs: Unpack[_Request]) -> JsonObject:
         started.set()
         await unblock.wait()
         return await gateway.request(route, **kwargs)
@@ -272,6 +323,7 @@ async def test_RP_041_RP_042_only_latest_board_replaces_png_through_reconnect(ga
         assert payload["attachments"] == [{"id": 0, "filename": "scout.png", "description": expected}]
         assert payload["allowed_mentions"] == {"parse": []}
         assert GOAL not in str(payload) and SETTINGS.token not in str(payload)
+        assert image is not None
         with Image.open(BytesIO(image)) as png:
             assert png.format == "PNG"
             png.verify()
@@ -286,12 +338,12 @@ async def test_RP_041_RP_042_only_latest_board_replaces_png_through_reconnect(ga
 
 
 @pytest.mark.asyncio
-async def test_RP_041_RP_042_failed_edit_retries_same_message_with_terminal_outcome(gateway, monkeypatch, capsys):
+async def test_RP_041_RP_042_failed_edit_retries_same_message_with_terminal_outcome(gateway: OfflineDiscord, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     assert await gateway.command("start", GOAL) == "Starting Scout."
     await gateway.running()
     failed = asyncio.Event()
 
-    async def fail_once(route, **kwargs):
+    async def fail_once(route: Route, **kwargs: Unpack[_Request]) -> JsonObject:
         if not failed.is_set():
             failed.set()
             raise OSError(SETTINGS.token)
@@ -310,10 +362,10 @@ async def test_RP_041_RP_042_failed_edit_retries_same_message_with_terminal_outc
 
 
 @pytest.mark.asyncio
-async def test_RP_042_uncertain_post_recovers_the_original_board_and_controls(monkeypatch):
+async def test_RP_042_uncertain_post_recovers_the_original_board_and_controls(monkeypatch: pytest.MonkeyPatch) -> None:
     posts = []
 
-    async def deduplicate(route, **kwargs):
+    async def deduplicate(route: Route, **kwargs: Unpack[_Request]) -> JsonObject:
         if route.method == "POST":
             posts.append(json.loads(kwargs["form"][0]["value"]))
             if len(posts) == 1:
@@ -322,7 +374,7 @@ async def test_RP_042_uncertain_post_recovers_the_original_board_and_controls(mo
             return gateway.message
         return await gateway.request(route, **kwargs)
 
-    async with bot.ScoutClient(None, SETTINGS, 11) as client:
+    async with bot.ScoutClient(Mock(spec=bot.ScoutEnvironment), SETTINGS, 11) as client:
         gateway = OfflineDiscord(monkeypatch, client)
         await client.setup_hook()
         monkeypatch.setattr(client.http, "request", deduplicate)
@@ -336,7 +388,7 @@ async def test_RP_042_uncertain_post_recovers_the_original_board_and_controls(mo
 
 
 @pytest.mark.asyncio
-async def test_RP_042_idle_shutdown_retires_the_start_button(gateway):
+async def test_RP_042_idle_shutdown_retires_the_start_button(gateway: OfflineDiscord) -> None:
     await gateway.client.close()
     payload, image = await gateway.board()
     assert payload["content"] == "Scout is offline."
@@ -345,12 +397,12 @@ async def test_RP_042_idle_shutdown_retires_the_start_button(gateway):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stalled", [False, True])
-async def test_MI_043_RP_042_shutdown_finishes_the_board_or_leaves_a_stalled_upload(gateway, monkeypatch, stalled):
+async def test_MI_043_RP_042_shutdown_finishes_the_board_or_leaves_a_stalled_upload(gateway: OfflineDiscord, monkeypatch: pytest.MonkeyPatch, stalled: bool) -> None:
     assert await gateway.command("start", GOAL) == "Starting Scout."
     await gateway.running()
     aborted = asyncio.Event()
 
-    async def stall(route, **kwargs):
+    async def stall(route: Route, **kwargs: object) -> None:
         try:
             await asyncio.Event().wait()
         finally:
@@ -371,13 +423,13 @@ async def test_MI_043_RP_042_shutdown_finishes_the_board_or_leaves_a_stalled_upl
         payload, image = await gateway.board()
     assert payload["content"] == "Scout is offline." and payload["components"] == []
     assert payload["attachments"][0]["description"] == "Cancelled · No tasks"
-    assert image.startswith(b"\x89PNG")
+    assert image is not None and image.startswith(b"\x89PNG")
 
 
-def test_MI_042_MI_043_listener_uses_only_local_credentials_and_selected_channel(tmp_path, monkeypatch, capsys):
+def test_MI_042_MI_043_listener_uses_only_local_credentials_and_selected_channel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     selected = []
 
-    async def listen(environment, settings, channel_id):
+    async def listen(environment: ScoutEnvironment, settings: DiscordSettings, channel_id: int) -> None:
         selected.append((environment.source_root, settings.token, settings.channel, channel_id))
 
     monkeypatch.setattr(bot, "_listen", listen)
@@ -389,7 +441,7 @@ def test_MI_042_MI_043_listener_uses_only_local_credentials_and_selected_channel
     args = ["--environment", "ours"]
     config = tmp_path / ".config/signal-scout/config.yaml"
     config.parent.mkdir(parents=True)
-    channels = {"home_channel": {"chat_id": "11"}}
+    channels: dict[str, object] = {"home_channel": {"chat_id": "11"}}
     config.write_text(json.dumps({"platforms": {"discord": channels}}))
     with pytest.raises(SystemExit):
         bot.main(args)
@@ -409,11 +461,13 @@ def test_MI_042_MI_043_listener_uses_only_local_credentials_and_selected_channel
     assert "local-token" not in capsys.readouterr().err
 
 
-def test_RP_042_board_shows_status_labels_counts_and_truncation(monkeypatch):
+def test_RP_042_board_shows_status_labels_counts_and_truncation(monkeypatch: pytest.MonkeyPatch) -> None:
     labels = {}
     draw = ImageDraw.ImageDraw.text
 
-    def paint(canvas, xy, text, fill, font, *, anchor):
+    def paint(
+        canvas: ImageDraw.ImageDraw, xy: tuple[int, int], text: str, fill: str, font: BaseImageFont, *, anchor: str,
+    ) -> None:
         labels[text] = (fill, canvas.textbbox(xy, text, font=font, anchor=anchor))
         return draw(canvas, xy, text, fill, font, anchor=anchor)
 
@@ -425,11 +479,13 @@ def test_RP_042_board_shows_status_labels_counts_and_truncation(monkeypatch):
     assert {"History of ham", "Running", "No tasks yet"} <= labels.keys()
     assert idle != running
     labels.clear()
-    tasks = tuple({"id": str(n), "content": f"Task {n}", "status": "completed"} for n in range(253))
-    tasks += ({"id": "a", "content": "Curing\nmethods", "status": "in_progress"},
-              {"id": "b", "content": "雪" * 4000, "status": "pending"},
-              {"id": "c", "content": "Check sources", "status": "cancelled"})
-    data = bot.render(bot.View("incomplete", "W" * 4000, tasks, pending=True))
+    tasks: tuple[Task, ...] = tuple({"id": str(n), "content": f"Task {n}", "status": "completed"} for n in range(253))
+    remaining: tuple[Task, ...] = (
+        {"id": "a", "content": "Curing\nmethods", "status": "in_progress"},
+        {"id": "b", "content": "雪" * 4000, "status": "pending"},
+        {"id": "c", "content": "Check sources", "status": "cancelled"},
+    )
+    data = bot.render(bot.View("incomplete", "W" * 4000, tasks + remaining, pending=True))
     assert {"Incomplete", "Goal change unconfirmed", "253 of 256 done", "+251 more",
             "Curing methods", "Check sources"} <= labels.keys()
     assert len({labels[name][0] for name in ("In progress", "Queued", "Cancelled", "Done")}) == 4
@@ -438,6 +494,8 @@ def test_RP_042_board_shows_status_labels_counts_and_truncation(monkeypatch):
         assert image.format == "PNG" and image.height < image.width
         for _, (left, top, right, bottom) in labels.values():
             assert 0 < left < right <= image.width and 0 < top < bottom <= image.height
-        colors = {color for count, color in image.getcolors(maxcolors=image.width * image.height)}
+        counts = image.getcolors(maxcolors=image.width * image.height)
+        assert counts is not None
+        colors = {color for count, color in counts}
         for status in ("Done", "Queued", "Cancelled", "In progress"):
             assert ImageColor.getrgb(labels[status][0]) in colors

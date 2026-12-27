@@ -3,9 +3,19 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
 from .model_requests import ReviewFailure, review_response
+
+if TYPE_CHECKING:
+    from openai.types.chat import ChatCompletion
+    from openai.types.responses import Response
+
+    from ..reporting import MissionReports
+    from .hermes import Message, ModelRequest, NativeAgent, TaskSnapshot
+    from .mission import MissionControl
+    from .review_evidence import EvidenceRecord
 
 
 _LEADS = {
@@ -62,8 +72,8 @@ Choose one blocker from access, permission, unsafe or unavailable."""
 class ReviewCase:
     goal: str
     draft: str
-    tasks: dict
-    evidence: list[dict]
+    tasks: "TaskSnapshot"
+    evidence: "list[EvidenceRecord]"
     feedback: tuple[str, ...] = ()
 
 
@@ -79,7 +89,7 @@ class Continue:
     lead: str
     verdict = 'continue'
 
-    def advice(self):
+    def advice(self) -> str:
         return f'Unfinished goal excerpt {json.dumps(self.gap, ensure_ascii=False)}. {_LEADS[self.lead]}'
 
 
@@ -91,7 +101,7 @@ class Partial:
     lead = ''
 
 
-def messages(case: ReviewCase):
+def messages(case: ReviewCase) -> "list[Message]":
     today = datetime.now(timezone.utc).date().isoformat()
     instructions = (_INSTRUCTIONS + f'\n\nToday is {today} UTC. Use this date for relative time windows '
                     'unless the active goal specifies a different reference date.')
@@ -99,7 +109,7 @@ def messages(case: ReviewCase):
             {'role': 'user', 'content': json.dumps(vars(case), ensure_ascii=False, separators=(',', ':'))}]
 
 
-def _unique(pairs):
+def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
     values = dict(pairs)
     if len(values) != len(pairs):
         raise ReviewFailure('duplicate decision fields', retryable=True)
@@ -132,7 +142,7 @@ def parse(raw_text: str, case: ReviewCase) -> Complete | Continue | Partial:
     raise ReviewFailure('invalid decision fields', retryable=True)
 
 
-def _request(agent, case, request_id):
+def _request(agent: "NativeAgent", case: ReviewCase, request_id: str) -> "ModelRequest":
     if agent.api_mode == 'chat_completions':
         return agent._build_api_kwargs(messages(case), tools_for_api=[])
     if agent.api_mode != 'codex_responses':
@@ -151,9 +161,10 @@ def _request(agent, case, request_id):
                                       sanitize_harmony_tokens=route.is_codex_backend)
 
 
-def _answer(agent, response):
+def _answer(agent: "NativeAgent", response: object) -> str:
     transport = agent._get_transport()
     if agent.api_mode == 'codex_responses':
+        response = cast('Response', response)
         details = getattr(response, 'incomplete_details', None)
         reason = details.get('reason') if isinstance(details, dict) else getattr(details, 'reason', None)
         if reason == 'content_filter':
@@ -169,6 +180,7 @@ def _answer(agent, response):
                 or any(part.type != 'output_text' for part in outputs[0].content)):
             raise ReviewFailure('unexpected output')
     else:
+        response = cast('ChatCompletion', response)
         if len(response.choices) != 1:
             raise ReviewFailure('unexpected output')
         choice, = response.choices
@@ -183,7 +195,10 @@ def _answer(agent, response):
     return answer.content
 
 
-def review(agent, control, reports, case: ReviewCase, *, max_attempts) -> Complete | Continue | Partial:
+def review(
+    agent: "NativeAgent", control: "MissionControl", reports: "MissionReports | None", case: ReviewCase,
+    *, max_attempts: int,
+) -> Complete | Continue | Partial:
     request_id = 'review-' + uuid4().hex
     try:
         if not agent.is_interrupted and control.before_model_request(request_id, research_only=True):

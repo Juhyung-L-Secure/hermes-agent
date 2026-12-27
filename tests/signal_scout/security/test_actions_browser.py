@@ -1,12 +1,21 @@
-from tests.signal_scout.support.browser import SETUP
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import pytest
 
-from tests.signal_scout.support.stack import lifecycle
+from tests.signal_scout.support.browser import SETUP
 from tests.signal_scout.support.browser_policy import OBSERVE
+from tests.signal_scout.support.stack import lifecycle
+
+if TYPE_CHECKING:
+    from tests.signal_scout.support.browser import WebFixture
 
 
 @pytest.mark.parametrize('allow_image', [True, False])
-def test_BR_008_BR_009_real_document_view_and_delayed_change(fixture_web, allow_image):
+def test_BR_008_BR_009_real_document_view_and_delayed_change(
+    fixture_web: WebFixture, allow_image: bool
+) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + '\nallow_image=' + repr(allow_image) + r'''
 config['browser']['action_permissions']['screenshot']='allowed' if allow_image else 'blocked'
@@ -79,7 +88,9 @@ with Browser(config) as browser:
 
 
 @pytest.mark.parametrize('retries', [0,1,4])
-def test_AG_008_stalled_image_returns_ready_before_image_completion(fixture_web, retries):
+def test_AG_008_stalled_image_returns_ready_before_image_completion(
+    fixture_web: WebFixture, retries: int
+) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + '\nretries='+repr(retries)+'\n' + r'''
 with Browser(config) as browser:
@@ -116,7 +127,9 @@ with Browser(config) as browser:
 
 
 @pytest.mark.parametrize('mode,status,last', [('once','success','ready'),('always','incomplete','observation_timeout')])
-def test_AG_008_failed_load_retries_original_url_with_current_observation(fixture_web, mode, status, last):
+def test_AG_008_failed_load_retries_original_url_with_current_observation(
+    fixture_web: WebFixture, mode: str, status: str, last: str
+) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + '\nmode,status,last='+repr((mode,status,last))+'\n' + r'''
 with Browser(config) as browser:
@@ -146,7 +159,7 @@ with Browser(config) as browser:
 ''', timeout=120)
 
 
-def test_AG_008_native_error_page_remains_observable(fixture_web):
+def test_AG_008_native_error_page_remains_observable(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + r'''
 with Browser(config) as browser:
@@ -167,7 +180,7 @@ with Browser(config) as browser:
 ''', timeout=120)
 
 
-def test_AG_008_loaded_404_and_same_cross_origin_redirects_complete_once(fixture_web):
+def test_AG_008_loaded_404_and_same_cross_origin_redirects_complete_once(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + r'''
 with Browser(config) as browser:
@@ -198,7 +211,7 @@ with Browser(config) as browser:
 ''', timeout=120)
 
 
-def test_AG_001_AG_002_AG_005_allowed_actions_and_fresh_compact_feedback(fixture_web):
+def test_AG_001_AG_002_AG_005_allowed_actions_and_fresh_compact_feedback(fixture_web: WebFixture) -> None:
     """AG_009"""
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + r'''
@@ -239,7 +252,9 @@ with Browser(config) as browser:
 
 
 @pytest.mark.parametrize('change', ['replacement','readonly','hidden','covered','document'])
-def test_AG_002_AG_003_rejection_never_executes_proposal_and_browser_continues(fixture_web, change):
+def test_AG_002_AG_003_rejection_never_executes_proposal_and_browser_continues(
+    fixture_web: WebFixture, change: str
+) -> None:
     """AE_001 AE_002 AE_004 AE_005 AE_006"""
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + '\nchange=' + repr(change) + r'''
@@ -268,7 +283,7 @@ with Browser(config) as browser:
 ''', timeout=150)
 
 
-def test_AG_002_AG_003_same_and_cross_origin_exact_nodes_focus_and_movement(fixture_web):
+def test_AG_002_AG_003_same_and_cross_origin_exact_nodes_focus_and_movement(fixture_web: WebFixture) -> None:
     """AE_001 AE_002 AE_004 AE_005"""
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + r'''
@@ -305,7 +320,7 @@ with Browser(config) as browser:
 ''', timeout=180)
 
 
-def test_AG_004_AG_005_observations_selection_scroll_back_close_and_media(fixture_web):
+def test_AG_004_AG_005_observations_selection_scroll_back_close_and_media(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + r'''
 with Browser(config) as browser:
@@ -379,7 +394,7 @@ with Browser(config) as browser:
 ''', timeout=180)
 
 
-def test_AG_001_AG_004_AG_007_modes_and_privacy_reach_real_gate(fixture_web):
+def test_AG_001_AG_004_AG_007_modes_and_privacy_reach_real_gate(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + r'''
 with Browser(config) as browser:
@@ -414,7 +429,9 @@ with Browser(config) as browser:
 
 
 @pytest.mark.parametrize('phase', ['inspection','dispatch','observation'])
-def test_AG_005_AG_006_required_failure_preserves_started_state_and_owned_cleanup(fixture_web, phase):
+def test_AG_005_AG_006_required_failure_preserves_started_state_and_owned_cleanup(
+    fixture_web: WebFixture, phase: str
+) -> None:
     """AE_006 SR_022"""
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:
@@ -494,7 +511,9 @@ with Browser(config) as browser:
 
 
 @pytest.mark.parametrize('kind', ['attachment','redirect'])
-def test_AG_002_AG_005_SR_005_SR_006_SR_010_native_download_navigation_keeps_browser_healthy(fixture_web, kind):
+def test_AG_002_AG_005_SR_005_SR_006_SR_010_native_download_navigation_keeps_browser_healthy(
+    fixture_web: WebFixture, kind: str
+) -> None:
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:
         stack.browser_probe(SETUP + OBSERVE + '\nkind=' + repr(kind) + r'''
@@ -544,7 +563,9 @@ with Browser(config) as browser, connect(os.environ['BROWSER_CDP_URL'], proxy=No
             "if p.name=='gate-fixture.bin' or p.suffix=='.crdownload']"])
 
 
-def test_AG_008_parser_stall_returns_partial_current_ax_then_healthy_next_action(fixture_web):
+def test_AG_008_parser_stall_returns_partial_current_ax_then_healthy_next_action(
+    fixture_web: WebFixture,
+) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + r'''
 with Browser(config) as browser:
@@ -572,7 +593,7 @@ with Browser(config) as browser:
 ''',timeout=120)
 
 
-def test_AG_008_dropdown_link_enter_history_and_pending_old_document(fixture_web):
+def test_AG_008_dropdown_link_enter_history_and_pending_old_document(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     proof=stack.browser_probe(SETUP + r'''
 with Browser(config) as browser:

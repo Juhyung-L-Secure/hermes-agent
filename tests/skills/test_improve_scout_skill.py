@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import hashlib
 import importlib.util
 import json
@@ -6,10 +8,14 @@ import subprocess
 import sys
 from contextlib import nullcontext
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
+from typing import TYPE_CHECKING, BinaryIO
 from unittest.mock import Mock, call
 
 import pytest
+
+if TYPE_CHECKING:
+    from tests.signal_scout.support.model import JsonObject
 
 SCRIPT = Path(__file__).resolve().parents[2] / ".agents/skills/improve-scout/scripts/trial.py"
 MISSION = "a" * 32
@@ -18,14 +24,15 @@ SECRET = "private_canary"
 
 
 @pytest.fixture(scope="module")
-def trial():
+def trial() -> ModuleType:
     spec = importlib.util.spec_from_file_location("improve_scout_trial", SCRIPT)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-def test_saved_report_leaves_missing_exit_and_unanswered_screenshot_unknown(tmp_path):
+def test_saved_report_leaves_missing_exit_and_unanswered_screenshot_unknown(tmp_path: Path) -> None:
     (tmp_path / "request.txt").write_text(SECRET + "\n")
     (tmp_path / "report.json").write_text(json.dumps({
         "mission_id": MISSION, "goal": SECRET, "outcome": "completed",
@@ -70,7 +77,9 @@ def test_saved_report_leaves_missing_exit_and_unanswered_screenshot_unknown(tmp_
     assert (timeout["kind"], timeout["timeout_seconds"]) == ("timeout", 60)
 
 
-def test_screenshot_reply_precedes_renderer_loss_and_failed_frame_reads(trial, tmp_path):
+def test_screenshot_reply_precedes_renderer_loss_and_failed_frame_reads(
+    trial: ModuleType, tmp_path: Path
+) -> None:
     detached = ("ERROR scout_runtime.browser._cdp Browser control event method=Inspector.detached "
                 "session=x target=None reason=Render process gone. status=None\n")
     failed = ("ERROR scout_runtime.browser._cdp Browser command failed id=8 method=Page.getFrameTree "
@@ -102,7 +111,7 @@ def test_screenshot_reply_precedes_renderer_loss_and_failed_frame_reads(trial, t
     ]
 
 
-def test_bad_evidence_preserves_unresolved_proposal(trial, tmp_path):
+def test_bad_evidence_preserves_unresolved_proposal(trial: ModuleType, tmp_path: Path) -> None:
     (tmp_path / "mission.stderr").write_text('Scout action proposed click. Activity "Continue".\n')
     (tmp_path / "report.json").write_text('{"outcome":"completed"')
     (tmp_path / "mission.exit").write_text("unknown")
@@ -115,21 +124,23 @@ def test_bad_evidence_preserves_unresolved_proposal(trial, tmp_path):
 
 
 @pytest.mark.parametrize("elapsed", [True, -1, float("inf"), float("nan"), "184"])
-def test_invalid_receipt_time_and_free_text_stay_private(trial, tmp_path, elapsed):
+def test_invalid_receipt_time_and_free_text_stay_private(
+    trial: ModuleType, tmp_path: Path, elapsed: bool | float | int | str
+) -> None:
     (tmp_path / "receipt.json").write_text(json.dumps({"elapsed_seconds": elapsed, "cancellation": SECRET}))
     result = trial.analyze(tmp_path)
     assert (result["trial_elapsed_seconds"], result["cancellation"]) == (None, None)
     assert SECRET not in json.dumps(result)
 
 
-def test_legacy_receipt_keeps_timeout_without_report(trial, tmp_path):
+def test_legacy_receipt_keeps_timeout_without_report(trial: ModuleType, tmp_path: Path) -> None:
     (tmp_path / "receipt.json").write_text('{"elapsed_seconds":184,"cancellation":"timeout"}')
     result = trial.analyze(tmp_path)
     assert (result["elapsed_seconds"], result["trial_elapsed_seconds"], result["cancellation"]) == (None, 184, "timeout")
 
 
 @pytest.fixture
-def saved_trial(tmp_path):
+def saved_trial(tmp_path: Path) -> JsonObject:
     (tmp_path / "mission.stderr").write_text(REPORT)
     (tmp_path / "request.txt").write_text(SECRET)
     (tmp_path / "mission.exit").write_text("130\n")
@@ -146,7 +157,9 @@ def saved_trial(tmp_path):
     }
 
 
-def test_trial_and_report_keep_their_own_durations(trial, tmp_path, saved_trial):
+def test_trial_and_report_keep_their_own_durations(
+    trial: ModuleType, tmp_path: Path, saved_trial: JsonObject
+) -> None:
     (tmp_path / "receipt.json").write_text(json.dumps(saved_trial))
     result = trial.analyze(tmp_path)
     assert (result["elapsed_seconds"], result["trial_elapsed_seconds"]) == (150, 184.5)
@@ -161,7 +174,10 @@ def test_trial_and_report_keep_their_own_durations(trial, tmp_path, saved_trial)
     ({"mission_id": "b" * 32}, SECRET),
     ({"request_sha256": "1" * 64}, SECRET + "\n"),
 ])
-def test_foreign_receipt_leaves_matched_report_and_exit_intact(trial, tmp_path, saved_trial, conflict, request_text):
+def test_foreign_receipt_leaves_matched_report_and_exit_intact(
+    trial: ModuleType, tmp_path: Path, saved_trial: JsonObject, conflict: dict[str, int] | dict[str, str],
+    request_text: str,
+) -> None:
     (tmp_path / "request.txt").write_text(request_text)
     (tmp_path / "receipt.json").write_text(json.dumps({**saved_trial, **conflict}))
     result = trial.analyze(tmp_path)
@@ -172,7 +188,9 @@ def test_foreign_receipt_leaves_matched_report_and_exit_intact(trial, tmp_path, 
 
 
 @pytest.mark.parametrize("markers", ["page says " + REPORT, REPORT + REPORT.replace(MISSION, "b" * 32)])
-def test_untrusted_or_ambiguous_report_markers_cannot_select_a_volume(trial, tmp_path, monkeypatch, markers):
+def test_untrusted_or_ambiguous_report_markers_cannot_select_a_volume(
+    trial: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markers: str
+) -> None:
     (tmp_path / "mission.stderr").write_text(markers)
     reader = Mock(side_effect=AssertionError("Unsafe report selection"))
     monkeypatch.setattr(subprocess, "run", reader)
@@ -181,7 +199,9 @@ def test_untrusted_or_ambiguous_report_markers_cannot_select_a_volume(trial, tmp
 
 
 @pytest.mark.parametrize("mission, goal", [("b" * 32, SECRET), (MISSION, "another question")])
-def test_foreign_report_cannot_supply_an_outcome(trial, tmp_path, mission, goal):
+def test_foreign_report_cannot_supply_an_outcome(
+    trial: ModuleType, tmp_path: Path, mission: str, goal: str
+) -> None:
     (tmp_path / "mission.stderr").write_text(REPORT)
     (tmp_path / "request.txt").write_text(SECRET)
     (tmp_path / "report.json").write_text(json.dumps({
@@ -199,7 +219,10 @@ def test_foreign_report_cannot_supply_an_outcome(trial, tmp_path, mission, goal)
     ([{"service": "proxy", "running": True}], ["auth"], "failed"),
     ([], [], "failed"),
 ])
-def test_timeout_keeps_launcher_exit_and_checks_cleanup(trial, tmp_path, monkeypatch, leftover, volumes, cleanup):
+def test_timeout_keeps_launcher_exit_and_checks_cleanup(
+    trial: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, leftover: list[JsonObject],
+    volumes: list[str], cleanup: str,
+) -> None:
     env = SimpleNamespace(source_root=tmp_path, path=tmp_path / "env.json", config_path=tmp_path / "config",
                           test_lock=tmp_path / "lock", worker_id="worker", project="worker")
     env.config_path.write_text(json.dumps({
@@ -219,7 +242,7 @@ def test_timeout_keeps_launcher_exit_and_checks_cleanup(trial, tmp_path, monkeyp
     child = Mock()
     child.wait.side_effect = [subprocess.TimeoutExpired("mission", 30), 130]
 
-    def start_mission(*args, stderr, **kwargs):
+    def start_mission(*args: object, stderr: BinaryIO, **kwargs: object) -> Mock:
         stderr.write(REPORT.encode())
         return child
 
@@ -247,7 +270,9 @@ def test_timeout_keeps_launcher_exit_and_checks_cleanup(trial, tmp_path, monkeyp
     {"decisions": [SECRET]}, {"decisions": []}, {"decisions": ["partial", "complete"]},
     {"extra_rounds": True}, {"limit": -1}, {"extra_rounds": 3}, {"limit": SECRET},
 ])
-def test_IM_004_analyze_exposes_only_valid_review_summary(trial, tmp_path, saved_trial, bad):
+def test_IM_004_analyze_exposes_only_valid_review_summary(
+    trial: ModuleType, tmp_path: Path, saved_trial: JsonObject, bad: JsonObject
+) -> None:
     path = tmp_path / "report.json"
     report = json.loads(path.read_text())
     original = trial.analyze(tmp_path)

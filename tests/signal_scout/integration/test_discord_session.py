@@ -1,21 +1,34 @@
 """Exercise launcher ownership and the private socket without Discord or Docker."""
 
+from __future__ import annotations
+
 import asyncio
 import json
 import multiprocessing
 import os
-from pathlib import Path
 import re
-import signal
 import stat
 import sys
+from collections.abc import AsyncIterator
+from multiprocessing.connection import Connection
+from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, TypeAlias, cast
 from unittest.mock import Mock
 
 import pytest
 import pytest_asyncio
 
 from tests.waiting import async_wait_until
+
+if TYPE_CHECKING:
+    from discord_session import Controller, View
+    from environment import ScoutEnvironment
+    from mission_run import ControlSocket, DiscordSettings
+    from scout_runtime.hermes import Task
+    from scout_runtime.mission import MissionRequest
+
+    DiscordSession: TypeAlias = tuple[Controller, Connection, list[View]]
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "docker/signal-scout"))
 import discord_session
@@ -24,16 +37,16 @@ import mission_run
 
 pytestmark = pytest.mark.platforms("posix")
 SETTINGS = mission_run.DiscordSettings("offline-test-token", "123456789")
-TASK = {"id": "read", "content": "Read the timetable.", "status": "in_progress"}
+TASK: Task = {"id": "read", "content": "Read the timetable.", "status": "in_progress"}
 
 
-def _offline_launcher(pipe, settings, goal, control):
+def _offline_launcher(pipe: Connection, settings: DiscordSettings, goal: str, control: ControlSocket) -> None:
     class OfflineMission:
-        def __init__(self, request, *, environment):
+        def __init__(self, request: MissionRequest, *, environment: Connection) -> None:
             self.goal = request.text
             self.pipe = environment
 
-        def run(self, *, discord, control):
+        def run(self, *, discord: DiscordSettings, control: ControlSocket) -> int:
             self.pipe.send((self.goal, discord.channel, control, os.getpid()))
             try:
                 return self.pipe.recv()
@@ -42,16 +55,17 @@ def _offline_launcher(pipe, settings, goal, control):
                 self.pipe.recv()
                 return 130
 
-    discord_session.MissionRun = OfflineMission
-    discord_session._launch(pipe, settings, goal, control)
+    setattr(discord_session, "MissionRun", OfflineMission)
+    discord_session._launch(cast("ScoutEnvironment", pipe), settings, goal, control)
 
 
 @pytest_asyncio.fixture
-async def session(monkeypatch):
+async def session(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[DiscordSession]:
     monkeypatch.setattr(discord_session, "_launch", _offline_launcher)
     peer, launcher = multiprocessing.Pipe()
     views = []
-    controller = discord_session.Controller(launcher, SETTINGS, views.append)
+    # The offline launcher passes the pipe through the environment argument.
+    controller = discord_session.Controller(cast("ScoutEnvironment", launcher), SETTINGS, views.append)
     try:
         yield controller, peer, views
     finally:
@@ -63,25 +77,27 @@ async def session(monkeypatch):
         peer.close()
 
 
-async def _receive(peer):
+async def _receive(peer: Connection) -> tuple[str, str, ControlSocket, int] | str:
     await async_wait_until(peer.poll, what="launcher handshake or cancellation")
     return peer.recv()
 
 
-async def _start(controller, peer):
+async def _start(controller: Controller, peer: Connection) -> ControlSocket:
     assert controller.start("Read the timetable", run=controller.view.run) == "Starting Scout."
     assert controller.view.phase == "starting"
-    goal, channel, control, pid = await _receive(peer)
+    started = await _receive(peer)
+    assert isinstance(started, tuple)
+    goal, channel, control, pid = started
     assert (goal, channel) == ("Read the timetable", "123456789")
     assert os.getsid(pid) == pid
     return control
 
 
-def _write(writer, **event):
+def _write(writer: asyncio.StreamWriter, **event: object) -> None:
     writer.write(json.dumps(event, ensure_ascii=False).encode() + b"\n")
 
 
-async def _connect(control):
+async def _connect(control: ControlSocket) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
     reader, writer = await asyncio.open_unix_connection(control.directory / "control.sock")
     _write(writer, hello=control.nonce)
     _write(writer, phase="running")
@@ -89,7 +105,7 @@ async def _connect(control):
 
 
 @pytest.mark.asyncio
-async def test_MI_042_MI_043_stop_before_startup_and_shutdown_do_not_launch(session):
+async def test_MI_042_MI_043_stop_before_startup_and_shutdown_do_not_launch(session: DiscordSession) -> None:
     controller, peer, views = session
     assert controller.view == discord_session.View()
     assert controller.start(" \n", run="") == "Enter a research request."
@@ -105,7 +121,9 @@ async def test_MI_042_MI_043_stop_before_startup_and_shutdown_do_not_launch(sess
 
 
 @pytest.mark.asyncio
-async def test_MI_042_MI_043_RP_040_stop_waits_for_owned_cleanup_and_stale_controls_expire(session):
+async def test_MI_042_MI_043_RP_040_stop_waits_for_owned_cleanup_and_stale_controls_expire(
+    session: DiscordSession,
+) -> None:
     controller, peer, views = session
     first = await _start(controller, peer)
     run = controller.view.run
@@ -152,7 +170,9 @@ async def test_MI_042_MI_043_RP_040_stop_waits_for_owned_cleanup_and_stale_contr
 
 
 @pytest.mark.asyncio
-async def test_MI_043_MI_044_RP_041_changes_follow_acknowledgements_and_tasks_follow_revisions(session):
+async def test_MI_043_MI_044_RP_041_changes_follow_acknowledgements_and_tasks_follow_revisions(
+    session: DiscordSession,
+) -> None:
     controller, peer, views = session
     control = await _start(controller, peer)
     reader, writer = await _connect(control)
@@ -192,7 +212,9 @@ async def test_MI_043_MI_044_RP_041_changes_follow_acknowledgements_and_tasks_fo
 
 
 @pytest.mark.asyncio
-async def test_MI_043_MI_044_RP_041_lost_stream_keeps_last_tasks_and_independent_stop(session):
+async def test_MI_043_MI_044_RP_041_lost_stream_keeps_last_tasks_and_independent_stop(
+    session: DiscordSession,
+) -> None:
     controller, peer, _ = session
     control = await _start(controller, peer)
     reader, writer = await _connect(control)
@@ -224,7 +246,9 @@ async def test_MI_043_MI_044_RP_041_lost_stream_keeps_last_tasks_and_independent
     b'{"phase":"\xff"}\n',
     b'{"phase":"completed"}',
 ])
-async def test_MI_043_RP_041_bad_frames_cannot_complete_a_mission_or_grant_control(session, invalid):
+async def test_MI_043_RP_041_bad_frames_cannot_complete_a_mission_or_grant_control(
+    session: DiscordSession, invalid: bytes
+) -> None:
     controller, peer, _ = session
     control = await _start(controller, peer)
     reader, writer = await _connect(control)
@@ -242,7 +266,9 @@ async def test_MI_043_RP_041_bad_frames_cannot_complete_a_mission_or_grant_contr
 
 
 @pytest.mark.asyncio
-async def test_MI_043_failed_start_releases_socket_and_does_not_adopt_other_missions(session):
+async def test_MI_043_failed_start_releases_socket_and_does_not_adopt_other_missions(
+    session: DiscordSession,
+) -> None:
     controller, peer, _ = session
     control = await _start(controller, peer)
     peer.send(1)
@@ -252,7 +278,9 @@ async def test_MI_043_failed_start_releases_socket_and_does_not_adopt_other_miss
 
 
 @pytest.mark.parametrize("controlled", [False, True])
-def test_MI_043_RP_039_RP_040_only_controlled_scout_gets_private_socket_and_attach_nonce(monkeypatch, tmp_path, controlled):
+def test_MI_043_RP_039_RP_040_only_controlled_scout_gets_private_socket_and_attach_nonce(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, controlled: bool
+) -> None:
     browser = SimpleNamespace(
         run="owned", project="fixture", compose=["compose"], __enter__=lambda: None, scout_environment=dict,
         config={"browser": {"mode": "headless"}, "scout_mission": {"research_seconds": 100, "finalization_seconds": 10}})

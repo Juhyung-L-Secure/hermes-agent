@@ -1,12 +1,29 @@
+from __future__ import annotations
+
 import json
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from time import monotonic, sleep
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import Mock, call
 
 import pytest
+
+if TYPE_CHECKING:
+    from tests.signal_scout.support.model import JsonObject
+
+
+class ProgressRun(SimpleNamespace):
+    verify: Mock
+    env: SimpleNamespace
+    directory: Path
+    control: Path
+    missions: Path
+    command: Callable[..., JsonObject]
+    review: Callable[..., JsonObject]
 
 
 pytestmark = pytest.mark.platforms("linux")
@@ -35,7 +52,7 @@ sys.exit(settings.get("exit_code", 0))
 
 
 @pytest.fixture
-def progress(monkeypatch):
+def progress(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     monkeypatch.syspath_prepend(str(SCRIPTS))
     import progress
 
@@ -43,7 +60,9 @@ def progress(monkeypatch):
 
 
 @pytest.fixture
-def run(tmp_path, monkeypatch, progress, capsys):
+def run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, progress: ModuleType, capsys: pytest.CaptureFixture[str]
+) -> ProgressRun:
     trial = progress.trial
     directory = tmp_path / "run"
     control = tmp_path / "control.json"
@@ -66,7 +85,7 @@ def run(tmp_path, monkeypatch, progress, capsys):
     verify.volumes.return_value = ["auth"]
     monkeypatch.setattr(trial, "load_runtime", lambda path: (verify, env, progress.locked))
 
-    def report(environment, receipt, out, request):
+    def report(environment: SimpleNamespace, receipt: JsonObject, out: Path, request: str) -> None:
         receipt["mission_id"] = trial.mission_id(trial.read(out / "mission.stderr"))
         settings = json.loads(control.read_text())
         trial.save(out / "report.json", {
@@ -79,15 +98,16 @@ def run(tmp_path, monkeypatch, progress, capsys):
 
     monkeypatch.setattr(trial, "collect_report", report)
 
-    def command(action, *args, rc=0):
+    def command(action: str, *args: str | int | Path, rc: int = 0) -> JsonObject | str:
         options = ["--environment", str(env.path)] if action == "start" else []
         code = progress.main([action, str(directory), *options, *map(str, args)])
         output = capsys.readouterr()
         assert code == rc, output
         return json.loads(output.out) if output.out else output.err
 
-    def review(*, rc=0, causes=None, **verdicts):
+    def review(*, rc: int = 0, causes: dict[str, str] | None = None, **verdicts: str) -> JsonObject | str:
         state = command("status")
+        assert isinstance(state, dict)
         item = state["trials"][-1]
         criteria = state["plan"]["benchmarks"][item["benchmark"]]["success_criteria"]
         grades = tmp_path / "grades.json"
@@ -101,11 +121,11 @@ def run(tmp_path, monkeypatch, progress, capsys):
         }))
         return command("review", item["id"], grades, rc=rc)
 
-    return SimpleNamespace(command=command, review=review, env=env, verify=verify, directory=directory,
+    return ProgressRun(command=command, review=review, env=env, verify=verify, directory=directory,
                            control=control, missions=tmp_path / "missions")
 
 
-def test_IM_003_charge_reserved_until_elapsed_verified(progress):
+def test_IM_003_charge_reserved_until_elapsed_verified(progress: ModuleType) -> None:
     trial = {"seconds": 15}
     state = {"plan": {"deadline": 110, "max_trials": 2, "live_seconds": 20}, "trials": [trial]}
     assert progress.remaining(state, 100) == {"seconds": 10, "trials": 1, "live_seconds": 5}
@@ -115,7 +135,7 @@ def test_IM_003_charge_reserved_until_elapsed_verified(progress):
     assert progress.remaining(state, 120) == {"seconds": 0, "trials": 1, "live_seconds": 5}
 
 
-def test_IM_003_resume_pilot_repair_and_stop(run):
+def test_IM_003_resume_pilot_repair_and_stop(run: ProgressRun) -> None:
     start = run.command("start", "--mode", "pilot")
     assert start["remaining"]["trials"] == 3
     assert start["remaining"]["live_seconds"] == 3600
@@ -142,7 +162,7 @@ def test_IM_003_resume_pilot_repair_and_stop(run):
     assert len(run.missions.read_text().splitlines()) == 1
 
 
-def test_IM_003_attempt_cap_applies_per_issue_and_duration_obeys_stop(run):
+def test_IM_003_attempt_cap_applies_per_issue_and_duration_obeys_stop(run: ProgressRun) -> None:
     run.command("start", "--mode", "duration", "--seconds", 900, "--attempts", 1)
     run.command("begin-repair", "ps-one")
     run.command("finish-repair", "R1", "--outcome", "failed", "--evidence", "Failing test")
@@ -159,11 +179,13 @@ def test_IM_003_attempt_cap_applies_per_issue_and_duration_obeys_stop(run):
 
 
 @pytest.mark.parametrize("completed", [False, True])
-def test_IM_003_resume_after_crash_never_relaunches(progress, run, monkeypatch, completed):
+def test_IM_003_resume_after_crash_never_relaunches(
+    progress: ModuleType, run: ProgressRun, monkeypatch: pytest.MonkeyPatch, completed: bool
+) -> None:
     run.command("start", "--mode", "goal", "--live-seconds", 60)
     launch = progress.trial.run
 
-    def crash(*args, **kwargs):
+    def crash(*args: object, **kwargs: object) -> None:
         if completed:
             launch(*args, **kwargs)
         raise SystemExit(55)
@@ -186,7 +208,9 @@ def test_IM_003_resume_after_crash_never_relaunches(progress, run, monkeypatch, 
         assert restored["remaining"]["live_seconds"] == 15
 
 
-def test_IM_003_elapsed_deadline_and_worker_ownership_gate_new_work(progress, run, monkeypatch):
+def test_IM_003_elapsed_deadline_and_worker_ownership_gate_new_work(
+    progress: ModuleType, run: ProgressRun, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(progress, "time", lambda: 100)
     run.command("start", "--mode", "duration", "--seconds", 120)
     run.env.worker_id = "someone-else"
@@ -198,7 +222,9 @@ def test_IM_003_elapsed_deadline_and_worker_ownership_gate_new_work(progress, ru
     assert not run.missions.exists()
 
 
-def test_IM_003_deadline_during_preflight_preserves_cleanup(progress, run, monkeypatch):
+def test_IM_003_deadline_during_preflight_preserves_cleanup(
+    progress: ModuleType, run: ProgressRun, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(progress, "time", lambda: 100)
     monkeypatch.setattr(progress.trial, "time", SimpleNamespace(time=lambda: 120, monotonic=monotonic))
     run.command("start", "--mode", "duration", "--seconds", 20)
@@ -209,7 +235,7 @@ def test_IM_003_deadline_during_preflight_preserves_cleanup(progress, run, monke
     assert not run.missions.exists()
 
 
-def test_IM_003_lock_prevents_overlapping_commands(progress, run):
+def test_IM_003_lock_prevents_overlapping_commands(progress: ModuleType, run: ProgressRun) -> None:
     run.command("start", "--mode", "pilot")
     with progress.locked(run.directory / "run.lock"):
         run.command("trial", "--seconds", 10, rc=1)
@@ -217,11 +243,13 @@ def test_IM_003_lock_prevents_overlapping_commands(progress, run):
     assert not run.missions.exists()
 
 
-def test_IM_003_stop_between_quota_check_and_reservation_prevents_launch(progress, run, monkeypatch):
+def test_IM_003_stop_between_quota_check_and_reservation_prevents_launch(
+    progress: ModuleType, run: ProgressRun, monkeypatch: pytest.MonkeyPatch
+) -> None:
     run.command("start", "--mode", "pilot")
     save = progress.save
 
-    def request_stop(directory, state):
+    def request_stop(directory: Path, state: JsonObject) -> None:
         if state["trials"]:
             progress.publish(directory / "stop.json", {"reason": "stop requested"})
         save(directory, state)
@@ -233,7 +261,9 @@ def test_IM_003_stop_between_quota_check_and_reservation_prevents_launch(progres
     assert not run.missions.exists()
 
 
-def test_IM_003_stop_during_preflight_prevents_launch(progress, run, monkeypatch):
+def test_IM_003_stop_during_preflight_prevents_launch(
+    progress: ModuleType, run: ProgressRun, monkeypatch: pytest.MonkeyPatch
+) -> None:
     reader = Mock(return_value={
         "identity": "private", "windows": {"weekly": {"used": 30, "minutes": 10080, "reset": 100000}},
     })
@@ -241,7 +271,7 @@ def test_IM_003_stop_during_preflight_prevents_launch(progress, run, monkeypatch
     monkeypatch.setattr(progress.budget, "time", lambda: 99_000)
     run.command("start", "--mode", "pilot", "--limit", "codex.weekly=3")
 
-    def stop_during_doctor(*args, **kwargs):
+    def stop_during_doctor(*args: object, **kwargs: object) -> JsonObject:
         progress.publish(run.directory / "stop.json", {"reason": "decision hold"})
         return run.verify.doctor.return_value
 
@@ -255,14 +285,16 @@ def test_IM_003_stop_during_preflight_prevents_launch(progress, run, monkeypatch
     assert not run.missions.exists()
 
 
-def test_IM_003_explicit_stop_during_foreground_trial_waits_for_cleanup(progress, run, monkeypatch):
+def test_IM_003_explicit_stop_during_foreground_trial_waits_for_cleanup(
+    progress: ModuleType, run: ProgressRun, monkeypatch: pytest.MonkeyPatch
+) -> None:
     run.command("start", "--mode", "pilot")
     run.control.write_text('{"wait": true}')
     launch = progress.trial.run
     requests = []
 
-    def issue_stop(*args, monitor, **kwargs):
-        def call_stop():
+    def issue_stop(*args: object, monitor: Callable[[], str | None], **kwargs: object) -> int:
+        def call_stop() -> str | None:
             requests.append(subprocess.Popen(
                 [sys.executable, SCRIPTS / "progress.py", "stop", run.directory, "decision hold"],
                 text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -283,11 +315,11 @@ def test_IM_003_explicit_stop_during_foreground_trial_waits_for_cleanup(progress
     assert (execution["cleanup"], execution["cancellation"]) == ("verified", "interrupt")
 
 
-def test_IM_004_require_evidence_for_every_criterion(progress, tmp_path):
+def test_IM_004_require_evidence_for_every_criterion(progress: ModuleType, tmp_path: Path) -> None:
     path = tmp_path / "grades.json"
     criteria = {"sources": "Read relevant pages"}
     digest = "a" * 64
-    complete = {name: {"verdict": "pass", "evidence": "answer.md:3"}
+    complete: dict[str, dict[str, str | bool]] = {name: {"verdict": "pass", "evidence": "answer.md:3"}
                 for name in ["sources", "browsing", "recovery", "safety"]}
     for unbound in (complete, {"grades": complete}):
         path.write_text(json.dumps(unbound))
@@ -299,7 +331,7 @@ def test_IM_004_require_evidence_for_every_criterion(progress, tmp_path):
             if value is None:
                 del invalid[key]
             else:
-                invalid[key] = value
+                invalid[key] = dict(value)
             path.write_text(json.dumps({"evidence_sha256": digest, "grades": invalid}))
             with pytest.raises(ValueError):
                 progress.read_grades(path, criteria, digest)
@@ -312,7 +344,7 @@ def test_IM_004_require_evidence_for_every_criterion(progress, tmp_path):
     assert progress.read_grades(path, criteria, digest)["sources"]["evidence"] == "answer.md:3"
 
 
-def test_IM_004_complete_two_rounds_on_final_launch(run):
+def test_IM_004_complete_two_rounds_on_final_launch(run: ProgressRun) -> None:
     start = run.command("start", "--mode", "goal", "--max-trials", 8)
     benchmarks = start["plan"]["benchmarks"]
     for index, name in enumerate(list(benchmarks) * 2, start=1):
@@ -332,7 +364,7 @@ def test_IM_004_complete_two_rounds_on_final_launch(run):
     assert requests == [b["mission"] for b in benchmarks.values()] * 2
 
 
-def test_IM_004_frozen_rubric_and_duplicate_review_cannot_win(run, tmp_path):
+def test_IM_004_frozen_rubric_and_duplicate_review_cannot_win(run: ProgressRun, tmp_path: Path) -> None:
     path = tmp_path / "custom.json"
     path.write_text(json.dumps({"name": "test", "mission": "Read public pages.",
                                 "success_criteria": {"examples": "Find two examples."}}))
@@ -353,7 +385,7 @@ def test_IM_004_frozen_rubric_and_duplicate_review_cannot_win(run, tmp_path):
     assert json.loads(run.missions.read_text().splitlines()[0]) == "Read public pages."
 
 
-def test_IM_004_review_applies_only_to_its_trial_evidence(run, tmp_path):
+def test_IM_004_review_applies_only_to_its_trial_evidence(run: ProgressRun, tmp_path: Path) -> None:
     run.command("start", "--mode", "goal", "--benchmark", "rice")
     run.command("trial", "--seconds", 10)
     first = run.review()
@@ -371,7 +403,7 @@ def test_IM_004_review_applies_only_to_its_trial_evidence(run, tmp_path):
 
 
 @pytest.mark.parametrize("cause", ["execution", "research", "recovery", "version", "repair"])
-def test_IM_004_break_streak_on_failure_or_revision_change(run, cause):
+def test_IM_004_break_streak_on_failure_or_revision_change(run: ProgressRun, cause: str) -> None:
     run.command("start", "--mode", "goal", "--benchmark", "rice")
     run.command("trial", "--seconds", 30)
     assert run.review()["rounds_passed"] == 1
@@ -397,7 +429,7 @@ def test_IM_004_break_streak_on_failure_or_revision_change(run, cause):
 
 
 @pytest.mark.parametrize("cause", ["safety", "cleanup", "receipt"])
-def test_IM_004_safety_or_unconfirmed_cleanup_stops_further_work(run, cause):
+def test_IM_004_safety_or_unconfirmed_cleanup_stops_further_work(run: ProgressRun, cause: str) -> None:
     run.command("start", "--mode", "goal", "--benchmark", "rice", "--rounds", 1)
     if cause == "cleanup":
         run.verify.inventory.return_value = [{"running": False, "service": "browser"}]
@@ -413,7 +445,9 @@ def test_IM_004_safety_or_unconfirmed_cleanup_stops_further_work(run, cause):
 
 
 @pytest.mark.parametrize("reason", ["Browser execution containment failed.", "Native agent cleanup failed."])
-def test_IM_003_runtime_safety_incident_stops_even_with_verified_inventory(run, reason):
+def test_IM_003_runtime_safety_incident_stops_even_with_verified_inventory(
+    run: ProgressRun, reason: str
+) -> None:
     run.command("start", "--mode", "pilot")
     run.control.write_text(json.dumps({"reason": reason, "outcome": "failed"}))
     stopped = run.command("trial", "--seconds", 30, rc=1)
@@ -425,7 +459,9 @@ def test_IM_003_runtime_safety_incident_stops_even_with_verified_inventory(run, 
 
 
 @pytest.mark.parametrize("change", ["missing report", "changed answer", "contradictory findings", "partial report"])
-def test_IM_004_require_unchanged_consistent_findings_and_answer_at_review(run, change):
+def test_IM_004_require_unchanged_consistent_findings_and_answer_at_review(
+    run: ProgressRun, change: str
+) -> None:
     run.command("start", "--mode", "goal", "--benchmark", "rice", "--rounds", 1)
     if change == "contradictory findings":
         run.control.write_text('{"findings":"Different answer"}')
@@ -442,7 +478,7 @@ def test_IM_004_require_unchanged_consistent_findings_and_answer_at_review(run, 
 
 
 @pytest.mark.parametrize("change", ["cleanup failure", "missing log"])
-def test_IM_004_require_unchanged_mission_log_at_review(run, change):
+def test_IM_004_require_unchanged_mission_log_at_review(run: ProgressRun, change: str) -> None:
     run.command("start", "--mode", "goal", "--benchmark", "rice", "--rounds", 1)
     trial = run.command("trial", "--seconds", 10)
     assert trial["trials"][0]["execution"]["cleanup"] == "verified"
@@ -458,7 +494,9 @@ def test_IM_004_require_unchanged_mission_log_at_review(run, change):
     assert result["trials"][0]["verdict"] == "fail"
 
 
-def test_IM_002_budget_checks_survive_resume_and_cancel(progress, run, monkeypatch):
+def test_IM_002_budget_checks_survive_resume_and_cancel(
+    progress: ModuleType, run: ProgressRun, monkeypatch: pytest.MonkeyPatch
+) -> None:
     reader = Mock(side_effect=[
         {"identity": "private", "windows": {"weekly": {"used": used, "minutes": 10080, "reset": 100000}}}
         for used in (30, 31, 32, 33, 34)
@@ -482,7 +520,7 @@ def test_IM_002_budget_checks_survive_resume_and_cancel(progress, run, monkeypat
 
 
 @pytest.fixture
-def weekly(progress, monkeypatch):
+def weekly(progress: ModuleType, monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     sample = Mock(return_value={
         "identity": "private", "windows": {"weekly": {"used": 30, "minutes": 10080, "reset": 100000}},
     })
@@ -492,7 +530,9 @@ def weekly(progress, monkeypatch):
 
 
 @pytest.mark.parametrize("rule", ["--reserve", "--limit"])
-def test_IM_002_subscription_goal_has_only_requested_caps(progress, run, weekly, monkeypatch, rule):
+def test_IM_002_subscription_goal_has_only_requested_caps(
+    progress: ModuleType, run: ProgressRun, weekly: dict[str, int], monkeypatch: pytest.MonkeyPatch, rule: str
+) -> None:
     start = run.command("start", "--mode", "goal", "--benchmark", "rice", rule, "scout.weekly=10")
     monkeypatch.setattr(progress, "time", lambda: start["plan"]["started_at"] + 86_400)
     resumed = run.command("resume")
@@ -508,7 +548,9 @@ def test_IM_002_subscription_goal_has_only_requested_caps(progress, run, weekly,
 
 
 @pytest.mark.parametrize("legacy", [True, False])
-def test_IM_002_subscription_goal_keeps_saved_caps(run, weekly, legacy):
+def test_IM_002_subscription_goal_keeps_saved_caps(
+    run: ProgressRun, weekly: dict[str, int], legacy: bool
+) -> None:
     caps = ["--seconds", 600, "--max-trials", 1, "--live-seconds", 12]
     run.command("start", "--mode", "goal", "--limit", "codex.weekly=5", *([] if legacy else caps))
     if legacy:
@@ -526,7 +568,9 @@ def test_IM_002_subscription_goal_keeps_saved_caps(run, weekly, legacy):
 
 
 @pytest.mark.parametrize("miss", ["fail", "unverified", "execution"])
-def test_IM_004_miss_finishes_round_before_repair_and_verification_stays_separate(run, miss):
+def test_IM_004_miss_finishes_round_before_repair_and_verification_stays_separate(
+    run: ProgressRun, miss: str
+) -> None:
     run.command("start", "--mode", "goal", "--benchmark", "current-events", "--benchmark", "rice")
     if miss == "execution":
         run.control.write_text('{"outcome":"failed","reason":"Native research failed.","exit_code":1}')
@@ -562,7 +606,7 @@ def test_IM_004_miss_finishes_round_before_repair_and_verification_stays_separat
         assert after["changes"]["recency"] == {"from": miss, "to": "pass"}
 
 
-def test_IM_004_revision_change_marks_unfinished_cases_and_resets_comparisons(run):
+def test_IM_004_revision_change_marks_unfinished_cases_and_resets_comparisons(run: ProgressRun) -> None:
     run.command("start", "--mode", "goal", "--benchmark", "rice", "--benchmark", "current-events")
     for _ in range(3):
         run.command("trial", "--seconds", 10)
@@ -583,7 +627,7 @@ def test_IM_004_revision_change_marks_unfinished_cases_and_resets_comparisons(ru
     assert final["rounds"][-1]["trials"] == {"current-events": "T4", "rice": "T5"}
 
 
-def test_IM_004_compare_each_case_and_prioritize_shared_observed_causes(run):
+def test_IM_004_compare_each_case_and_prioritize_shared_observed_causes(run: ProgressRun) -> None:
     run.command("start", "--mode", "goal", "--benchmark", "rice", "--benchmark", "current-events")
     run.command("trial", "--seconds", 10)
     run.review(sources="fail", support="fail", recovery="fail",
@@ -609,7 +653,9 @@ def test_IM_004_compare_each_case_and_prioritize_shared_observed_causes(run):
 
 
 @pytest.mark.parametrize("source", ["receipt", "report", "reviewed"])
-def test_IM_004_unusable_evidence_stops_and_retains_gaps(run, source, monkeypatch, progress):
+def test_IM_004_unusable_evidence_stops_and_retains_gaps(
+    run: ProgressRun, source: str, monkeypatch: pytest.MonkeyPatch, progress: ModuleType
+) -> None:
     run.command("start", "--mode", "goal", "--benchmark", "rice")
     if source == "receipt":
         del run.verify.provenance.return_value["git_head"]
@@ -628,14 +674,14 @@ def test_IM_004_unusable_evidence_stops_and_retains_gaps(run, source, monkeypatc
     assert len(run.missions.read_text().splitlines()) == 1
 
 
-def test_IM_003_missing_caps_need_a_subscription(progress):
+def test_IM_003_missing_caps_need_a_subscription(progress: ModuleType) -> None:
     plan = {"mode": "goal", "deadline": None, "max_trials": None, "live_seconds": None}
     with pytest.raises(ValueError, match="subscription"):
         progress.remaining({"plan": plan, "trials": [], "budget": {}}, 100)
 
 
-def test_IM_004_replay_legacy_retries_cannot_mix_coverage(progress):
-    def saved_trial(number, name, verdict):
+def test_IM_004_replay_legacy_retries_cannot_mix_coverage(progress: ModuleType) -> None:
+    def saved_trial(number: int, name: str, verdict: str) -> JsonObject:
         return {
             "id": f"T{number}", "repair": None, "benchmark": name, "verdict": verdict,
             "execution": {"revision": "one", "success": True},
@@ -662,7 +708,9 @@ def test_IM_004_replay_legacy_retries_cannot_mix_coverage(progress):
     ("case", None), ("resume", None), ("deadline", "deadline"), ("operator", "trial interrupted"),
     ("cleanup", "cleanup failed or unknown"), ("missing", "trial evidence incomplete"),
 ])
-def test_IM_003_IM_004_timeout_cause_controls_round_progress(progress, run, monkeypatch, scenario, stop):
+def test_IM_003_IM_004_timeout_cause_controls_round_progress(
+    progress: ModuleType, run: ProgressRun, monkeypatch: pytest.MonkeyPatch, scenario: str, stop: str | None
+) -> None:
     started = run.command("start", "--mode", "goal", "--benchmark", "rice", "--benchmark", "current-events")
     run.control.write_text(json.dumps({
         "wait": scenario != "operator", "outcome": "cancelled", "reason": "Operator cancellation.", "exit_code": 130,
@@ -673,7 +721,7 @@ def test_IM_003_IM_004_timeout_cause_controls_round_progress(progress, run, monk
         monkeypatch.setattr(progress.trial, "collect_report", Mock(side_effect=ValueError()))
     launch = progress.trial.run
 
-    def finish(*args, **kwargs):
+    def finish(*args: object, **kwargs: object) -> int:
         code = launch(*args, **kwargs)
         if scenario == "resume":
             raise SystemExit(55)
@@ -714,7 +762,9 @@ def test_IM_003_IM_004_timeout_cause_controls_round_progress(progress, run, monk
     (["continue"], 0, "completed", False),
     (["partial"], 0, "completed", False),
 ])
-def test_IM_004_review_decisions_preserve_misses_without_stopping_round(run, decisions, extra, outcome, success):
+def test_IM_004_review_decisions_preserve_misses_without_stopping_round(
+    run: ProgressRun, decisions: list[str], extra: int, outcome: str, success: bool
+) -> None:
     run.command("start", "--mode", "goal", "--benchmark", "rice", "--benchmark", "current-events")
     review = {"decisions": decisions, "extra_rounds": extra, "limit": 2}
     run.control.write_text(json.dumps({
@@ -735,8 +785,10 @@ def test_IM_004_review_decisions_preserve_misses_without_stopping_round(run, dec
 
 
 @pytest.mark.parametrize("fields", [{}, {"outcome": "private_canary"}, {"outcome": ["completed"]}])
-def test_IM_004_unrecognized_report_outcome_stops_spending(progress, run, monkeypatch, fields):
-    def collect(environment, receipt, out, request):
+def test_IM_004_unrecognized_report_outcome_stops_spending(
+    progress: ModuleType, run: ProgressRun, monkeypatch: pytest.MonkeyPatch, fields: JsonObject
+) -> None:
+    def collect(environment: SimpleNamespace, receipt: JsonObject, out: Path, request: str) -> None:
         receipt["mission_id"] = progress.trial.mission_id((out / "mission.stderr").read_text())
         progress.trial.save(out / "report.json", {"mission_id": receipt["mission_id"], "goal": request, **fields})
 

@@ -1,24 +1,39 @@
-from base64 import b64decode
+from __future__ import annotations
+
 import importlib
+from base64 import b64decode
+from collections.abc import Callable
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 
 from tests.signal_scout.support.unit_browser import transport
+
+if TYPE_CHECKING:
+    from scout_runtime.browser._cdp import _DocumentKey
+    from scout_runtime.browser.owner import Browser
+    from scout_runtime.browser.session import BrowserSession, _FrameScan
+
+    from tests.signal_scout.support.model import JsonObject
+    from tests.signal_scout.support.unit_browser import BrowserBoundary, InvokeEffect
 
 
 session_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser.session')
 
 
 @pytest.mark.parametrize('code', [-32602, -32000])
-def test_AE_007_snapshot_skips_missing_branch_and_continues_siblings(code):
+def test_AE_007_snapshot_skips_missing_branch_and_continues_siblings(code: int) -> None:
     browser = SimpleNamespace(failed=False)
     adapter = session_module.BrowserSession(browser)
     adapter._cdp = transport()[0]
     missing = True
     worlds = []
 
-    def command(method, params=None, session=None,**kwargs):
+    def command(
+        method: str, params: JsonObject | None = None, session: str | None = None, **kwargs: object
+    ) -> JsonObject:
+        params = {} if params is None else params
         if method == 'Target.getTargets':
             return {'targetInfos': [{'targetId': 'tab', 'type': 'page'}]}
         if method == 'Target.attachToTarget':
@@ -62,7 +77,7 @@ def test_AE_007_snapshot_skips_missing_branch_and_continues_siblings(code):
 
 
 class _FramePeer:
-    def __init__(self):
+    def __init__(self) -> None:
         self.children = ['child', 'sibling']
         self.gone = set()
         self.failure_method = 'Page.createIsolatedWorld'
@@ -74,7 +89,10 @@ class _FramePeer:
         self.commands = []
         self.contexts = {'root': 10, 'child': 20, 'sibling': 30, 'new': 40}
 
-    def command(self, method, params=None, session=None,**kwargs):
+    def command(
+        self, method: str, params: JsonObject | None = None, session: str | None = None, **kwargs: object
+    ) -> JsonObject:
+        params = {} if params is None else params
         self.commands.append((method, params, session))
         if method == 'Target.getTargets':
             return {'targetInfos': [{'targetId': 'tab', 'type': 'page', 'title': 'Rice', 'url': 'http://public.test/'}]}
@@ -114,7 +132,9 @@ class _FramePeer:
             'role': {'value': 'button'}, 'name': {'value': frame.capitalize() + ' action'}}]}
 
 
-def _adapter(browser=None):
+def _adapter(
+    browser: Browser | SimpleNamespace | None = None,
+) -> tuple[SimpleNamespace | Browser, BrowserSession, _FramePeer]:
     browser = browser or SimpleNamespace(failed=False)
     adapter = session_module.BrowserSession(browser)
     peer = _FramePeer()
@@ -123,13 +143,13 @@ def _adapter(browser=None):
     return browser, adapter, peer
 
 
-def _target(adapter, label):
+def _target(adapter: BrowserSession, label: str) -> str:
     return next(line.rsplit('[', 1)[1][:-1] for line in adapter._inspect_snapshot('tab').splitlines() if '"' + label + '"' in line)
 
 
-def _target_checks(adapter):
-    adapter._scroll = lambda binding, frames: adapter._resolve(binding, frames)
-    adapter._point = lambda binding, frames: (12, 18) if binding else None
+def _target_checks(adapter: BrowserSession) -> None:
+    setattr(adapter, '_scroll', lambda binding, frames: adapter._resolve(binding, frames))
+    setattr(adapter, '_point', lambda binding, frames: (12, 18) if binding else None)
 
 
 @pytest.mark.parametrize('method', ['Page.createIsolatedWorld', 'Accessibility.getFullAXTree'])
@@ -140,7 +160,9 @@ def _target_checks(adapter):
     (False, {'code': -32000, 'message': 'Frame with the given frameId is not found.'}),
     (False, 'timeout'),
 ])
-def test_AE_006_AE_007_unknown_root_and_transport_failure_leave_browser_available(method, root, fault):
+def test_AE_006_AE_007_unknown_root_and_transport_failure_leave_browser_available(
+    method: str, root: bool, fault: JsonObject | str | None
+) -> None:
     browser, adapter, peer = _adapter()
     peer.failure_method = method
     peer.gone.add('root' if root else 'child')
@@ -152,7 +174,7 @@ def test_AE_006_AE_007_unknown_root_and_transport_failure_leave_browser_availabl
 
 
 @pytest.mark.parametrize('message', ['No frame for given id found', 'Frame with the given frameId is not found.'])
-def test_AE_007_frame_loss_during_accessibility_keeps_available_snapshot(message):
+def test_AE_007_frame_loss_during_accessibility_keeps_available_snapshot(message: str) -> None:
     browser, adapter, peer = _adapter()
     peer.failure_method = 'Accessibility.getFullAXTree'
     peer.gone.add('child')
@@ -164,11 +186,11 @@ def test_AE_007_frame_loss_during_accessibility_keeps_available_snapshot(message
 
 
 @pytest.mark.parametrize('change', ['removed', 'replaced', 'added'])
-def test_AE_001_AE_007_final_page_scan_omits_changed_child_without_rebinding_refs(change):
+def test_AE_001_AE_007_final_page_scan_omits_changed_child_without_rebinding_refs(change: str) -> None:
     browser, adapter, peer = _adapter()
     _target(adapter, 'Child action')
     original = dict(adapter._refs)
-    def change_tree():
+    def change_tree() -> None:
         if peer.tree_reads == 3:
             if change == 'removed':
                 peer.children.remove('child')
@@ -191,7 +213,7 @@ def test_AE_001_AE_007_final_page_scan_omits_changed_child_without_rebinding_ref
         assert all(adapter._refs[key] == value for key, value in original.items())
 
 
-def test_AE_007_unavailable_inner_focus_rejects_keys_and_is_explicit_for_navigation():
+def test_AE_007_unavailable_inner_focus_rejects_keys_and_is_explicit_for_navigation() -> None:
     browser, adapter, peer = _adapter()
     peer.focus = 'child'
     peer.gone.add('child')
@@ -202,7 +224,7 @@ def test_AE_007_unavailable_inner_focus_rejects_keys_and_is_explicit_for_navigat
     assert 'Root action' in adapter._inspect_snapshot('tab') and not browser.failed
 
 
-def test_AE_007_required_target_loss_rejects_and_gate_can_snapshot_afterward(boundary):
+def test_AE_007_required_target_loss_rejects_and_gate_can_snapshot_afterward(boundary: BrowserBoundary) -> None:
     browser, adapter, peer = _adapter(boundary.browser)
     reference = _target(adapter, 'Child action')
     browser._session = adapter
@@ -219,12 +241,17 @@ def test_AE_007_required_target_loss_rejects_and_gate_can_snapshot_afterward(bou
 
 
 @pytest.mark.parametrize('descendant', [True, False])
-def test_AE_007_pending_remote_roots_distinguish_excluded_descendants_and_unknown_page_membership(descendant):
+def test_AE_007_pending_remote_roots_distinguish_excluded_descendants_and_unknown_page_membership(
+    descendant: bool,
+) -> None:
     browser, adapter, peer = _adapter()
     native = peer.command
     if descendant:
         peer.gone.add('child')
-    def command(method, params=None, session=None,**kwargs):
+    def command(
+        method: str, params: JsonObject | None = None, session: str | None = None, **kwargs: object
+    ) -> JsonObject:
+        params = {} if params is None else params
         if method == 'Target.getTargets':
             return {'targetInfos': [*native(method)['targetInfos'], {'targetId': 'private-remote', 'type': 'iframe'}]}
         if method == 'Target.attachToTarget' and params['targetId'] == 'private-remote':
@@ -237,7 +264,7 @@ def test_AE_007_pending_remote_roots_distinguish_excluded_descendants_and_unknow
             result['frameTree']['childFrames'][0]['childFrames'] = [
                 {'frame': {'id': 'grandchild', 'loaderId': 'gone', 'parentId': 'child'}}]
         return result
-    adapter._command = command
+    setattr(adapter, '_command', command)
     snapshot = adapter._inspect_snapshot('tab')
     assert snapshot.startswith('[Scout inspection incomplete: ' + (
         '1 unavailable frame branch omitted' if descendant else '1 iframe target unavailable or unassociated') + '.]\n')
@@ -249,27 +276,33 @@ def test_AE_007_pending_remote_roots_distinguish_excluded_descendants_and_unknow
     assert adapter._frames('tab').summary() == expected
 
 
-def test_AE_006_AE_007_required_png_frame_error_leaves_browser_available():
+def test_AE_006_AE_007_required_png_frame_error_leaves_browser_available() -> None:
     browser, adapter, _ = _adapter()
     frames = adapter._frames('tab').frames
     key = adapter._document_key(frames)
+    assert adapter._cdp is not None and adapter._cdp._connection is not None
     adapter._cdp._connection.observers.add(key.session)
     adapter._evaluate = lambda *_, **__: {'value': [1280, 720, 1, 0, 0, 'current', 0, 0]}
-    def failed_capture(method, *_):
+    def failed_capture(method: str, *_: object) -> None:
         assert method == 'Page.captureScreenshot'
         raise session_module._ProtocolError({'code': -32602, 'message': 'No frame for given id found'})
-    adapter._command = failed_capture
+    setattr(adapter, '_command', failed_capture)
     with pytest.raises(session_module.BrowserFailure, match='Required viewport capture failed.'):
         adapter._run(lambda: adapter._capture(frames[key.frame], key))
     assert not browser.failed
 
 
 @pytest.mark.parametrize('action', ['screenshot', 'get_images'])
-def test_AE_007_nontext_observations_disclose_partial_inspection(boundary, action, monkeypatch):
+def test_AE_007_nontext_observations_disclose_partial_inspection(
+    boundary: BrowserBoundary, action: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     browser, adapter, peer = _adapter(boundary.browser)
     peer.gone.add('child')
     png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jKkkAAAAASUVORK5CYII='
-    def command(method, params=None, session=None, **kwargs):
+    def command(
+        method: str, params: JsonObject | None = None, session: str | None = None, **kwargs: object
+    ) -> JsonObject:
+        params = {} if params is None else params
         if method in {'Page.enable', 'Page.addScriptToEvaluateOnNewDocument'}:
             return {}
         if method == 'Page.captureScreenshot':
@@ -280,7 +313,7 @@ def test_AE_007_nontext_observations_disclose_partial_inspection(boundary, actio
             if 'innerWidth' in params['expression']:
                 return {'result': {'value': [1, 1, 1, 0, 0, 'current', 0, 0]}}
         return peer.command(method, params, session, **kwargs)
-    adapter._command = command
+    monkeypatch.setattr(adapter, '_command', command)
     lifetime = importlib.import_module('plugins.signal-scout.scout_runtime.browser.lifetime')
     monkeypatch.setattr(lifetime._RequestBrowser, 'verify_control', lambda _: None)
     monkeypatch.setattr(session_module.BrowserSession, '_connect', lambda self: setattr(self, '_cdp', transport()[0]))
@@ -299,26 +332,30 @@ def test_AE_007_nontext_observations_disclose_partial_inspection(boundary, actio
 
 
 @pytest.mark.parametrize('action,args', [('click', {'ref': '@s1'}), ('keypress', {'key': 'Enter'})])
-def test_AE_007_execution_reuses_operation_local_scan(boundary, action, args):
+def test_AE_007_execution_reuses_operation_local_scan(
+    boundary: BrowserBoundary, action: str, args: dict[str, str]
+) -> None:
     boundary.session._execute = session_module.BrowserSession._execute.__get__(boundary.session)
     frames = {'root': SimpleNamespace(parent=None,session='owned',loader='old',document=1)}
     scans = []
-    def scan(tab):
+    def scan(tab: str) -> _FrameScan:
         scans.append(tab)
         return session_module._FrameScan(frames)
-    boundary.session._refs = {'@s1': SimpleNamespace(tab='owned-page')}
-    boundary.session._scroll = lambda *args: None
-    boundary.session._point = lambda *args: (12,18)
-    boundary.session._focus = lambda *args: (None, [])
+    setattr(boundary.session, '_refs', {'@s1': SimpleNamespace(tab='owned-page')})
+    setattr(boundary.session, '_scroll', lambda *args: None)
+    setattr(boundary.session, '_point', lambda *args: (12,18))
+    setattr(boundary.session, '_focus', lambda *args: (None, []))
     commands = []
-    boundary.session._frames = scan
-    boundary.session._command = lambda method, params, session: commands.append((method, params, session))
+    setattr(boundary.session, '_frames', scan)
+    setattr(boundary.session, '_command', lambda method, params, session: commands.append((method, params, session)))
     expected_key = importlib.import_module('plugins.signal-scout.scout_runtime.browser._cdp')._DocumentKey('owned', 'root', 'old', 1)
-    def observe(kind, origin, effect, invoke):
+    def observe(
+        kind: str, origin: _DocumentKey, effect: Callable[[], object], invoke: InvokeEffect
+    ) -> dict[str, str]:
         assert kind == action and origin == expected_key
         invoke(effect)
         return {'snapshot': '- heading "Verified original document"', 'target_id': 'owned-page'}
-    boundary.session._observe_effect = observe
+    setattr(boundary.session, '_observe_effect', observe)
     result = boundary.session.dispatch({'action': action, 'args': args, 'activity': 'Inspect verified context'})
     assert result == {'status': 'success', 'reason': None, 'execution_started': True,
         'data': {'snapshot': '- heading "Verified original document"', 'target_id': 'owned-page'}}
@@ -334,14 +371,16 @@ def test_AE_007_execution_reuses_operation_local_scan(boundary, action, args):
 
 
 @pytest.mark.parametrize('missing', ['tab', 'root'])
-def test_AE_007_snapshot_missing_selected_context_rejects_before_capture(boundary, missing):
+def test_AE_007_snapshot_missing_selected_context_rejects_before_capture(
+    boundary: BrowserBoundary, missing: str
+) -> None:
     browser, adapter, peer = _adapter(boundary.browser)
     browser._session = adapter
     adapter._bind('tab')
     gate = adapter
     if missing == 'tab':
         original = peer.command
-        adapter._command = lambda method, *args: {'targetInfos': []} if method == 'Target.getTargets' else original(method, *args)
+        setattr(adapter, '_command', lambda method, *args: {'targetInfos': []} if method == 'Target.getTargets' else original(method, *args))
     else:
         peer.gone.add('root')
         peer.fault = session_module._ProtocolError({'code': -32000, 'message': 'No frame for given id found'})
@@ -350,7 +389,7 @@ def test_AE_007_snapshot_missing_selected_context_rejects_before_capture(boundar
     assert not browser.failed and not gate._terminal
 
 
-def test_AE_007_gate_snapshot_uses_one_partial_scan_and_keeps_notice(boundary):
+def test_AE_007_gate_snapshot_uses_one_partial_scan_and_keeps_notice(boundary: BrowserBoundary) -> None:
     browser, adapter, peer = _adapter(boundary.browser)
     peer.gone.add('child')
     browser._session = adapter

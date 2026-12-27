@@ -6,20 +6,40 @@ import os
 import signal
 import sys
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, Never, TypedDict, cast
+
+if TYPE_CHECKING:
+    from .scout_runtime.hermes import AgentFactory
 
 MODEL = "gpt-5.6-luna"
 PROVIDER = "openai-codex"
 TOOLSETS = ["signal_scout"]
 
 
+class PluginStatus(TypedDict):
+    plugin: str
+    version: str
+    readiness: dict[str, str]
+
+
+class ChatSummary(TypedDict):
+    provider: str
+    model: str
+    reasoning_effort: str
+    api_calls: int
+    tool: str
+    result: PluginStatus
+    explanation: str
+
+
 class SafeArgumentParser(argparse.ArgumentParser):
     """Reject invalid operator arguments without echoing potential secrets."""
 
-    def error(self, message):
+    def error(self, message: str) -> Never:
         self.exit(2, "Invalid Scout command.\n")
 
 
-def status():
+def status() -> PluginStatus:
     """Discover the installed plugin and dispatch status through Hermes."""
     from hermes_cli.plugins import discover_plugins
     from tools.calls import handle_function_call
@@ -34,13 +54,13 @@ def status():
     return result
 
 
-def chat():
+def chat() -> ChatSummary:
     from hermes_cli.runtime_provider import resolve_runtime_provider
     from run_agent import AIAgent
 
     expected = status()
     runtime = resolve_runtime_provider(requested=PROVIDER, target_model=MODEL)
-    agent = AIAgent(
+    agent = cast("AgentFactory", AIAgent)(
         model=MODEL, provider=PROVIDER, requested_provider=PROVIDER,
         api_mode=runtime["api_mode"], base_url=runtime["base_url"],
         api_key=runtime["api_key"], credential_pool=runtime.get("credential_pool"),
@@ -66,21 +86,22 @@ def chat():
         message for message in result["messages"]
         if message.get("role") == "tool" and message.get("tool_call_id") == calls[0]["id"]
     ]
-    if len(replies) != 1 or json.loads(replies[0]["content"]) != expected:
+    if len(replies) != 1 or json.loads(cast(str, replies[0]["content"])) != expected:
         raise RuntimeError("Live conversation did not receive the dispatched status result.")
     if not result.get("completed") or result.get("failed") or result.get("interrupted"):
         raise RuntimeError("Live conversation did not complete normally.")
-    if not result.get("final_response"):
+    explanation = result.get("final_response")
+    if not explanation:
         raise RuntimeError("Live conversation did not complete its explanation.")
     return {
         "provider": PROVIDER, "model": agent.model, "reasoning_effort": "low",
         "api_calls": result["api_calls"],
         "tool": "signal_scout", "result": expected,
-        "explanation": result["final_response"],
+        "explanation": explanation,
     }
 
 
-def main():
+def main() -> None:
     """Select status, fresh subscription login, or one live smoke conversation."""
     parser = SafeArgumentParser(prog="signal-scout", description=__doc__)
     parser.add_argument("command", choices=["status", "login", "chat", "browser-smoke"])

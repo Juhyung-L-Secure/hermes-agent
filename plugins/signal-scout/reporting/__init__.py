@@ -1,7 +1,7 @@
 """Mission-owned operational dashboards and terminal research reports."""
 
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -13,7 +13,19 @@ import re
 import tempfile
 import threading
 import time
+from types import TracebackType
+from typing import TYPE_CHECKING, Literal, NotRequired, Protocol, Self, TypedDict, cast
 import uuid
+
+if TYPE_CHECKING:
+    from ..missions.console import MissionConsole
+    from ..missions.control import ControlStream
+    from ..scout_runtime.browser.owner import SelectedPage
+    from ..scout_runtime.browser.triage import PublicTriage
+    from ..scout_runtime.hermes import NativeAgent, PluginContext, Task, ToolArgs
+    from ..scout_runtime.model_requests import AttemptKey
+    from ..scout_runtime.settings import ReportingSettings
+    from .discord import Delivery
 
 
 logger = logging.getLogger(__name__)
@@ -26,11 +38,32 @@ _GUARDRAIL_SUFFIX = re.compile(
 )
 
 
-def _now():
+def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def tool_result(value) -> Mapping:
+class _ObservedPage(TypedDict):
+    url: str
+
+
+class _ToolData(TypedDict, total=False):
+    observation: _ObservedPage
+    triage: "PublicTriage"
+
+
+class _ToolResult(TypedDict, total=False):
+    status: str
+    reason: str | None
+    data: _ToolData
+    todos: list["Task"]
+    revision: int
+
+
+class _ToolCallback(Protocol):
+    def __call__(self, identifier: str, tool_name: str, args: "ToolArgs", result: object = None) -> None: ...
+
+
+def tool_result(value: object) -> _ToolResult:
     try:
         if isinstance(value, str):
             text = value.strip(' \t\r\n')
@@ -38,27 +71,85 @@ def tool_result(value) -> Mapping:
             if not _GUARDRAIL_SUFFIX.fullmatch(text, end):
                 raise ValueError('Unexpected tool result suffix')
         if isinstance(value, Mapping) and value.get('_multimodal'):
-            value = json.loads(value.get('text_summary'))
+            value = json.loads(value.get('text_summary', ''))
         if isinstance(value, Mapping):
-            return value
+            return cast(_ToolResult, value)
     except (ValueError, TypeError):
         pass
     logger.warning('Scout report tool result unavailable')
     return {}
 
 
+class _Usage(TypedDict):
+    total_tokens: int
+
+
+class _Measurement(TypedDict):
+    reported_tokens: int | None
+    status: Literal['reported', 'partial', 'unavailable']
+
+
+class _TokenReport(TypedDict):
+    interval: _Measurement
+    mission: _Measurement
+    scope: str
+    interval_started_at: str
+    observed_at: str
+
+
+class _Health(TypedDict):
+    state: str
+    model_calls: int
+    technical_errors: int
+    retries: int
+
+
+class _BlockerReport(TypedDict):
+    origin: str
+    id: str
+    message: str
+
+
+class _ReviewReport(TypedDict):
+    decisions: list[str]
+    extra_rounds: int
+    limit: int
+
+
+class Dashboard(TypedDict):
+    current_page: "SelectedPage"
+    operational_health: _Health
+    token_usage: _TokenReport
+    blockers: list[_BlockerReport]
+    tasks: list["Task"]
+    completion_review: NotRequired[_ReviewReport]
+
+
+class FinalReport(TypedDict):
+    mission_id: str
+    goal: str
+    effective_goal: NotRequired[str]
+    outcome: str
+    stop_reason: str
+    started_at: str
+    finished_at: str
+    findings: str
+    limitations: list[str]
+    dashboard: Dashboard
+
+
 @dataclass(frozen=True)
 class _ModelFact:
-    key: tuple
+    key: "AttemptKey"
     state: str
-    usage: dict | None = None
+    usage: _Usage | None = None
 
 
 @dataclass(frozen=True)
 class _ToolFact:
     key: str
     action: str
-    result: Mapping | None = None
+    result: _ToolResult | None = None
 
 
 @dataclass(frozen=True)
@@ -71,7 +162,7 @@ class _Blocker:
 @dataclass(frozen=True)
 class _TaskList:
     revision: int
-    items: tuple[dict[str, str], ...]
+    items: tuple["Task", ...]
 
 
 @dataclass(frozen=True)
@@ -88,9 +179,12 @@ class _Final:
     answer: str | None
 
 
+_Fact = _ModelFact | _ToolFact | _Blocker | _TaskList | _Review
+
+
 @dataclass
 class _Attempt:
-    usage: dict | None = None
+    usage: _Usage | None = None
     failed: bool = False
     finished: bool = False
 
@@ -98,16 +192,16 @@ class _Attempt:
 @dataclass
 class _State:
     phase: str = 'Starting'
-    attempts: dict = field(default_factory=dict)
-    interval: set = field(default_factory=set)
+    attempts: dict["AttemptKey", _Attempt] = field(default_factory=dict)
+    interval: set["AttemptKey"] = field(default_factory=set)
     checkpoint_tokens: int = 0
-    errors: set = field(default_factory=set)
-    blockers: dict = field(default_factory=dict)
-    reviews: list = field(default_factory=list)
+    errors: set[tuple[str, "AttemptKey | str"]] = field(default_factory=set)
+    blockers: dict[tuple[str, str], str] = field(default_factory=dict)
+    reviews: list[_Review] = field(default_factory=list)
     tasks: _TaskList = _TaskList(-1, ())
-    page: dict = field(default_factory=lambda: {'url': None, 'observed_at': None, 'state': 'unavailable'})
+    page: "SelectedPage" = field(default_factory=lambda: {'url': None, 'observed_at': None, 'state': 'unavailable'})
 
-    def accept(self, fact, stream=None):
+    def accept(self, fact: _Fact, stream: "ControlStream | None" = None) -> None:
         if isinstance(fact, _ModelFact):
             if fact.state != 'started' and fact.key not in self.attempts:
                 return
@@ -156,15 +250,15 @@ class _State:
             self.phase = 'Running'
 
     @staticmethod
-    def measurement(entries, *, empty_known=False):
+    def measurement(entries: Iterable[_Attempt], *, empty_known: bool = False) -> _Measurement:
         entries = list(entries)
         known = [value.usage['total_tokens'] for value in entries if value.usage is not None]
         unknown = any(value.usage is None or value.failed or not value.finished for value in entries)
         total = sum(known) if known else (0 if empty_known and not entries else None)
         return {'reported_tokens': total, 'status': 'unavailable' if total is None else 'partial' if unknown else 'reported'}
 
-    def dashboard(self, *, started_at, generated_at):
-        requests = defaultdict(int)
+    def dashboard(self, *, started_at: str, generated_at: str) -> Dashboard:
+        requests: defaultdict[tuple[str, str], int] = defaultdict(int)
         for session, request, _attempt in self.attempts:
             requests[(session, request)] += 1
         pending = {key for key, value in self.attempts.items() if not value.finished}
@@ -173,8 +267,8 @@ class _State:
         if interval['reported_tokens'] is not None:
             interval['reported_tokens'] = sum(value.usage['total_tokens'] for value in self.attempts.values()
                 if value.usage is not None) - self.checkpoint_tokens
-        dashboard = {
-            'current_page': dict(self.page),
+        dashboard: Dashboard = {
+            'current_page': self.page.copy(),
             'operational_health': {'state': self.phase, 'model_calls': len(self.attempts),
                 'technical_errors': len(self.errors), 'retries': sum(max(0, count - 1) for count in requests.values())},
             'token_usage': {'interval': interval,
@@ -192,14 +286,14 @@ class _State:
         return dashboard
 
 
-def _tokens(value):
+def _tokens(value: _Measurement) -> str:
     if value['reported_tokens'] is None:
         return 'Unavailable'
     suffix = ' reported, partial measurement' if value['status'] == 'partial' else ''
     return str(value['reported_tokens']) + suffix
 
 
-def dashboard_text(value):
+def dashboard_text(value: Dashboard) -> str:
     page = value['current_page']
     location = page['url'] or 'Unavailable'
     if page['observed_at']:
@@ -221,7 +315,10 @@ def dashboard_text(value):
 
 
 class MissionReports:
-    def __init__(self, goal, settings, console, *, delivery=None, stream=None):
+    def __init__(
+        self, goal: str, settings: "ReportingSettings", console: "MissionConsole",
+        *, delivery: "Delivery | None" = None, stream: "ControlStream | None" = None,
+    ) -> None:
         from hermes_constants import get_hermes_home
 
         self.goal, self.settings, self.console = goal, settings, console
@@ -229,16 +326,16 @@ class MissionReports:
         self._stream = stream
         self._delivery = delivery
         self.directory = get_hermes_home() / 'signal-scout' / 'missions' / uuid.uuid4().hex
-        self._queue = queue.Queue()
+        self._queue: queue.Queue[_Fact | _Final] = queue.Queue()
         self._lock = threading.Lock()
         self._closing = threading.Event()
-        self._worker = None
-        self._agent = None
-        self._page = None
+        self._worker: threading.Thread | None = None
+        self._agent: NativeAgent | None = None
+        self._page: Callable[[float], SelectedPage] | None = None
         self.saved = False
         self.started_at = _now()
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         try:
             self.directory.mkdir(parents=True, mode=0o700)
             self.console.progress('Scout reports %s', self.directory)
@@ -249,27 +346,26 @@ class MissionReports:
         self._worker.start()
         return self
 
-    def observe(self, fact):
+    def observe(self, fact: _Fact) -> bool:
         with self._lock:
             if self._closing.is_set():
                 return False
             self._queue.put(fact)
             return True
 
-    def model(self, key, state, usage=None):
-        if usage is not None:
-            total = usage.get('total_tokens') if isinstance(usage, dict) else None
-            usage = {'total_tokens': total} if type(total) is int and total >= 0 else None
-        self.observe(_ModelFact(key, state, usage))
+    def model(self, key: "AttemptKey", state: str, usage: object = None) -> None:
+        total = usage.get('total_tokens') if isinstance(usage, dict) else None
+        measured: _Usage | None = {'total_tokens': total} if type(total) is int and total >= 0 else None
+        self.observe(_ModelFact(key, state, measured))
 
-    def review(self, decision, rounds, limit):
+    def review(self, decision: str, rounds: int, limit: int) -> None:
         self.observe(_Review(decision, rounds, limit))
         self.console.progress('Scout completion review %s. Extra rounds %s of %s.', decision, rounds, limit)
 
-    def callback(self, name):
+    def callback(self, name: Literal["tool_start", "tool_complete"]) -> _ToolCallback:
         original = getattr(self.console, name)
 
-        def receive(identifier, tool_name, args, result=None):
+        def receive(identifier: str, tool_name: str, args: "ToolArgs", result: object = None) -> None:
             if tool_name in {'skills_list', 'skill_view'}:
                 if name == 'tool_start':
                     self.console.progress('Scout skill lookup %s.', tool_name)
@@ -288,7 +384,7 @@ class MissionReports:
         return receive
 
     @contextmanager
-    def bind(self, agent):
+    def bind(self, agent: "NativeAgent") -> Generator[None, None, None]:
         global _binding
         with _binding_lock:
             if _binding is not None:
@@ -303,11 +399,11 @@ class MissionReports:
                     _binding = None
                 self._agent = None
 
-    def watch_page(self, observer):
+    def watch_page(self, observer: "Callable[[float], SelectedPage]") -> None:
         with self._lock:
             self._page = observer
 
-    def finish(self, outcome, reason='', answer=None):
+    def finish(self, outcome: str, reason: str = '', answer: str | None = None) -> bool:
         deadline = time.monotonic() + self.settings['shutdown_timeout_seconds']
         with self._lock:
             if not self._closing.is_set():
@@ -325,12 +421,14 @@ class MissionReports:
             self.console.progress('Scout final report unavailable. See native errors.log.')
         return self.saved
 
-    def __exit__(self, kind, error, _traceback):
+    def __exit__(
+        self, kind: type[BaseException] | None, error: BaseException | None, _traceback: TracebackType | None,
+    ) -> None:
         if not self._closing.is_set():
             self.finish('cancelled' if kind is KeyboardInterrupt else 'failed',
                         'Operator cancellation.' if kind is KeyboardInterrupt else 'Mission ended without completed findings.')
 
-    def _write(self, name, value):
+    def _write(self, name: str, value: str) -> None:
         target = self.directory / name
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         temporary = None
@@ -343,7 +441,7 @@ class MissionReports:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
 
-    def _documents(self, prefix, value, text):
+    def _documents(self, prefix: str, value: Dashboard | FinalReport, text: str) -> bool:
         try:
             self._write(prefix + '.json', json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + '\n')
             self._write(prefix + '.md', text)
@@ -358,7 +456,7 @@ class MissionReports:
                 logger.warning('Scout Discord sender unavailable.')
         return True
 
-    def _refresh_page(self, state):
+    def _refresh_page(self, state: _State) -> None:
         with self._lock:
             observer = self._page
         if observer is None:
@@ -366,7 +464,7 @@ class MissionReports:
         try:
             page = observer(self.settings['page_timeout_seconds'])
             if page.get('url'):
-                state.page = {key: page[key] for key in ('url', 'observed_at', 'state')}
+                state.page = {'url': page['url'], 'observed_at': page['observed_at'], 'state': page['state']}
             elif state.page['url']:
                 state.page['state'] = 'last_known'
             if page.get('recovering'):
@@ -376,7 +474,7 @@ class MissionReports:
             if state.page['url']:
                 state.page['state'] = 'last_known'
 
-    def _run(self):
+    def _run(self) -> None:
         state = _State()
         interval_started = self.started_at
         deadline = time.monotonic() + self.settings['interval_seconds']
@@ -394,7 +492,7 @@ class MissionReports:
                 answer = fact.answer if isinstance(fact.answer, str) and fact.answer.strip() else 'No completed findings available.'
                 reason = fact.reason or {'completed': 'Research completed.', 'cancelled': 'Operator cancellation.',
                     'failed': 'Mission failed.'}.get(fact.outcome, 'Research incomplete.')
-                value = {'mission_id': self.directory.name, 'goal': self.goal, 'outcome': fact.outcome,
+                value: FinalReport = {'mission_id': self.directory.name, 'goal': self.goal, 'outcome': fact.outcome,
                     'stop_reason': reason, 'started_at': self.started_at, 'finished_at': generated,
                     'findings': answer, 'limitations': [_TOKEN_SCOPE],
                     'dashboard': dashboard}
@@ -425,9 +523,9 @@ class MissionReports:
                 self._refresh_page(state)
                 if not self._closing.is_set():
                     generated = _now()
-                    value = state.dashboard(started_at=interval_started, generated_at=generated)
-                    text = dashboard_text(value)
-                    if self._documents(f'periodic/{sequence + 1:06d}', value, text):
+                    dashboard = state.dashboard(started_at=interval_started, generated_at=generated)
+                    text = dashboard_text(dashboard)
+                    if self._documents(f'periodic/{sequence + 1:06d}', dashboard, text):
                         sequence += 1
                         state.interval.clear()
                         state.checkpoint_tokens = sum(entry.usage['total_tokens'] for entry in state.attempts.values()
@@ -437,7 +535,7 @@ class MissionReports:
                 deadline = time.monotonic() + self.settings['interval_seconds']
 
 
-_binding = None
+_binding: MissionReports | None = None
 _binding_lock = threading.Lock()
 _SCHEMA = {'name': 'scout_report_blocker',
     'description': 'Report or resolve a current website blocker. This changes report status only and performs no browser action.',
@@ -448,14 +546,12 @@ _SCHEMA = {'name': 'scout_report_blocker',
         'required': ['operation', 'key'], 'additionalProperties': False}}
 
 
-def _blocker(args, *, session_id='', **_):
-    valid = (isinstance(args, dict) and isinstance(args.get('operation'), str) and args['operation'] in {'set', 'clear'}
-        and isinstance(args.get('key'), str) and re.fullmatch(r'[a-zA-Z0-9_-]{1,80}', args['key']))
-    if valid:
-        valid = ((args['operation'] == 'clear' and set(args) == {'operation', 'key'})
+def _blocker(args: object, *, session_id: str = '', **_: object) -> str:
+    if not (isinstance(args, dict) and isinstance(args.get('operation'), str) and args['operation'] in {'set', 'clear'}
+        and isinstance(args.get('key'), str) and re.fullmatch(r'[a-zA-Z0-9_-]{1,80}', args['key'])
+        and ((args['operation'] == 'clear' and set(args) == {'operation', 'key'})
             or (args['operation'] == 'set' and set(args) == {'operation', 'key', 'message'}
-                and isinstance(args['message'], str) and 0 < len(args['message'].strip()) <= 2000))
-    if not valid:
+                and isinstance(args['message'], str) and 0 < len(args['message'].strip()) <= 2000))):
         return json.dumps({'status': 'rejected', 'reason': 'Expected set with key and message, or clear with key.'})
     with _binding_lock:
         binding = _binding
@@ -466,5 +562,5 @@ def _blocker(args, *, session_id='', **_):
         'reason': None if accepted else 'Scout reporting has closed.'})
 
 
-def register(ctx):
+def register(ctx: "PluginContext") -> None:
     ctx.register_tool(name='scout_report_blocker', toolset='signal_scout_reporting', schema=_SCHEMA, handler=_blocker)

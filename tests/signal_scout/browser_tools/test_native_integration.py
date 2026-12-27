@@ -1,10 +1,16 @@
+from __future__ import annotations
 
 import subprocess
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from tests.signal_scout.security.test_browser_modes import configured_mode
 from tests.signal_scout.support.model_fixture import FAKE_MAIN
+
+if TYPE_CHECKING:
+    from tests.signal_scout.support.browser import WebFixture
 
 
 SETUP = r'''
@@ -90,10 +96,13 @@ def review_reply(request, goal, draft, *, quote=None, todos=()):
 '''
 
 
-def test_AG_009_MI_032_BR_006_research_first_inference_requires_complete_packaged_reference(fixture_web):
+def test_AG_009_MI_032_BR_006_research_first_inference_requires_complete_packaged_reference(
+    fixture_web: WebFixture,
+) -> None:
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:
         owned = run.container
+        assert isinstance(owned, str)
         stack.browser_probe(RESEARCH + r'''
 import tempfile
 from pathlib import Path
@@ -195,7 +204,7 @@ def run_research(plan, *, draft, quote, todos=()):
 '''
 
 
-def test_BR_008_BR_009_native_research_delivers_live_chrome_observations(fixture_web):
+def test_BR_008_BR_009_native_research_delivers_live_chrome_observations(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(LIVE_RESEARCH + r'''
 task = {'id': 'rice', 'content': 'Read rice sources', 'status': 'in_progress'}
@@ -256,7 +265,9 @@ assert len(requests) == 4
 
 
 @pytest.mark.parametrize('mode', ['headless', 'headed'])
-def test_BR_008_BR_009_AG_006_native_research_discards_late_viewport(fixture_web, tmp_path, request, mode):
+def test_BR_008_BR_009_AG_006_native_research_discards_late_viewport(
+    fixture_web: WebFixture, tmp_path: Path, request: pytest.FixtureRequest, mode: str
+) -> None:
     stack, _, _, _ = fixture_web
     if mode == 'headed':
         request.getfixturevalue('native_display')
@@ -325,10 +336,13 @@ print(config['browser']['mode'], 'late viewport discarded and fresh Chrome image
 
 
 @pytest.mark.parametrize('earlier_guide', [True, False])
-def test_BR_006_native_identical_format_failures_keep_full_guide_and_corrected_effect(fixture_web, earlier_guide):
+def test_BR_006_native_identical_format_failures_keep_full_guide_and_corrected_effect(
+    fixture_web: WebFixture, earlier_guide: bool
+) -> None:
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:
         owned = run.container
+        assert isinstance(owned, str)
         stack.browser_probe(SETUP + FAKE_MAIN + '\nearlier_guide=' + repr(earlier_guide) + r'''
 from agent.display import _detect_tool_failure
 mission='Research controlled rice and inspect one observed button.'
@@ -418,10 +432,13 @@ print('identical errors, batch, history and one corrected click verified')
     assert inspected.returncode != 0 and b'no such object' in inspected.stderr.lower()
 
 
-def test_AG_008_BR_002_native_incomplete_navigation_continues_same_browser_and_prompt(fixture_web):
+def test_AG_008_BR_002_native_incomplete_navigation_continues_same_browser_and_prompt(
+    fixture_web: WebFixture,
+) -> None:
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:
         owned=run.container
+        assert isinstance(owned, str)
         stack.browser_probe(SETUP + FAKE_MAIN + r'''
 with Browser(config) as browser:
     evidence=browser.session();tab=evidence._tabs()[0]['target_id']
@@ -470,10 +487,13 @@ with Browser(config) as browser:
 
 
 @pytest.mark.parametrize('failures', [1, 2])
-def test_BT_005_native_model_retry_does_not_repeat_browser_effect(fixture_web, failures):
+def test_BT_005_native_model_retry_does_not_repeat_browser_effect(
+    fixture_web: WebFixture, failures: int
+) -> None:
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:
         owned = run.container
+        assert isinstance(owned, str)
         stack.browser_probe(SETUP + FAKE_MAIN + '\nfailures=' + repr(failures) + '\n' + r'''
 import httpx
 from hermes_cli.config import load_config_readonly
@@ -513,7 +533,9 @@ with Browser(config) as browser:
     assert inspected.returncode!=0 and b'no such object' in inspected.stderr.lower()
 
 
-def test_BR_001_BR_002_BR_004_BR_005_native_model_allowed_effects_images_and_no_bypass(fixture_web):
+def test_BR_001_BR_002_BR_004_BR_005_native_model_allowed_effects_images_and_no_bypass(
+    fixture_web: WebFixture,
+) -> None:
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:
         stack.browser_probe(SETUP + FAKE_MAIN + r'''
@@ -595,7 +617,9 @@ with Browser(config) as browser:
     assert run.container is None
 
 
-def test_BR_002_BR_005_native_model_type_keeps_exact_value_and_compact_feedback(fixture_web):
+def test_BR_002_BR_005_native_model_type_keeps_exact_value_and_compact_feedback(
+    fixture_web: WebFixture,
+) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + FAKE_MAIN + r'''
 with Browser(config) as browser:
@@ -642,7 +666,9 @@ with Browser(config) as browser:
 
 
 @pytest.mark.parametrize("case", ["blocked", "stale"])
-def test_BR_002_BR_004_native_model_rejection_leaves_healthy_browser(fixture_web, case):
+def test_BR_002_BR_004_native_model_rejection_leaves_healthy_browser(
+    fixture_web: WebFixture, case: str
+) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + FAKE_MAIN + f"\ncase={case!r}\n" + r'''
 with Browser(config) as browser:
@@ -688,10 +714,13 @@ with Browser(config) as browser:
 ''', timeout=150)
 
 
-def test_AG_009_BR_003_BR_004_native_unknown_failure_is_contained_and_host_cleans_owned_browser(fixture_web):
+def test_AG_009_BR_003_BR_004_native_unknown_failure_is_contained_and_host_cleans_owned_browser(
+    fixture_web: WebFixture,
+) -> None:
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:
         owned = run.container
+        assert isinstance(owned, str)
         stack.browser_probe(SETUP + FAKE_MAIN + r'''
 with Browser(config) as browser:
     tab=open_fixture(browser);gate=browser.session(target_id=tab)
@@ -730,10 +759,13 @@ with Browser(config) as browser:
 
 
 @pytest.mark.parametrize('removal_method', ['Page.createIsolatedWorld', 'Accessibility.getFullAXTree'])
-def test_AE_007_native_partial_frames_preserve_exact_effect_and_mission_continuation(fixture_web, removal_method):
+def test_AE_007_native_partial_frames_preserve_exact_effect_and_mission_continuation(
+    fixture_web: WebFixture, removal_method: str
+) -> None:
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:
         owned = run.container
+        assert isinstance(owned, str)
         stack.browser_probe(SETUP + FAKE_MAIN + f"\nremoval_method={removal_method!r}\n" + r'''
 with Browser(config) as browser:
     tab=open_fixture(browser)

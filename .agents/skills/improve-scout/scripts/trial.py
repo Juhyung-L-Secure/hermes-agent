@@ -12,11 +12,18 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from types import FrameType, ModuleType
+from typing import TYPE_CHECKING, NotRequired, Protocol, TypedDict, overload
+
+if TYPE_CHECKING:
+    from environment import ScoutEnvironment
+    from verify import Container, Preflight, Provenance
 
 ROOT = Path(__file__).resolve().parents[4]
 MISSIONS = "signal-scout/missions"
@@ -45,36 +52,135 @@ STOP_REASONS = {
 }
 
 
+class Event(TypedDict):
+    kind: str
+    step: NotRequired[int]
+    action: NotRequired[str]
+    status: NotRequired[str]
+    timeout_seconds: NotRequired[float]
+    method: NotRequired[str]
+    command_id: NotRequired[int]
+    phase: NotRequired[str]
+    reason: NotRequired[str]
+    elapsed_ms: NotRequired[int]
+    response_received: NotRequired[bool]
+    timestamp: NotRequired[str]
+
+
+class LogEntry(Event):
+    file: str
+    line: int
+
+
+class CompletionReview(TypedDict):
+    decisions: list[str]
+    extra_rounds: int
+    limit: int
+
+
+class TrialResult(TypedDict):
+    outcome: str | None
+    stop_reason: str | None
+    exit_code: int | None
+    cancellation: str | None
+    trial_elapsed_seconds: float | None
+    cleanup: str | None
+    browser_results: Counter[str] | None
+    screenshot_commands: Counter[str] | None
+    completion_review: CompletionReview | None
+    gaps: list[str]
+
+
+class _Source(TypedDict):
+    git_head: str | None
+    tracked_diff_sha256: str | None
+    settings_sha256: str | None
+    request_sha256: str | None
+    images: dict[str, str]
+
+
+class _Usage(TypedDict):
+    reported_tokens: int | None
+    status: str
+
+
+class Analysis(TrialResult):
+    elapsed_seconds: float | None
+    health: dict[str, int]
+    usage: _Usage
+    blockers: int | None
+    tasks: Counter[str] | None
+    events: list[LogEntry]
+    excerpts: list[LogEntry]
+    provenance: _Source
+
+
+if TYPE_CHECKING:
+    class _Receipt(Provenance):
+        worker_id: str | None
+        project: str
+        before: list[Container]
+        original_volumes: list[str]
+        images: dict[str, str]
+        settings_sha256: str
+        settings: dict[str, dict[str, object]]
+        started_at: str
+        request_sha256: str
+        seconds: int
+        cancellation: NotRequired[str | None]
+        exit_code: NotRequired[int | None]
+        mission_id: NotRequired[str]
+        failure: NotRequired[str]
+        elapsed_seconds: NotRequired[float]
+        cleanup_unavailable: NotRequired[bool]
+        cleanup_checks: NotRequired[dict[str, bool]]
+        after: NotRequired[list[Container]]
+        retained_volumes: NotRequired[list[str]]
+
+    class _Verifier(Protocol):
+        @property
+        def lifecycle(self) -> ModuleType: ...
+
+        def command(self, args: Sequence[str], timeout: float) -> str: ...
+        def doctor(self, environment: ScoutEnvironment, *, own_test_lock: bool) -> Preflight: ...
+        def provenance(self, root: Path) -> Provenance: ...
+        def inventory(self, project: str) -> list[Container]: ...
+        def volumes(self, project: str) -> list[str]: ...
+
+    class _Lock(Protocol):
+        def __call__(self, path: Path, *, blocking: bool) -> AbstractContextManager[None]: ...
+
+
 def read(path: Path) -> str:
     if path.is_symlink() or not path.is_file():
         return ""
     return path.read_text(encoding="utf-8", errors="replace")
 
 
-def mapping(value):
+def mapping(value: object) -> dict[str, object]:
     return value if isinstance(value, dict) else {}
 
 
-def document(path):
+def document(path: Path) -> dict[str, object]:
     try:
         return mapping(json.loads(read(path)))
     except ValueError:
         return {}
 
 
-def mission_id(stderr):
+def mission_id(stderr: str) -> str:
     markers = [line for line in stderr.splitlines() if line.startswith("Scout reports ")]
     if len(markers) != 1 or not (match := MARKER.fullmatch(markers[0])):
         raise ValueError("Missing or ambiguous Scout report marker.")
     return match[1]
 
 
-def check_report(report, identifier, request):
+def check_report(report: Mapping[str, object], identifier: str | None, request: str) -> None:
     if (not request.strip() or report.get("mission_id") != identifier or report.get("goal") != request):
         raise ValueError("Report does not match this trial.")
 
 
-def collect_report(environment, receipt, out, request):
+def collect_report(environment: "ScoutEnvironment", receipt: "_Receipt", out: Path, request: str) -> None:
     identifier = receipt["mission_id"] = mission_id(read(out / "mission.stderr"))
     mount = (f"type=volume,source={environment.volume('scout-auth')},target=/mission,"
              f"volume-subpath={MISSIONS}/{identifier},readonly,volume-nocopy")
@@ -88,11 +194,18 @@ def collect_report(environment, receipt, out, request):
     (out / "report.json").write_bytes(result.stdout)
 
 
-def known(value, choices, default="unknown"):
-    return value if value in choices else default
+@overload
+def known(value: object, choices: Sequence[str], default: str = "unknown") -> str: ...
+
+@overload
+def known(value: object, choices: Sequence[str], default: None) -> str | None: ...
+
+def known(value: object, choices: Sequence[str], default: str | None = "unknown") -> str | None:
+    return value if isinstance(value, str) and value in choices else default
 
 
-def event(line):
+def event(line: str) -> Event | None:
+    result: Event
     if match := re.fullmatch(r"Scout model working \(step (\d{1,8})\)\.", line):
         return {"kind": "model", "step": int(match[1])}
     if match := re.match(r"Scout action proposed ([^.]+)\.", line):
@@ -140,7 +253,7 @@ def event(line):
     return result
 
 
-def events(filename, text):
+def events(filename: str, text: str) -> Iterator[LogEntry]:
     step = None
     for number, line in enumerate(text.splitlines(), 1):
         item = event(line)
@@ -154,18 +267,18 @@ def events(filename, text):
             yield {"file": filename, "line": number, **item}
 
 
-def cleanup_status(receipt):
+def cleanup_status(receipt: Mapping[str, object]) -> str:
     checks = mapping(receipt.get("cleanup_checks"))
     if any(checks.get(name) is False for name in CHECKS):
         return "failed"
     return "verified" if all(checks.get(name) is True for name in CHECKS) else "unknown"
 
 
-def counts(values, keys):
-    return {key: values[key] for key in keys if type(values.get(key)) is int and values[key] >= 0}
+def counts(values: Mapping[str, object], keys: Sequence[str]) -> dict[str, int]:
+    return {key: value for key in keys if type(value := values.get(key)) is int and value >= 0}
 
 
-def completion_review(value):
+def completion_review(value: object) -> CompletionReview | None:
     review = mapping(value)
     decisions = review.get("decisions")
     extra, limit = review.get("extra_rounds"), review.get("limit")
@@ -179,14 +292,14 @@ def completion_review(value):
     return {"decisions": decisions, "extra_rounds": extra, "limit": limit}
 
 
-def research_completed(summary):
+def research_completed(summary: TrialResult) -> bool:
     review = summary["completion_review"]
     return (summary["outcome"] == "completed" and "completion_review" not in summary["gaps"]
             and (review is None or review["decisions"][-1] == "complete"))
 
 
-def provenance(directory, receipt, request_sha256):
-    def digest(value):
+def provenance(directory: Path, receipt: Mapping[str, object], request_sha256: str | None) -> _Source:
+    def digest(value: object) -> str | None:
         if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value):
             return value
 
@@ -200,12 +313,12 @@ def provenance(directory, receipt, request_sha256):
         "tracked_diff_sha256": digest(receipt.get("tracked_diff_sha256")),
         "settings_sha256": settings,
         "request_sha256": request_sha256,
-        "images": {name: images[name] for name in ("scout", "browser", "proxy", "firewall")
-                   if isinstance(images.get(name), str) and re.fullmatch(r"sha256:[0-9a-f]{64}", images[name])},
+        "images": {name: image for name in ("scout", "browser", "proxy", "firewall")
+                   if isinstance(image := images.get(name), str) and re.fullmatch(r"sha256:[0-9a-f]{64}", image)},
     }
 
 
-def analyze(directory: Path) -> dict:
+def analyze(directory: Path) -> Analysis:
     if not directory.is_dir():
         raise ValueError("Expected one trial directory.")
     stderr = read(directory / "mission.stderr")
@@ -242,14 +355,16 @@ def analyze(directory: Path) -> dict:
     if "completion_review" in dashboard and review is None:
         gaps.append("completion_review")
     health = counts(mapping(dashboard.get("operational_health")), ("model_calls", "technical_errors", "retries"))
-    usage = mapping(mapping(dashboard.get("token_usage")).get("mission"))
-    tokens = counts(usage, ("reported_tokens",)).get("reported_tokens")
-    if tokens is None or usage.get("status") not in ("reported", "partial"):
+    raw_usage = mapping(mapping(dashboard.get("token_usage")).get("mission"))
+    tokens = counts(raw_usage, ("reported_tokens",)).get("reported_tokens")
+    status = known(raw_usage.get("status"), ("reported", "partial"), None)
+    usage: _Usage
+    if tokens is None or status is None:
         usage = {"reported_tokens": None, "status": "unavailable"}
     else:
-        usage = {"reported_tokens": tokens, "status": usage["status"]}
+        usage = {"reported_tokens": tokens, "status": status}
     trial_elapsed = receipt.get("elapsed_seconds")
-    if type(trial_elapsed) not in (int, float) or not 0 <= trial_elapsed < float("inf"):
+    if not (type(trial_elapsed) is int or type(trial_elapsed) is float) or not 0 <= trial_elapsed < float("inf"):
         trial_elapsed = None
     cleanup = cleanup_status(receipt)
     timeline = list(events("mission.stderr", stderr))
@@ -259,11 +374,14 @@ def analyze(directory: Path) -> dict:
         gaps.append("cleanup")
     if not stderr:
         gaps.append("mission.stderr")
-    try:
-        duration = datetime.fromisoformat(report["finished_at"]) - datetime.fromisoformat(report["started_at"])
-        elapsed = round(duration.total_seconds(), 3)
-    except (ValueError, TypeError, KeyError):
-        elapsed = None
+    start, finish = report.get("started_at"), report.get("finished_at")
+    elapsed = None
+    if isinstance(start, str) and isinstance(finish, str):
+        try:
+            duration = datetime.fromisoformat(finish) - datetime.fromisoformat(start)
+            elapsed = round(duration.total_seconds(), 3)
+        except (ValueError, TypeError):
+            elapsed = None
     blockers, tasks = dashboard.get("blockers"), dashboard.get("tasks")
     reason = report.get("stop_reason")
     return {
@@ -287,10 +405,15 @@ def analyze(directory: Path) -> dict:
     }
 
 
-def load_runtime(environment: Path):
-    spec = importlib.util.spec_from_file_location("verify_scout", ROOT / ".agents/skills/verify-scout/scripts/verify.py")
-    verify = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(verify)
+def load_runtime(environment: Path) -> tuple["_Verifier", "ScoutEnvironment", "_Lock"]:
+    if TYPE_CHECKING:
+        import verify
+    else:
+        spec = importlib.util.spec_from_file_location("verify_scout", ROOT / ".agents/skills/verify-scout/scripts/verify.py")
+        if spec is None or spec.loader is None:
+            raise ImportError("Could not load Scout verifier.")
+        verify = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verify)
     from environment import WorkerDescriptor, locked
 
     worker = WorkerDescriptor.read(os.environ["PSTACK_WORKER_DESCRIPTOR"])
@@ -301,14 +424,18 @@ def load_runtime(environment: Path):
     return verify, replace(selected, path=environment.resolve()), locked
 
 
-def launch(environment, request, out, seconds, *, monitor=None, poll_seconds=60, stop_requested=None):
+def launch(
+    environment: "ScoutEnvironment", request: str, out: Path, seconds: float, *,
+    monitor: Callable[[], str | None] | None = None, poll_seconds: float = 60,
+    stop_requested: Callable[[], bool] | None = None,
+) -> tuple[int | None, str | None]:
     command = [sys.executable, str(environment.source_root / "docker/signal-scout/mission_run.py"),
                "--environment", str(environment.path), "--verbose", "--", request]
     child = None
     cancellation = None
     notified = False
 
-    def cancel(reason, signum=signal.SIGINT):
+    def cancel(reason: str, signum: int = signal.SIGINT) -> None:
         nonlocal cancellation, notified
         if cancellation is None:
             cancellation = reason
@@ -316,7 +443,7 @@ def launch(environment, request, out, seconds, *, monitor=None, poll_seconds=60,
             notified = True
             child.send_signal(signum)
 
-    def interrupt(signum, _frame):
+    def interrupt(signum: int, _frame: FrameType | None) -> None:
         cancel("interrupt", signum)
 
     previous = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
@@ -340,7 +467,7 @@ def launch(environment, request, out, seconds, *, monitor=None, poll_seconds=60,
                     return child.wait(timeout=interval), cancellation
                 except subprocess.TimeoutExpired:
                     pass
-                if interval == remaining or time.monotonic() >= deadline:
+                if monitor is None or interval == remaining or time.monotonic() >= deadline:
                     cancel("timeout")
                     break
                 if cancellation or child.poll() is not None:
@@ -365,8 +492,8 @@ def launch(environment, request, out, seconds, *, monitor=None, poll_seconds=60,
             signal.signal(sig, handler)
 
 
-def check_cleanup(verify, project, receipt):
-    def helpers(items):
+def check_cleanup(verify: "_Verifier", project: str, receipt: "_Receipt") -> None:
+    def helpers(items: list["Container"]) -> Counter[str]:
         return Counter(item["service"] for item in items
                        if item["running"] and item["service"] in ("proxy", "firewall"))
 
@@ -380,13 +507,13 @@ def check_cleanup(verify, project, receipt):
         checks["original_volumes_retained"] = set(receipt["original_volumes"]).issubset(retained)
 
 
-def save(path, value):
+def save(path: Path, value: Mapping[str, object]) -> None:
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
 
 
 def run(
     environment: Path, request_file: Path, out: Path, seconds: int, *,
-    monitor: Callable[[], str | None] | None = None, poll_seconds: int = 60, deadline: int | None = None,
+    monitor: Callable[[], str | None] | None = None, poll_seconds: float = 60, deadline: int | None = None,
     stop_requested: Callable[[], bool] | None = None,
 ) -> int:
     request = request_file.read_text(encoding="utf-8")
@@ -399,11 +526,11 @@ def run(
         save(out / "doctor.json", preflight)
         (out / "request.txt").write_text(request, encoding="utf-8")
         raw = env.config_path.read_bytes()
-        config = verify.lifecycle.settings.parse_settings(raw)
+        config: dict[str, dict[str, object]] = verify.lifecycle.settings.parse_settings(raw)
         settings = {section: {k: config[section][k] for k in keys if k in config[section]}
                     for section, keys in SETTINGS.items() if section in config}
         settings.update({k: config[k] for k in ("scout_mission", "scout_recovery") if k in config})
-        receipt = {
+        receipt: _Receipt = {
             **verify.provenance(env.source_root), "worker_id": env.worker_id, "project": env.project,
             "before": preflight["containers"], "original_volumes": verify.volumes(env.project),
             "images": preflight["images"], "settings_sha256": hashlib.sha256(raw).hexdigest(),
@@ -444,7 +571,7 @@ def run(
                or "failure" in receipt or not read(out / "answer.md").strip())
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     offline = commands.add_parser("analyze", help="Read one saved trial without starting Scout.")

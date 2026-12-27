@@ -8,9 +8,16 @@ import socket
 import struct
 import time
 import uuid
+from typing import TYPE_CHECKING, Literal, NotRequired, Self, TypedDict
+
 
 from ._errors import ControlUnavailable, OwnershipFailure
 from .control import validate_endpoint
+
+
+if TYPE_CHECKING:
+    from ..settings import ScoutSettings
+    from .lifetime import RequestAuthority
 
 
 logger = logging.getLogger(__name__)
@@ -22,14 +29,41 @@ class OwnedEndpoint:
     endpoint: str
 
 
+class _Budget(TypedDict):
+    pending: bool
+    remaining_replacements: int
+    repair_seconds_remaining: float
+
+
+class _OwnerStatus(TypedDict):
+    generation: int
+    restarted: bool
+    reason: str | None
+    budget: NotRequired[_Budget]
+
+
+class _Ready(_OwnerStatus):
+    status: Literal['ready']
+    endpoint: str
+    owned: OwnedEndpoint
+
+
+class _Unavailable(_OwnerStatus):
+    status: Literal['unavailable', 'busy', 'failed', 'rejected']
+    endpoint: None
+
+
+OwnerResponse = _Ready | _Unavailable
+
+
 class RecoveryClient:
-    def __init__(self, path, nonce, settings):
+    def __init__(self, path: str | None, nonce: str, settings: "ScoutSettings") -> None:
         if path != '/tmp/scout-recovery/owner.sock' or not isinstance(nonce, str) or not re.fullmatch('[0-9a-f]{64}', nonce):
             raise ValueError('Invalid Scout recovery grant.')
         self.path, self.nonce, self.settings = path, nonce, settings
 
     @classmethod
-    def from_environment(cls, settings):
+    def from_environment(cls, settings: "ScoutSettings") -> tuple[Self | None, int]:
         path, nonce = os.environ.get('SCOUT_RECOVERY_SOCKET'), os.environ.get('SCOUT_RECOVERY_NONCE')
         generation = os.environ.get('SCOUT_BROWSER_GENERATION')
         if path is nonce is generation is None:
@@ -38,7 +72,8 @@ class RecoveryClient:
             raise ValueError('Invalid Scout recovery generation.')
         return cls(path, nonce or '', settings), int(generation)
 
-    def request(self, operation, generation, authority, timeout):
+    def request(self, operation: Literal["status", "restart"], generation: int, authority: "RequestAuthority",
+                timeout: float) -> OwnerResponse:
         authority.check()
         began, phase = time.monotonic(), 'connect'
         deadline = time.monotonic() + timeout
@@ -48,14 +83,14 @@ class RecoveryClient:
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         authority.own_socket(connection)
 
-        def remaining():
+        def remaining() -> None:
             authority.check()
             value = deadline - time.monotonic()
             if value <= 0:
                 raise TimeoutError('Browser owner response deadline reached.')
             connection.settimeout(value)
 
-        def receive(size):
+        def receive(size: int) -> bytearray:
             result = bytearray()
             while len(result) < size:
                 remaining()

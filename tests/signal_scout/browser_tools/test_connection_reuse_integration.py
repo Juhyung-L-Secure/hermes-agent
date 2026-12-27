@@ -1,8 +1,17 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from tests.signal_scout.browser_tools.test_native_integration import SETUP
 from tests.signal_scout.support.model_fixture import FAKE_MAIN
 
+if TYPE_CHECKING:
+    from tests.signal_scout.support.browser import WebFixture
 
-def test_BR_007_native_actions_reuse_socket_attachments_and_isolate_idle_events(fixture_web):
+
+def test_BR_007_native_actions_reuse_socket_attachments_and_isolate_idle_events(
+    fixture_web: WebFixture,
+) -> None:
     stack, _, _, _ = fixture_web
     evidence = stack.browser_probe(SETUP + FAKE_MAIN + r'''
 cdp=importlib.import_module('plugins.signal-scout.scout_runtime.browser._cdp')
@@ -95,7 +104,9 @@ with Browser(config) as browser:
     print(evidence)
 
 
-def test_BR_007_malformed_reply_discards_borrowed_wire_and_reconnects_without_effect(fixture_web):
+def test_BR_007_malformed_reply_discards_borrowed_wire_and_reconnects_without_effect(
+    fixture_web: WebFixture,
+) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + r'''
 from unittest.mock import patch
@@ -144,7 +155,7 @@ with Browser(config) as browser:
 ''', timeout=150)
 
 
-def test_BR_007_expired_idle_close_aborts_actual_socket(fixture_web):
+def test_BR_007_expired_idle_close_aborts_actual_socket(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + r'''
 from unittest.mock import patch

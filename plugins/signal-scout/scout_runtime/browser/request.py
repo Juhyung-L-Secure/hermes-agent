@@ -1,10 +1,18 @@
+from collections.abc import Mapping
 from copy import deepcopy
 from enum import Enum
 import re
+from typing import NotRequired, TypedDict, cast
 
 from ..actions import ACTION_FIELDS, VISION_ACTIONS, VISION_REQUIREMENTS
 from ..network.urls import validate_url
 from ._errors import ActionRejected
+
+
+class BrowserRequest(TypedDict):
+    action: str
+    args: dict[str, str]
+    activity: NotRequired[str]
 
 
 class _FormatRule(Enum):
@@ -27,16 +35,16 @@ class _FormatRule(Enum):
     DRAG_DISTANCE = ("drag_distance", "args", "The drag must end at a different pixel.")
     WHEEL_DISTANCE = ("wheel_distance", "args", "At least one wheel delta must be nonzero.")
 
-    def __init__(self, code, field, explanation):
+    def __init__(self, code: str, field: str, explanation: str | None) -> None:
         self.code, self.field, self.explanation = code, field, explanation
 
 
 class _FormatRejected(ActionRejected):
-    def __init__(self, rule, *, action=None):
+    def __init__(self, rule: _FormatRule, *, action: str | None = None) -> None:
         self.rule = rule
         explanation = rule.explanation
         if rule is _FormatRule.ARGS_FIELDS:
-            fields = sorted(ACTION_FIELDS[action])
+            fields = sorted(ACTION_FIELDS[cast(str, action)])
             expected = "exactly: " + ", ".join(fields) if fields else "no fields"
             explanation = f"args for {action} must contain {expected}."
         super().__init__(explanation)
@@ -58,18 +66,19 @@ def _validate_vision_args(args: dict[str, str]) -> None:
             raise _FormatRejected(_FormatRule.WHEEL_DISTANCE)
 
 
-def copy_request(request, permissions):
+def copy_request(request: object, permissions: Mapping[str, str]) -> BrowserRequest:
     if type(request) is not dict:
         raise _FormatRejected(_FormatRule.REQUEST_OBJECT)
-    if not {"action", "args"} <= request.keys() or request.keys() - {"action", "args", "activity"}:
+    raw = cast(Mapping[object, object], request)
+    if not {"action", "args"} <= raw.keys() or raw.keys() - {"action", "args", "activity"}:
         raise _FormatRejected(_FormatRule.REQUEST_FIELDS)
-    if not isinstance(request["action"], str):
+    if not isinstance(raw["action"], str):
         raise _FormatRejected(_FormatRule.ACTION_STRING)
-    if type(request["args"]) is not dict:
+    if type(raw["args"]) is not dict:
         raise _FormatRejected(_FormatRule.ARGS_OBJECT)
-    if "activity" in request and not isinstance(request["activity"], str):
+    if "activity" in raw and not isinstance(raw["activity"], str):
         raise _FormatRejected(_FormatRule.ACTIVITY_STRING)
-    action, args = request["action"], request["args"]
+    action, args = raw["action"], raw["args"]
     if action not in ACTION_FIELDS:
         raise _FormatRejected(_FormatRule.ACTION_SUPPORTED)
     if any(permissions.get(name) != "allowed" for name in (action, *VISION_REQUIREMENTS.get(action, ()))):
@@ -78,8 +87,9 @@ def copy_request(request, permissions):
         raise _FormatRejected(_FormatRule.ARGS_FIELDS, action=action)
     if not all(isinstance(value, str) for value in args.values()):
         raise _FormatRejected(_FormatRule.ARGS_STRINGS)
-    _validate_args(action, args)
-    return deepcopy(request)
+    validated = cast(BrowserRequest, request)
+    _validate_args(action, validated["args"])
+    return deepcopy(validated)
 
 
 def _validate_args(action: str, args: dict[str, str]) -> None:

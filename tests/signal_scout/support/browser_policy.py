@@ -1,18 +1,28 @@
+from __future__ import annotations
 
 import importlib
-from contextlib import contextmanager
 import subprocess
 import uuid
+from collections.abc import Generator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import yaml
 
 from tests.signal_scout.support.stack import lifecycle
 
+if TYPE_CHECKING:
+    from browser_run import BrowserRun
+
+    from tests.signal_scout.support.browser import WebFixture
+    from tests.signal_scout.support.stack import ScoutStack
+
 settings = importlib.import_module('plugins.signal-scout.scout_runtime.settings')
 POLICY = '/etc/opt/chrome_for_testing/policies/managed/scout.json'
 
 
-def assert_startup_disconnected(run):
+def assert_startup_disconnected(run: BrowserRun) -> None:
     lifecycle.checked(['docker', 'exec', run.container, 'python3', '-c', r'''
 import json, os
 from pathlib import Path
@@ -29,7 +39,10 @@ assert json.loads(policy.read_text())=={'DownloadRestrictions':3}
 
 
 @contextmanager
-def native_policy_variant(stack, tmp_path, content, destination=POLICY, entrypoint=None):
+def native_policy_variant(
+    stack: ScoutStack, tmp_path: Path, content: str | None, destination: str = POLICY,
+    entrypoint: list[str] | None = None,
+) -> Generator[BrowserRun, None, None]:
     image = 'signal-scout-policy-fixture-' + uuid.uuid4().hex + ':local'
     dockerfile = tmp_path / 'Dockerfile.policy'
     source = 'FROM ' + stack.image('browser') + '\nUSER 0:0\nRUN rm ' + POLICY + '\n'
@@ -92,7 +105,9 @@ def download_records(session):
 '''
 
 
-def assert_SR_006_SR_010_native_download_attempts_cancel_after_startup_disconnect_and_media_loads(fixture_web, kind):
+def assert_SR_006_SR_010_native_download_attempts_cancel_after_startup_disconnect_and_media_loads(
+    fixture_web: WebFixture, kind: str
+) -> None:
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run:
         assert_startup_disconnected(run)
@@ -163,12 +178,15 @@ with Browser(config) as browser, connect(os.environ['BROWSER_CDP_URL'], proxy=No
     assert browser.command('eval','true')['result'] is True
 ''', run=run, timeout=120)
         assert result == ''
+        assert isinstance(run.container, str)
         subprocess.run(['docker','exec',run.container,'python3','-c',
             "from pathlib import Path; assert not [p for p in Path('/tmp').rglob('*') "
             "if p.name.startswith('fixture-download-') or p.suffix=='.crdownload']"], check=True, timeout=10)
 
 
-def assert_SR_008_SR_009_main_window_tabs_share_contents_and_popup_stays_separate(scout_stack):
+def assert_SR_008_SR_009_main_window_tabs_share_contents_and_popup_stays_separate(
+    scout_stack: ScoutStack,
+) -> None:
     scout_stack.browser_probe(OBSERVE + r'''
 with Browser(config) as browser, connect(os.environ['BROWSER_CDP_URL'], proxy=None, open_timeout=2) as observer:
     viewport = browser.settings['browser']['viewport']

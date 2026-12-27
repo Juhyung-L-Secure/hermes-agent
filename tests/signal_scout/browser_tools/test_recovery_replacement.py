@@ -1,9 +1,16 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from tests.signal_scout.browser_tools.test_native_integration import SETUP
 from tests.signal_scout.support.model_fixture import FAKE_MAIN
 from repair_server import RecoveryServer
 
+if TYPE_CHECKING:
+    from tests.signal_scout.support.browser import WebFixture
 
-def test_AG_010_SR_005_owned_replacement_continues_native_conversation(fixture_web):
+
+def test_AG_010_SR_005_owned_replacement_continues_native_conversation(fixture_web: WebFixture) -> None:
     """BR_004 BR_006"""
     stack, _, counts, _ = fixture_web
     private_before = {key: value for key, value in counts().items() if key.startswith((stack.network['proxy_address']+':', '127.0.0.1:', '::1:'))}
@@ -125,7 +132,9 @@ print('owned generation replacement and native continuation verified')
         assert private_after == private_before
 
 
-def test_BR_003_AG_006_AG_010_abandoned_replacement_cannot_touch_adopted_generation(fixture_web):
+def test_BR_003_AG_006_AG_010_abandoned_replacement_cannot_touch_adopted_generation(
+    fixture_web: WebFixture,
+) -> None:
     """BR_007"""
     stack, _, _, _ = fixture_web
     with stack.browser_run() as run, RecoveryServer(run) as server:

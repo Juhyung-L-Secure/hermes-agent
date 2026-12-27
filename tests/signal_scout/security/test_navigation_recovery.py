@@ -1,28 +1,40 @@
-from copy import deepcopy
+from __future__ import annotations
+
 import importlib
 import json
 import logging
+from collections.abc import Iterable
+from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 
-from tests.signal_scout.support.unit_browser import navigation, page_transport, transport
+from tests.signal_scout.support.unit_browser import is_action_failure, navigation, page_transport, transport
+
+if TYPE_CHECKING:
+    from scout_runtime.browser._cdp import _CDP, _DocumentKey, _NavigationOutcome, _ObservedEffect, _Page
+    from scout_runtime.browser.session import _FrameScan
+
+    from tests.signal_scout.support.model import JsonObject
+    from tests.signal_scout.support.unit_browser import BrowserBoundary, InvokeEffect
 
 cdp_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser._cdp')
 session_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser.session')
 
 
-def reply(number=1, **result):
+def reply(number: int = 1, **result: object) -> JsonObject:
     return {'id':number,'sessionId':'owned','result':{'frameId':'root',**result}}
 
 
-def load(loader='current', **params):
+def load(loader: str = 'current', **params: object) -> JsonObject:
     return {'sessionId':'owned','method':'Page.lifecycleEvent',
             'params':{'frameId':'root','name':'DOMContentLoaded','loaderId':loader,**params}}
 
 
 @pytest.mark.parametrize('before', [True, False])
-def test_AG_008_reply_pins_loader_despite_old_same_root_events(before):
+def test_AG_008_reply_pins_loader_despite_old_same_root_events(before: bool) -> None:
     old = [reply(99, loaderId='old'), load('old'),
         {'sessionId':'owned','method':'Page.frameNavigated',
          'params':{'frame':{'id':'root','loaderId':'old'},'type':'BackForwardCacheRestore'}},
@@ -31,9 +43,12 @@ def test_AG_008_reply_pins_loader_despite_old_same_root_events(before):
     messages = old + [load(),reply(loaderId='current')] if before else [reply(loaderId='current')] + old + [load()]
     cdp, sent = transport(messages)
     received=[];native=cdp.connection.recv
-    def receive(**values):
-        raw=native(**values);received.append(json.loads(raw));return raw
-    cdp.connection.recv=receive
+    def receive(*, timeout: float) -> str:
+        raw = native(timeout=timeout)
+        assert isinstance(raw, str)
+        received.append(json.loads(raw))
+        return raw
+    setattr(cdp.connection, 'recv', receive)
     assert navigation(cdp, 'http://public.test/original', 'owned', 'root').value == 'ready'
     assert received==messages
     assert sent == [{'id':1,'sessionId':'owned','method':'Page.navigate','params':{'url':'http://public.test/original'}}]
@@ -51,14 +66,18 @@ def test_AG_008_reply_pins_loader_despite_old_same_root_events(before):
        'params': {'frame': {'id': 'root', 'loaderId': 'old'}, 'type': 'BackForwardCacheRestore'}}], 'old'),
 ])
 @pytest.mark.parametrize('before_ack', [True, False])
-def test_AG_008_old_events_cannot_finish_acknowledged_load(events, loader, before_ack):
+def test_AG_008_old_events_cannot_finish_acknowledged_load(
+    events: list[JsonObject], loader: str, before_ack: bool
+) -> None:
     ack = reply(loaderId='current')
     cdp, sent = transport([*events, ack] if before_ack else [ack, *events])
     assert navigation(cdp, loader=loader).value == 'observation_timeout'
     assert [item['method'] for item in sent] == ['Page.navigate']
 
 
-def test_AG_008_SR_022_observation_deadline_is_not_missing_command_reply(caplog):
+def test_AG_008_SR_022_observation_deadline_is_not_missing_command_reply(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     cdp,_=transport([reply(loaderId='current')])
     with caplog.at_level(logging.INFO):
         assert navigation(cdp).value=='observation_timeout'
@@ -73,7 +92,7 @@ def test_AG_008_SR_022_observation_deadline_is_not_missing_command_reply(caplog)
     ({'errorText':'net::ERR_NAME_NOT_RESOLVED'},'loading_error'),
     ({'errorText':'net::ERR_ABORTED','isDownload':True},'download_denied'),
     ({'errorText':'net::ERR_ABORTED','isDownload':False},'loading_error')])
-def test_AG_008_native_navigation_facts(result, expected):
+def test_AG_008_native_navigation_facts(result: JsonObject, expected: str) -> None:
     messages = [reply(**result)]
     if 'loaderId' in result:
         messages.append(load(frameId=result['frameId']))
@@ -94,46 +113,52 @@ def test_AG_008_native_navigation_facts(result, expected):
     ([reply(loaderId='new'),load(loaderId=None)],ValueError),
     ([reply(loaderId='new'),reply(loaderId='different')],ValueError),
     ([{'id':1,'sessionId':'owned','error':{'code':-32601,'message':'unsupported'}}],cdp_module._ProtocolError)])
-def test_AG_008_unacknowledged_or_malformed_navigation_has_no_completed_effect(messages, error):
+def test_AG_008_unacknowledged_or_malformed_navigation_has_no_completed_effect(
+    messages: list[JsonObject], error: type[Exception]
+) -> None:
     cdp, sent = transport(messages)
     with pytest.raises(error):
         navigation(cdp, 'http://public.test/', 'owned', 'root')
     assert [item['method'] for item in sent] == ['Page.navigate']
 
 
-def test_AG_008_sequential_attempt_ignores_late_previous_reply_and_load():
+def test_AG_008_sequential_attempt_ignores_late_previous_reply_and_load() -> None:
     cdp, sent = transport([reply(loaderId='old')])
     assert navigation(cdp, 'http://public.test/', 'owned', 'root').value == 'observation_timeout'
     messages=[reply(loaderId='old'),load('old'),reply(2,loaderId='new'),load('old'),load('new')]
     pending = iter(messages);received=[]
-    def receive(**_):
+    def receive(**_: object) -> str:
         value=next(pending);received.append(value);return json.dumps(value)
-    cdp.connection.recv = receive
+    setattr(cdp.connection, 'recv', receive)
     assert navigation(cdp, 'http://public.test/', 'owned', 'root', loader='new').value == 'ready'
     assert received==messages
     assert [item['id'] for item in sent] == [1,2]
 
 
-def observed(outcome, page):
+def observed(outcome: _NavigationOutcome, page: _Page) -> _ObservedEffect:
     return cdp_module._ObservedEffect(outcome, 'unknown', page, 5, 5)
 
 
-def recovery_boundary(boundary, monkeypatch, outcomes, retries=1):
+def recovery_boundary(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, outcomes: Iterable[str | Exception],
+    retries: int = 1,
+) -> JsonObject:
     boundary.session._navigation_retries = retries
     boundary.session._cdp = transport()[0]
     boundary.browser.verify_control = lambda: None
-    boundary.session._frames = lambda _: session_module._FrameScan({'root':SimpleNamespace(parent=None,session='owned')})
-    boundary.session._inspect_snapshot = lambda _: '- heading "Current incomplete observation"'
-    boundary.session._page = lambda target: cdp_module._Page(cdp_module._DocumentKey('owned','root','current',2),
-        boundary.session._inspect_snapshot(target), 'http://public.test/current', 'loading')
+    monkeypatch.setattr(boundary.session, '_frames', lambda _: session_module._FrameScan({'root':SimpleNamespace(parent=None,session='owned')}))
+    monkeypatch.setattr(boundary.session, '_inspect_snapshot', lambda _: '- heading "Current incomplete observation"')
+    monkeypatch.setattr(boundary.session, '_page', lambda target: cdp_module._Page(cdp_module._DocumentKey('owned','root','current',2),
+        boundary.session._inspect_snapshot(target), 'http://public.test/current', 'loading'))
     pending = iter(outcomes)
-    def execute(action, args, invoke):
-        def effect():
+    def execute(action: str, args: dict[str, str], invoke: InvokeEffect) -> _ObservedEffect:
+        def effect() -> _ObservedEffect:
             boundary.calls.append(("execute",deepcopy(args)))
             boundary.effects.append((action,deepcopy(args)))
             value = next(pending)
             if isinstance(value,Exception):
                 raise value
+            assert boundary.session._authority is not None
             boundary.session._authority.action_acknowledged = True
             return observed(cdp_module._NavigationOutcome(value), boundary.session._navigation_page(boundary.session._cdp))
         value = invoke(effect)
@@ -145,13 +170,15 @@ def recovery_boundary(boundary, monkeypatch, outcomes, retries=1):
 
 
 @pytest.mark.parametrize('retries', [0,1,4])
-def test_AG_008_timeout_returns_first_observation_without_retry(boundary, monkeypatch, retries):
+def test_AG_008_timeout_returns_first_observation_without_retry(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, retries: int
+) -> None:
     request = recovery_boundary(boundary,monkeypatch,['observation_timeout']*(retries+1),retries)
     snapshots=[]
-    def snapshot(target):
+    def snapshot(target: str) -> str:
         snapshots.append(target)
         return f'- heading "Navigation observation {len(snapshots)}"'
-    boundary.session._inspect_snapshot=snapshot
+    monkeypatch.setattr(boundary.session, '_inspect_snapshot', snapshot)
     result=boundary.session.dispatch(request)
     assert result['status']=='incomplete' and result['execution_started'] is True
     assert result['data']['snapshot']=='- heading "Navigation observation 1"'
@@ -165,7 +192,9 @@ def test_AG_008_timeout_returns_first_observation_without_retry(boundary, monkey
 
 
 @pytest.mark.parametrize('retries', [0,1,4])
-def test_AG_008_configured_budget_exhausts_with_current_ax(boundary, monkeypatch, retries):
+def test_AG_008_configured_budget_exhausts_with_current_ax(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, retries: int
+) -> None:
     request = recovery_boundary(boundary,monkeypatch,['loading_error']*(retries+1),retries)
     result = boundary.session.dispatch(request)
     assert result['status']=='incomplete' and result['execution_started'] is True
@@ -178,13 +207,15 @@ def test_AG_008_configured_budget_exhausts_with_current_ax(boundary, monkeypatch
     assert not boundary.closed and boundary.browser.ready
 
 
-def test_AG_008_load_error_then_timeout_returns_timeout_observation(boundary, monkeypatch):
+def test_AG_008_load_error_then_timeout_returns_timeout_observation(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch
+) -> None:
     request=recovery_boundary(boundary,monkeypatch,['loading_error','observation_timeout','ready'],4)
     snapshots=[]
-    def snapshot(target):
+    def snapshot(target: str) -> str:
         snapshots.append(target)
         return f'- heading "Navigation observation {len(snapshots)}"'
-    boundary.session._inspect_snapshot=snapshot
+    monkeypatch.setattr(boundary.session, '_inspect_snapshot', snapshot)
     result=boundary.session.dispatch(request)
     assert result['status']=='incomplete' and result['execution_started'] is True
     assert result['data']['snapshot']=='- heading "Navigation observation 2"'
@@ -197,25 +228,28 @@ def test_AG_008_load_error_then_timeout_returns_timeout_observation(boundary, mo
 
 @pytest.mark.parametrize('failure', ['snapshot','frames','control','missing_connection','changed_connection',
     'interrupt_before','interrupt_after','connection_after','browser_after'])
-def test_AG_008_timeout_observation_distinguishes_control_loss_and_terminal_identity(boundary, monkeypatch, failure):
+def test_AG_008_timeout_observation_distinguishes_control_loss_and_terminal_identity(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
     from tools.context import set_interrupt
     request=recovery_boundary(boundary,monkeypatch,['observation_timeout','ready'],4)
     native_execute=boundary.session._execute
-    def broken(*args):
+    def broken(*args: object) -> None:
         raise OSError('private observation failure')
-    def snapshot(target):
+    def snapshot(target: str) -> str:
         if failure=='snapshot': broken()
         if failure=='interrupt_after': set_interrupt(True)
-        if failure=='connection_after': boundary.session._cdp=object()
+        if failure=='connection_after': monkeypatch.setattr(boundary.session, '_cdp', object())
         if failure=='browser_after': boundary.browser.failed=True
         return '- heading "Must not return unverified observation"'
-    boundary.session._inspect_snapshot=snapshot
-    def execute(*args):
-        result=native_execute(*args)
-        if failure=='frames': boundary.session._page=broken
+    monkeypatch.setattr(boundary.session, '_inspect_snapshot', snapshot)
+    def execute(action: str, args: dict[str, str], invoke: InvokeEffect) -> _ObservedEffect:
+        result = native_execute(action, args, invoke)
+        assert isinstance(result, cdp_module._ObservedEffect)
+        if failure=='frames': monkeypatch.setattr(boundary.session, '_page', broken)
         if failure=='control': boundary.browser.verify_control=broken
         if failure=='missing_connection': boundary.session._cdp=None
-        if failure=='changed_connection': boundary.session._cdp=object()
+        if failure=='changed_connection': monkeypatch.setattr(boundary.session, '_cdp', object())
         if failure=='interrupt_before': set_interrupt(True)
         return observed(result.outcome, boundary.session._navigation_page(connection))
     connection=boundary.session._cdp
@@ -232,10 +266,10 @@ def test_AG_008_timeout_observation_distinguishes_control_loss_and_terminal_iden
         if failure in {'missing_connection','changed_connection','connection_after'}:
             return
         boundary.browser.verify_control = lambda: None
-        boundary.session._inspect_snapshot = lambda _: '- heading "Fresh after control feedback"'
-        boundary.session._page = lambda _: cdp_module._Page(
+        monkeypatch.setattr(boundary.session, '_inspect_snapshot', lambda _: '- heading "Fresh after control feedback"')
+        monkeypatch.setattr(boundary.session, '_page', lambda _: cdp_module._Page(
             cdp_module._DocumentKey('owned','root','current',2),
-            '- heading "Fresh after control feedback"', 'http://public.test/current', 'complete')
+            '- heading "Fresh after control feedback"', 'http://public.test/current', 'complete'))
         boundary.session._execute = native_execute
         continued = boundary.session.dispatch(request)
         assert continued['status'] == 'success'
@@ -249,7 +283,9 @@ def test_AG_008_timeout_observation_distinguishes_control_loss_and_terminal_iden
 
 @pytest.mark.parametrize('action,args', [('click',{'ref':'@s1'}),('type',{'ref':'@s1','text':'hello'}),
     ('keypress',{'key':'Enter'}),('back',{}),('scroll',{'direction':'down'}),('snapshot',{})])
-def test_AG_008_other_action_errors_never_retry(boundary, monkeypatch, action, args):
+def test_AG_008_other_action_errors_never_retry(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, action: str, args: JsonObject
+) -> None:
     request=recovery_boundary(boundary,monkeypatch,[TimeoutError('native deadline')])
     request.update(action=action,args=args)
     result=boundary.session.dispatch(request)
@@ -259,7 +295,9 @@ def test_AG_008_other_action_errors_never_retry(boundary, monkeypatch, action, a
 
 
 @pytest.mark.parametrize('outcome', ['ready','same_document','download_denied'])
-def test_AG_008_first_complete_attempt_returns_without_retry(boundary, monkeypatch, outcome):
+def test_AG_008_first_complete_attempt_returns_without_retry(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
     request=recovery_boundary(boundary,monkeypatch,[outcome])
     result=boundary.session.dispatch(request)
     assert result['status']=='success' and result['reason'] is None and result['execution_started'] is True
@@ -268,7 +306,9 @@ def test_AG_008_first_complete_attempt_returns_without_retry(boundary, monkeypat
     assert len(boundary.effects)==1 and [item[0] for item in boundary.calls]==['execute']
 
 
-def test_AG_008_later_execution_failure_preserves_aggregate_started(boundary,monkeypatch):
+def test_AG_008_later_execution_failure_preserves_aggregate_started(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch
+) -> None:
     request=recovery_boundary(boundary,monkeypatch,['loading_error',OSError('private transport')])
     result=boundary.session.dispatch(request)
     assert result['status']=='incomplete' and result['execution_started'] is True
@@ -276,7 +316,7 @@ def test_AG_008_later_execution_failure_preserves_aggregate_started(boundary,mon
     assert len(boundary.effects)==2 and not boundary.closed
 
 
-def test_AG_008_required_retry_setting_has_no_missing_key_default(tmp_path):
+def test_AG_008_required_retry_setting_has_no_missing_key_default(tmp_path: Path) -> None:
     from tests.signal_scout.support.unit_browser import settings,CONFIG
     import yaml
     config=settings.load_settings(CONFIG)
@@ -287,17 +327,19 @@ def test_AG_008_required_retry_setting_has_no_missing_key_default(tmp_path):
         settings.load_settings(target)
 
 
-def test_AG_008_document_ready_does_not_wait_for_pending_image_load():
+def test_AG_008_document_ready_does_not_wait_for_pending_image_load() -> None:
     cdp, sent = transport([reply(loaderId='current'), load(name='DOMContentLoaded')])
     assert navigation(cdp, 'http://public.test/stalled-image', 'owned', 'root').value == 'ready'
     assert len(sent) == 1
 
 
-def effect_observation(cdp, *, methods=('Input.dispatchMouseEvent','Input.dispatchMouseEvent'), inspect_key=None,
-                       capture_key=None, interaction=True):
+def effect_observation(
+    cdp: _CDP, *, methods: tuple[str, ...] = ('Input.dispatchMouseEvent', 'Input.dispatchMouseEvent'),
+    inspect_key: _DocumentKey | None = None, capture_key: _DocumentKey | None = None, interaction: bool = True,
+) -> _ObservedEffect:
     baseline=cdp_module._DocumentKey('owned','root','baseline',1)
     key=inspect_key or cdp_module._DocumentKey('owned','root','current',2)
-    def effect():
+    def effect() -> None:
         for method in methods:
             cdp.command(method, {}, 'owned')
     return cdp.observe(effect, baseline, lambda: key,
@@ -307,7 +349,7 @@ def effect_observation(cdp, *, methods=('Input.dispatchMouseEvent','Input.dispat
 
 @pytest.mark.parametrize('kind', ['missing','wrong_session','error','duplicate','invalid_result'])
 @pytest.mark.parametrize('method', ['Input.dispatchMouseEvent','Input.dispatchKeyEvent'])
-def test_AG_008_compound_input_requires_every_ack_even_after_ready(kind, method):
+def test_AG_008_compound_input_requires_every_ack_even_after_ready(kind: str, method: str) -> None:
     messages=[load(), {'sessionId':'owned','method':'Page.frameStartedNavigating',
         'params':{'frameId':'root','loaderId':'current'}},
         {'sessionId':'owned','method':'Page.frameNavigated','params':{'frame':{'id':'root','loaderId':'current'}}},
@@ -327,8 +369,10 @@ def test_AG_008_compound_input_requires_every_ack_even_after_ready(kind, method)
     (True,'baseline','baseline','observation_timeout'),
     (True,'current','different','unconfirmed'),
 ])
-def test_AG_008_successor_lineage_and_final_capture_must_match(started,actual,captured,expected):
-    events=[]
+def test_AG_008_successor_lineage_and_final_capture_must_match(
+    started: bool, actual: str, captured: str, expected: str
+) -> None:
+    events: list[JsonObject] = []
     if started:
         events.append({'sessionId':'owned','method':'Page.frameStartedNavigating',
             'params':{'frameId':'root','loaderId':'current'}})
@@ -341,19 +385,22 @@ def test_AG_008_successor_lineage_and_final_capture_must_match(started,actual,ca
     assert result.outcome.value==expected and result.page.key==key(captured)
 
 
-def test_AG_008_interaction_current_page_uses_short_interval_and_never_replays():
+def test_AG_008_interaction_current_page_uses_short_interval_and_never_replays() -> None:
     baseline=cdp_module._DocumentKey('owned','root','baseline',1)
     cdp,sent=transport([{'id':1,'sessionId':'owned','result':{}},{'id':2,'sessionId':'owned','result':{}}])
     waits=[];native=cdp.connection.recv
-    def receive(**values):
-        waits.append(values['timeout']);return native(**values)
-    cdp.connection.recv=receive
+    def receive(*, timeout: float) -> str:
+        waits.append(timeout)
+        raw = native(timeout=timeout)
+        assert isinstance(raw, str)
+        return raw
+    setattr(cdp.connection, 'recv', receive)
     result=effect_observation(cdp,inspect_key=baseline,capture_key=baseline)
     assert result.outcome.value=='current' and 0 < waits[-1] <= .25
     assert len(sent)==2
 
 
-def test_AG_008_final_ack_anchors_one_absolute_deadline(monkeypatch):
+def test_AG_008_final_ack_anchors_one_absolute_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     clock=[0.0];waits=[]
     cdp,sent=transport()
     monkeypatch.setattr(cdp_module,'time',SimpleNamespace(monotonic=lambda:clock[0]))
@@ -362,13 +409,13 @@ def test_AG_008_final_ack_anchors_one_absolute_deadline(monkeypatch):
         {'sessionId':'owned','method':'Page.frameStartedNavigating','params':{'frameId':'root','loaderId':'current'}},
         {'method':'unrelated','params':{}}]
     pending=iter(zip([10.0,11.0,20.0,20.1,20.2,24.9],messages))
-    def receive(**values):
-        waits.append((clock[0],values['timeout']))
+    def receive(*, timeout: float) -> str:
+        waits.append((clock[0],timeout))
         try: tick,message=next(pending)
         except StopIteration:
             clock[0]=25.0;raise TimeoutError('observation')
         clock[0]=tick;return json.dumps(message)
-    cdp.connection.recv=receive
+    monkeypatch.setattr(cdp.connection, 'recv', receive)
     result=effect_observation(cdp)
     assert result.outcome.value=='observation_timeout' and len(sent)==2
     assert waits[3]==(20.0,.25)
@@ -376,11 +423,11 @@ def test_AG_008_final_ack_anchors_one_absolute_deadline(monkeypatch):
     assert result.elapsed==5 and cdp._observation is None
 
 
-def test_AG_008_SR_022_native_metadata_correlates_without_raw_packets(caplog):
+def test_AG_008_SR_022_native_metadata_correlates_without_raw_packets(caplog: pytest.LogCaptureFixture) -> None:
     cdp,_=transport([{'sessionId':'owned','method':'Page.javascriptDialogOpening',
         'params':{'type':'alert','message':'private-dialog-marker'}},reply(loaderId='current'),load()])
-    cdp.connection.local_address=('172.30.242.3',43210)
-    cdp.connection.remote_address=('172.30.242.4',9223)
+    setattr(cdp.connection, 'local_address', ('172.30.242.3',43210))
+    setattr(cdp.connection, 'remote_address', ('172.30.242.4',9223))
     with caplog.at_level(logging.INFO):
         assert navigation(cdp).value=='ready'
     for token in ['utc=','43210','9223','id=1','session=owned','frame=root','loader=current','DOMContentLoaded','type=alert']:
@@ -389,15 +436,15 @@ def test_AG_008_SR_022_native_metadata_correlates_without_raw_packets(caplog):
 
 
 @pytest.mark.parametrize('changed', [False,True])
-def test_AG_008_page_capture_binds_ax_url_readiness_to_one_document(changed):
+def test_AG_008_page_capture_binds_ax_url_readiness_to_one_document(changed: bool) -> None:
     browser=SimpleNamespace(failed=False)
     adapter=session_module.BrowserSession(browser)
-    def frame(document):
+    def frame(document: int) -> dict[str, SimpleNamespace]:
         return {'root':SimpleNamespace(target='tab',session='owned',loader='current',document=document,parent=None)}
     pending=iter([frame(2),frame(3 if changed else 2)])
     adapter._frames=lambda _: session_module._FrameScan(next(pending))
     calls=[]
-    def accessibility(scan):
+    def accessibility(scan: _FrameScan) -> dict[str, list[JsonObject]]:
         calls.append(('tab',scan.frames['root'].document));return {}
     adapter._accessibility=accessibility
     adapter._snapshot_text=lambda *args: '- heading "Coherent AX"'
@@ -414,22 +461,26 @@ def test_AG_008_page_capture_binds_ax_url_readiness_to_one_document(changed):
     assert calls==[('tab',2)]
 
 
-def test_AG_008_long_replay_instrumentation_installs_against_current_private_api(monkeypatch):
+def test_AG_008_long_replay_instrumentation_installs_against_current_private_api(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import importlib.util
     import sys
     from pathlib import Path
     import httpx
     monkeypatch.setitem(sys.modules,'inference_helpers',SimpleNamespace(
+        _review_case=lambda *args: None,
         _message=lambda *args: None,_reply=lambda *args: None,_result=lambda *args: None,_tool=lambda *args: None))
     monkeypatch.setattr(httpx.Client,'send',httpx.Client.send)
     spec=importlib.util.spec_from_file_location('scout_replay_instrumentation',
         Path(__file__).parents[1]/'support'/'inactivity_fixture.py')
-    replay=importlib.util.module_from_spec(spec)
+    assert spec is not None and spec.loader is not None
+    replay = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules,spec.name,replay)
     spec.loader.exec_module(replay)
     NativeBrowser = importlib.import_module('plugins.signal-scout.scout_runtime.browser.generation').NativeBrowser
     monkeypatch.setattr(replay,'_installed',False)
-    events=[]
+    events: list[tuple[str, JsonObject]] = []
     monkeypatch.setattr(replay,'observe',lambda event,**values: events.append((event,values)))
     monkeypatch.setattr(replay,'state',lambda *args,**kwargs: {})
     monkeypatch.setattr(NativeBrowser,'close',NativeBrowser.close)
@@ -451,7 +502,9 @@ def test_AG_008_long_replay_instrumentation_installs_against_current_private_api
 
 @pytest.mark.parametrize('messages', [[reply(loaderId='current'), load()], [reply()]])
 @pytest.mark.parametrize('document,url', [(3, 'http://public.test/current'), (2, 'about:blank')])
-def test_AG_008_ready_loader_cannot_certify_another_backend_document(messages, document, url):
+def test_AG_008_ready_loader_cannot_certify_another_backend_document(
+    messages: list[JsonObject], document: int, url: str
+) -> None:
     cdp, sent = transport(messages)
     inspected = cdp_module._DocumentKey('owned', 'root', 'current', 2)
     captured = cdp_module._DocumentKey('owned', 'root', 'current', document)
@@ -478,7 +531,9 @@ def test_AG_008_ready_loader_cannot_certify_another_backend_document(messages, d
     ('child', '?#', 'http://public.test/current?#', 'success'),
 ])
 def test_AG_008_same_document_requires_matching_root_and_requested_url(
-        boundary, monkeypatch, caplog, navigated, requested_suffix, url, expected):
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    navigated: str, requested_suffix: str, url: str, expected: str,
+) -> None:
     gate = boundary.session
     del gate._execute
     monkeypatch.setattr(cdp_module, 'time', SimpleNamespace(monotonic=lambda: 10.0))
@@ -490,13 +545,13 @@ def test_AG_008_same_document_requires_matching_root_and_requested_url(
         {'id': 4, 'sessionId': 'owned', 'result': {
             'frameTree': {'frame': {'id': 'root', 'loaderId': loader}}}},
     ], receive_error=AssertionError('Unexpected wait after same-document reply'))
-    def frames(tab, *, root_only):
+    def frames(tab: str, *, root_only: bool) -> _FrameScan:
         frame = gate._command('Page.getFrameTree', session='owned')['frameTree']['frame']
         return session_module._FrameScan({frame['id']: SimpleNamespace(
             parent=None, session='owned', loader=frame['loaderId'], document=2)})
-    gate._frames = frames
+    monkeypatch.setattr(gate, '_frames', frames)
     key = cdp_module._DocumentKey('owned', 'root', loader, 2)
-    gate._page = lambda _: cdp_module._Page(key, '- heading "Observed"', url, 'complete')
+    monkeypatch.setattr(gate, '_page', lambda _: cdp_module._Page(key, '- heading "Observed"', url, 'complete'))
     args = {'url': 'http://PUBLIC.TEST:80/path/../current' + requested_suffix}
     with caplog.at_level(logging.INFO):
         result = gate.dispatch({'action': 'navigate', 'args': args})
@@ -513,6 +568,7 @@ def test_AG_008_same_document_requires_matching_root_and_requested_url(
         assert observation['state'] == 'same_document' and result['reason'] is None
     else:
         assert observation['state'] == 'unconfirmed', result
+        assert result['reason'] is not None
         reason = result['reason'].lower()
         assert reason and 'deadline' not in reason and 'timeout' not in reason
     assert 'Browser observation deadline' not in caplog.text
@@ -520,15 +576,15 @@ def test_AG_008_same_document_requires_matching_root_and_requested_url(
         ('Page.navigate', args), ('Page.getFrameTree', {})]
 
 
-def test_AG_008_unrelated_packets_cannot_extend_missing_ack_deadline(monkeypatch):
+def test_AG_008_unrelated_packets_cannot_extend_missing_ack_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     cdp,sent=transport()
     cdp.timeout=1
     clock=[0.0];calls=[]
     monkeypatch.setattr(cdp_module,'time',SimpleNamespace(monotonic=lambda:clock[0]))
-    def receive(**values):
-        calls.append(values['timeout']);clock[0]+=.4
+    def receive(*, timeout: float) -> str:
+        calls.append(timeout);clock[0]+=.4
         return json.dumps({'method':'unrelated','params':{}})
-    cdp.connection.recv=receive
+    monkeypatch.setattr(cdp.connection, 'recv', receive)
     with pytest.raises(TimeoutError,match='Browser receive deadline reached.'):
         navigation(cdp)
     assert len(sent)==1 and len(calls)==3 and cdp._observation is None
@@ -543,7 +599,7 @@ def test_AG_008_unrelated_packets_cannot_extend_missing_ack_deadline(monkeypatch
     ('ready ack start commit', 'observation_timeout'),
     ('ack start ready commit', 'observation_timeout'),
 ])
-def test_AG_008_explicit_redirect_requires_observed_successor_identity(sequence, expected):
+def test_AG_008_explicit_redirect_requires_observed_successor_identity(sequence: str, expected: str) -> None:
     events = {
         'ack': reply(loaderId='requested'),
         'start': {'sessionId': 'owned', 'method': 'Page.frameStartedNavigating',
@@ -558,11 +614,14 @@ def test_AG_008_explicit_redirect_requires_observed_successor_identity(sequence,
 
 
 @pytest.mark.parametrize('unavailable', ['selected-child','other-tab-iframe'])
-def test_AG_008_AE_007_root_readiness_and_partial_child_capture(unavailable):
+def test_AG_008_AE_007_root_readiness_and_partial_child_capture(unavailable: str) -> None:
     browser=SimpleNamespace(failed=False)
     adapter=session_module.BrowserSession(browser)
     adapter._cdp = transport()[0]
-    def command(method,params=None,session=None,**kwargs):
+    def command(
+        method: str, params: JsonObject | None = None, session: str | None = None, **kwargs: object
+    ) -> JsonObject:
+        params = {} if params is None else params
         if method=='Target.getTargets':
             targets=[{'targetId':'tab','type':'page'}]
             if unavailable=='other-tab-iframe': targets.append({'targetId':'foreign','type':'iframe'})
@@ -597,11 +656,14 @@ def test_AG_008_AE_007_root_readiness_and_partial_child_capture(unavailable):
 
 
 @pytest.mark.parametrize('selected', [[], [{'targetId': 'owned-page', 'type': 'iframe'}]])
-def test_AG_002_AG_008_navigation_requires_selected_page(boundary, selected):
+def test_AG_002_AG_008_navigation_requires_selected_page(
+    boundary: BrowserBoundary, selected: list[dict[str, str]]
+) -> None:
     gate = boundary.session
     del gate._execute
     targets = [{'targetId': 'popup', 'type': 'page'}, *selected]
     gate._cdp, sent = transport([{'id': 1, 'result': {'targetInfos': targets}}])
+    assert gate._cdp._connection is not None
     gate._cdp._connection.sessions['owned-page'] = 'owned'
     result = gate.dispatch({'action': 'navigate', 'args': {'url': 'http://public.test/current'}})
     assert result == {'status': 'rejected', 'reason': 'Browser context changed.',
@@ -610,7 +672,7 @@ def test_AG_002_AG_008_navigation_requires_selected_page(boundary, selected):
 
 
 @pytest.mark.parametrize('when', ['before_reply', 'during_setup', 'after_setup'])
-def test_AG_008_gate_observes_ready_root_without_child_inspection(boundary, when):
+def test_AG_008_gate_observes_ready_root_without_child_inspection(boundary: BrowserBoundary, when: str) -> None:
     gate = boundary.session
     del gate._execute
     messages = [reply(3, loaderId='current'), {'id': 4, 'sessionId': 'owned', 'result': {}},
@@ -618,15 +680,15 @@ def test_AG_008_gate_observes_ready_root_without_child_inspection(boundary, when
     messages.insert({'before_reply': 0, 'during_setup': 2, 'after_setup': 3}[when], load())
     gate._cdp, sent = page_transport(messages)
     args = {'url': 'http://public.test/current'}
-    def frames(tab, *, root_only=False):
+    def frames(tab: str, *, root_only: bool = False) -> _FrameScan:
         if not root_only or not any(row['method'] == 'Page.navigate' for row in sent):
             pytest.fail('Navigation inspected the previous document or required a child frame')
         assert tab == 'owned-page'
         return session_module._FrameScan({'root': SimpleNamespace(
             parent=None, session='owned', loader='current', document=2)})
-    gate._frames = frames
-    gate._page = lambda _: cdp_module._Page(cdp_module._DocumentKey('owned', 'root', 'current', 2),
-        '- heading "Selected ready document"', 'http://public.test/current', 'interactive')
+    setattr(gate, '_frames', frames)
+    setattr(gate, '_page', lambda _: cdp_module._Page(cdp_module._DocumentKey('owned', 'root', 'current', 2),
+        '- heading "Selected ready document"', 'http://public.test/current', 'interactive'))
     result = gate.dispatch({'action': 'navigate', 'args': args})
     assert result['status'] == 'success' and result['execution_started'] is True
     data = result['data']
@@ -640,18 +702,20 @@ def test_AG_008_gate_observes_ready_root_without_child_inspection(boundary, when
 
 
 @pytest.mark.parametrize('failed', ['Page.enable', 'Page.setLifecycleEventsEnabled'])
-def test_AG_005_AG_008_navigation_setup_failure_preserves_ack(boundary, failed):
+def test_AG_005_AG_008_navigation_setup_failure_preserves_ack(boundary: BrowserBoundary, failed: str) -> None:
     gate = boundary.session
     del gate._execute
     messages = [reply(3, loaderId='current')]
     if failed == 'Page.setLifecycleEventsEnabled':
         messages.append({'id': 4, 'sessionId': 'owned', 'result': {}})
     gate._cdp, sent = page_transport(messages)
-    gate._inspect_snapshot = lambda _: '- heading "Current after setup failure"'
+    setattr(gate, '_inspect_snapshot', lambda _: '- heading "Current after setup failure"')
     result = gate.dispatch({'action': 'navigate', 'args': {'url': 'http://public.test/current'}})
     assert result['status'] == 'incomplete' and result['execution_started'] is True
     failure = result['data']['failure']
+    assert is_action_failure(failure)
     assert failure['phase'] == 'observation' and failure['kind'] == 'command_timeout'
+    assert 'method' in failure['command'] and 'acknowledged' in failure['command']
     assert failure['command']['method'] == failed and failure['command']['acknowledged'] is False
     assert failure['action_acknowledged'] is True and failure['remote_effects'] == 'acknowledged'
     assert failure['effect_commands_sent'] == failure['effect_commands_acknowledged'] == 1
@@ -665,7 +729,9 @@ def test_AG_005_AG_008_navigation_setup_failure_preserves_ack(boundary, failed):
     (14.9, 'previous', 'observation_timeout', 'unknown'),
 ])
 def test_AG_008_explicit_observation_deadline_starts_at_navigation_reply(
-        boundary, monkeypatch, arrival, loader, expected, relation):
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, arrival: float, loader: str, expected: str,
+    relation: str,
+) -> None:
     gate = boundary.session
     del gate._execute
     gate._cdp, sent = page_transport([
@@ -676,15 +742,17 @@ def test_AG_008_explicit_observation_deadline_starts_at_navigation_reply(
     monkeypatch.setattr(cdp_module, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
     ticks = iter([0, 0, 10, 12, arrival, 16])
     native = gate._cdp.connection.recv
-    def receive(**kwargs):
+    def receive(*, timeout: float) -> str:
         clock[0] = next(ticks)
-        return native(**kwargs)
-    gate._cdp.connection.recv = receive
-    gate._frames = lambda _, **kwargs: session_module._FrameScan({'root': SimpleNamespace(
-        parent=None, session='owned', loader=loader, document=2)})
+        raw = native(timeout=timeout)
+        assert isinstance(raw, str)
+        return raw
+    monkeypatch.setattr(gate._cdp.connection, 'recv', receive)
+    monkeypatch.setattr(gate, '_frames', lambda _, **kwargs: session_module._FrameScan({'root': SimpleNamespace(
+        parent=None, session='owned', loader=loader, document=2)}))
     url = 'about:blank' if loader == 'previous' else 'http://public.test/current'
-    gate._page = lambda _: cdp_module._Page(cdp_module._DocumentKey('owned', 'root', loader, 2),
-        '- heading "Observed"', url, 'complete')
+    monkeypatch.setattr(gate, '_page', lambda _: cdp_module._Page(cdp_module._DocumentKey('owned', 'root', loader, 2),
+        '- heading "Observed"', url, 'complete'))
     result = gate.dispatch({'action': 'navigate', 'args': {'url': 'http://public.test/current'}})
     assert result['status'] == ('success' if expected == 'ready' else 'incomplete')
     observation = result['data']['observation']
@@ -699,12 +767,15 @@ def test_AG_008_explicit_observation_deadline_starts_at_navigation_reply(
 
 
 @pytest.mark.parametrize('change', ['blocked', 'control', 'connection', 'interrupt'])
-def test_AG_008_retry_rejection_and_control_loss_return_facts_terminal_identity_stops(boundary, monkeypatch, change):
+def test_AG_008_retry_rejection_and_control_loss_return_facts_terminal_identity_stops(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
     from tools.context import set_interrupt
     request = recovery_boundary(boundary, monkeypatch, ['loading_error', 'ready'])
     native = boundary.session._execute
-    def execute(action, args, invoke):
+    def execute(action: str, args: dict[str, str], invoke: InvokeEffect) -> _ObservedEffect:
         result = native(action, args, invoke)
+        assert isinstance(result, cdp_module._ObservedEffect)
         if len(boundary.effects) == 1:
             if change == 'blocked': boundary.session._permissions['navigate'] = 'blocked'
             if change == 'control': boundary.browser.verify_control = lambda: (_ for _ in ()).throw(OSError('private control'))

@@ -1,44 +1,55 @@
+from __future__ import annotations
+
 import importlib
-from io import StringIO
 import json
-from pathlib import Path
 import time
-from types import SimpleNamespace
+from collections.abc import Callable
+from io import StringIO
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import TYPE_CHECKING, cast
 
 import pytest
 import yaml
+
+if TYPE_CHECKING:
+    from signal_scout.reporting import MissionReports
+
+    from tests.signal_scout.support.model import JsonObject
 
 
 ROOT = Path(__file__).resolve().parents[3]
 
 
 class Console:
-    def __init__(self):
+    def __init__(self) -> None:
         self.messages = []
 
-    def progress(self, message, *args):
+    def progress(self, message: str, *args: object) -> None:
         self.messages.append(message % args if args else message)
 
-    def tool_start(self, *args):
+    def tool_start(self, *args: object) -> None:
         pass
 
-    def tool_complete(self, *args):
+    def tool_complete(self, *args: object) -> None:
         pass
 
 
 @pytest.fixture
-def reporting(native_plugin):
+def reporting(native_plugin: ModuleType) -> ModuleType:
     from hermes_cli.plugins import get_plugin_manager
 
-    return get_plugin_manager()._plugins['signal-scout'].module.reporting
+    plugin = get_plugin_manager()._plugins['signal-scout'].module
+    assert plugin is not None
+    return plugin.reporting
 
 
-def settings(**changes):
+def settings(**changes: object) -> JsonObject:
     return {'interval_seconds': 0.04, 'page_timeout_seconds': 0.01,
             'shutdown_timeout_seconds': 1, **changes}
 
 
-def wait_document(path):
+def wait_document(path: Path) -> JsonObject:
     deadline = time.monotonic() + 3
     while time.monotonic() < deadline:
         if path.exists():
@@ -47,7 +58,9 @@ def wait_document(path):
     pytest.fail('Expected report not published: ' + str(path))
 
 
-def wait_dashboard(reports, predicate, *, after=''):
+def wait_dashboard(
+    reports: MissionReports, predicate: Callable[[JsonObject], bool], *, after: str = ''
+) -> tuple[str, JsonObject]:
     deadline = time.monotonic() + 3
     while time.monotonic() < deadline:
         for path in sorted((reports.directory / 'periodic').glob('*.json')):
@@ -59,17 +72,19 @@ def wait_dashboard(reports, predicate, *, after=''):
     pytest.fail('No dashboard matched expected observed state.')
 
 
-def test_RP_034_native_attempt_hooks_count_retry_once_and_ignore_unadmitted(reporting):
+def test_RP_034_native_attempt_hooks_count_retry_once_and_ignore_unadmitted(reporting: ModuleType) -> None:
     from hermes_cli.lifecycle import invoke_hook
     from hermes_cli.middleware import run_llm_execution_middleware
     from hermes_cli.plugins import get_plugin_manager
 
-    model = get_plugin_manager()._plugins['signal-scout'].module.model_requests
+    plugin = get_plugin_manager()._plugins['signal-scout'].module
+    assert plugin is not None
+    model = plugin.model_requests
     agent = SimpleNamespace(session_id='report-native', interrupt=lambda **_: None)
     console = Console()
     actual = []
     request = {'messages': [{'role': 'user', 'content': 'Research rice.'}]}
-    def send(value):
+    def send(value: JsonObject) -> str:
         actual.append(value)
         if len(actual) == 1:
             raise ValueError('Controlled provider failure.')
@@ -96,7 +111,7 @@ def test_RP_034_native_attempt_hooks_count_retry_once_and_ignore_unadmitted(repo
     assert value['dashboard']['token_usage']['mission'] == {'reported_tokens': 17, 'status': 'partial'}
 
 
-def test_RP_033_RP_034_periodic_intervals_pending_usage_and_terminal_order(reporting):
+def test_RP_033_RP_034_periodic_intervals_pending_usage_and_terminal_order(reporting: ModuleType) -> None:
     console = Console()
     with reporting.MissionReports('Rice research.', settings(), console) as reports:
         reports.watch_page(lambda _: {'url': 'https://actual.test/rice', 'state': 'current', 'observed_at': 'observed'})
@@ -132,7 +147,9 @@ def test_RP_033_RP_034_periodic_intervals_pending_usage_and_terminal_order(repor
 
 @pytest.mark.parametrize('outcome', ['completed', 'cancelled', 'failed'])
 @pytest.mark.parametrize('tool_name', ['todo_list', 'todo'])
-def test_RP_037_preserves_the_accepted_native_list_in_both_reports(reporting, outcome, tool_name):
+def test_RP_037_preserves_the_accepted_native_list_in_both_reports(
+    reporting: ModuleType, outcome: str, tool_name: str
+) -> None:
     from tools.todo_tool import TodoStore, todo_tool
 
     tasks = [
@@ -147,7 +164,7 @@ def test_RP_037_preserves_the_accepted_native_list_in_both_reports(reporting, ou
         complete('write', tool_name, {'todos': tasks}, todo_tool(todos=tasks, store=store))
         first_name, first = wait_dashboard(reports, lambda value: value.get('tasks') == tasks)
         complete('read', tool_name, {}, todo_tool(store=store))
-        complete('invalid', tool_name, {'todos': 'invalid'}, todo_tool(todos='invalid', store=store))
+        complete('invalid', tool_name, {'todos': 'invalid'}, todo_tool(todos=cast('list[JsonObject]', 'invalid'), store=store))
         unrelated = todo_tool(todos=[], store=TodoStore())
         complete('unrelated', 'browser_scout', {'action': 'snapshot'}, unrelated)
         reports.model(('session', 'after-updates', 1), 'started')
@@ -175,10 +192,10 @@ def test_RP_037_preserves_the_accepted_native_list_in_both_reports(reporting, ou
         assert 'Task list\n  No tasks' in (reports.directory / 'periodic' / newer_name).with_suffix('.md').read_text()
 
 
-def test_RP_035_registered_blocker_tool_separates_runtime_and_researcher(reporting):
+def test_RP_035_registered_blocker_tool_separates_runtime_and_researcher(reporting: ModuleType) -> None:
     from tools.calls import handle_function_call
 
-    def call(args, session='blockers'):
+    def call(args: JsonObject, session: str = 'blockers') -> JsonObject:
         return json.loads(handle_function_call('scout_report_blocker', args, session_id=session,
             enabled_tools=['scout_report_blocker'], enabled_toolsets=['signal_scout_reporting']))
     with reporting.MissionReports('Rice.', settings(interval_seconds=30), Console()) as reports:
@@ -200,7 +217,7 @@ def test_RP_035_registered_blocker_tool_separates_runtime_and_researcher(reporti
     assert saved['dashboard']['operational_health']['technical_errors'] == 1
 
 
-def test_RP_033_RP_035_multiline_blocker_stays_inside_dashboard_section(reporting):
+def test_RP_033_RP_035_multiline_blocker_stays_inside_dashboard_section(reporting: ModuleType) -> None:
     with reporting.MissionReports('Rice.', settings(), Console()) as reports:
         reports.observe(reporting._Blocker('researcher', 'login', 'Login required.\nUnexpected heading:\nDetails.'))
         wait_document(reports.directory / 'periodic/000001.json')
@@ -213,13 +230,17 @@ def test_RP_033_RP_035_multiline_blocker_stays_inside_dashboard_section(reportin
 
 @pytest.mark.parametrize('args', [None, [], {'operation': [], 'key': 'bad'},
     {'operation': 'set', 'key': 'bad', 'message': 7}, {'operation': 'clear', 'key': 'bad', 'message': 'Extra.'}])
-def test_RP_035_malformed_blocker_payload_rejected_without_exception(reporting, args):
+def test_RP_035_malformed_blocker_payload_rejected_without_exception(
+    reporting: ModuleType, args: JsonObject | list[object] | None
+) -> None:
     assert json.loads(reporting._blocker(args)) == {'status': 'rejected',
         'reason': 'Expected set with key and message, or clear with key.'}
 
 
-def test_MI_033_unavailable_feedback_and_multimodal_browser_result(reporting, native_plugin):
-    from tests.signal_scout.support.model import FakeSession, dispatch
+def test_MI_033_unavailable_feedback_and_multimodal_browser_result(
+    reporting: ModuleType, native_plugin: ModuleType
+) -> None:
+    from tests.signal_scout.support.model import FakeSession, dispatch_result
 
     stream = StringIO()
     console = importlib.import_module('plugins.signal-scout.missions.console').MissionConsole({}, stream=stream)
@@ -232,7 +253,7 @@ def test_MI_033_unavailable_feedback_and_multimodal_browser_result(reporting, na
         complete = reports.callback('tool_complete')
         for index, result in enumerate(malformed):
             complete(str(index), 'browser_scout', screenshot, result)
-        complete('image', 'browser_scout', screenshot, dispatch(screenshot))
+        complete('image', 'browser_scout', screenshot, dispatch_result(screenshot))
         assert reports.finish('completed')
     assert [line.rstrip() for line in stream.getvalue().splitlines() if line.startswith('Scout browser result')] == (
         ['Scout browser result unavailable.'] * len(malformed) + ['Scout browser result screenshot success.'])
@@ -243,7 +264,9 @@ def test_MI_033_unavailable_feedback_and_multimodal_browser_result(reporting, na
     ('skills_list', {}, {'success': True, 'skills': [{'name': 'private-guide'}]}),
     ('skill_view', {'name': 'private-guide'}, {'success': True, 'content': 'private-guide instructions'}),
 ])
-def test_MI_033_MI_045_skill_lookups_are_not_browser_results(reporting, tool_name, args, result):
+def test_MI_033_MI_045_skill_lookups_are_not_browser_results(
+    reporting: ModuleType, tool_name: str, args: JsonObject, result: JsonObject
+) -> None:
     stream = StringIO()
     console = importlib.import_module('plugins.signal-scout.missions.console').MissionConsole({}, stream=stream)
     with reporting.MissionReports('Rice.', settings(interval_seconds=30), console) as reports:
@@ -256,7 +279,7 @@ def test_MI_033_MI_045_skill_lookups_are_not_browser_results(reporting, tool_nam
     assert 'private-guide' not in stream.getvalue() + (reports.directory / 'report.json').read_text()
 
 
-def test_RP_034_RP_035_normal_page_conditions_not_technical_failures(reporting):
+def test_RP_034_RP_035_normal_page_conditions_not_technical_failures(reporting: ModuleType) -> None:
     console = Console()
     with reporting.MissionReports('Rice.', settings(interval_seconds=30), console) as reports:
         for identifier, message in [('404', '404 Not Found'), ('captcha', 'CAPTCHA')]:
@@ -269,7 +292,7 @@ def test_RP_034_RP_035_normal_page_conditions_not_technical_failures(reporting):
     assert 'None reported' in (reports.directory / 'report.md').read_text()
 
 
-def test_RP_030_RP_036_distinct_private_missions_and_handled_cancellation(reporting):
+def test_RP_030_RP_036_distinct_private_missions_and_handled_cancellation(reporting: ModuleType) -> None:
     first = reporting.MissionReports('First goal.', settings(interval_seconds=30), Console())
     with first:
         first.finish('completed', answer='Rice research complete.')
@@ -288,7 +311,7 @@ def test_RP_030_RP_036_distinct_private_missions_and_handled_cancellation(report
     assert b'References' not in original and b'http' not in original
 
 
-def test_RP_030_incomplete_without_explicit_reason_never_claims_completion(reporting):
+def test_RP_030_incomplete_without_explicit_reason_never_claims_completion(reporting: ModuleType) -> None:
     with reporting.MissionReports('Rice.', settings(interval_seconds=30), Console()) as reports:
         reports.finish('incomplete', answer='Partial finding.')
     saved = json.loads((reports.directory / 'report.json').read_text())
@@ -298,12 +321,14 @@ def test_RP_030_incomplete_without_explicit_reason_never_claims_completion(repor
     assert 'Research completed.' not in text
 
 
-def test_RP_036_storage_failure_logged_without_erasing_previous_report(reporting, monkeypatch, caplog):
+def test_RP_036_storage_failure_logged_without_erasing_previous_report(
+    reporting: ModuleType, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     console = Console()
     with reporting.MissionReports('Rice.', settings(), console) as reports:
         prior = wait_document(reports.directory / 'periodic/000001.json')
         original = reports._write
-        def write(name, value):
+        def write(name: str, value: object) -> None:
             if name == 'report.md':
                 raise OSError('Controlled unwritable final document.')
             original(name, value)
@@ -316,7 +341,9 @@ def test_RP_036_storage_failure_logged_without_erasing_previous_report(reporting
 
 
 @pytest.mark.parametrize('fault', ['browser', 'agent', 'cancel_browser', 'cancel_agent'])
-def test_RP_030_cleanup_failure_preserves_findings_and_terminal_failure(reporting, native_plugin, monkeypatch, fault):
+def test_RP_030_cleanup_failure_preserves_findings_and_terminal_failure(
+    reporting: ModuleType, native_plugin: ModuleType, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
     import hermes_cli.runtime_provider
     import run_agent
     from hermes_cli.plugins import get_plugin_manager
@@ -328,36 +355,39 @@ def test_RP_030_cleanup_failure_preserves_findings_and_terminal_failure(reportin
     mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
     config = yaml.safe_load((ROOT / 'docker/signal-scout/config.yaml').read_text())
     events = []
-    review = get_plugin_manager()._plugins['signal-scout'].module.research_context.review
+    plugin = get_plugin_manager()._plugins['signal-scout'].module
+    assert plugin is not None
+    review = plugin.research_context.review
     monkeypatch.setattr(review, 'review', lambda *_a, **_kw: review.Complete())
     class Browser:
-        def __enter__(self):
+        def __enter__(self) -> SimpleNamespace:
             return SimpleNamespace(session=lambda: FakeSession(), observe_selected_page=lambda _: {'url': None})
-        def __exit__(self, *_):
+        def __exit__(self, *_: object) -> None:
             if fault == 'cancel_browser':
                 raise KeyboardInterrupt
             if fault == 'browser':
                 raise RuntimeError('Controlled browser cleanup failure.')
     class Agent:
         session_id = 'cleanup-test'
-        def __init__(self, **_):
+        def __init__(self, **_: object) -> None:
             self._todo_store = TodoStore()
-        def run_conversation(self, *_args, **_kwargs):
+        def run_conversation(self, *_args: object, **_kwargs: object) -> JsonObject:
             events.append('inference')
             return {'completed': True, 'final_response': 'Known rice findings.'}
-        def close(self):
+        def close(self) -> None:
             if fault == 'cancel_agent':
                 raise KeyboardInterrupt
             if fault == 'agent':
                 raise RuntimeError('Controlled agent cleanup failure.')
-        def interrupt(self, **_):
+        def interrupt(self, **_: object) -> None:
             pass
     monkeypatch.setattr(owner, 'Browser', lambda _: Browser())
     monkeypatch.setattr(run_agent, 'AIAgent', Agent)
     monkeypatch.setattr(hermes_cli.runtime_provider, 'resolve_runtime_provider', lambda **_: {
         'api_mode': 'chat_completions', 'base_url': 'https://offline.test', 'api_key': 'offline'})
     console = Console()
-    console.step = console.status = lambda *_: None
+    monkeypatch.setattr(console, "step", lambda *_: None, raising=False)
+    monkeypatch.setattr(console, "status", lambda *_: None, raising=False)
     if fault.startswith('cancel_'):
         with pytest.raises(KeyboardInterrupt):
             runner.research(mission.MissionRequest('Research rice.'), config, console)
@@ -373,7 +403,9 @@ def test_RP_030_cleanup_failure_preserves_findings_and_terminal_failure(reportin
 
 @pytest.mark.parametrize('change', [{'interval_seconds': 0}, {'interval_seconds': True},
     {'page_timeout_seconds': float('nan')}, {'shutdown_timeout_seconds': 1}])
-def test_RP_033_invalid_reporting_settings_rejected(change):
+def test_RP_033_invalid_reporting_settings_rejected(
+    change: dict[str, bool] | dict[str, float] | dict[str, int],
+) -> None:
     module = importlib.import_module('plugins.signal-scout.scout_runtime.settings')
     config = yaml.safe_load((ROOT / 'docker/signal-scout/config.yaml').read_text())
     config['scout_reporting'].update(change)
@@ -381,7 +413,7 @@ def test_RP_033_invalid_reporting_settings_rejected(change):
         module.parse_settings(yaml.safe_dump(config))
 
 
-def test_RP_033_reporting_interval_configured_through_parser():
+def test_RP_033_reporting_interval_configured_through_parser() -> None:
     module = importlib.import_module('plugins.signal-scout.scout_runtime.settings')
     config = yaml.safe_load((ROOT / 'docker/signal-scout/config.yaml').read_text())
     config['scout_reporting']['interval_seconds'] = 0.125
@@ -390,13 +422,13 @@ def test_RP_033_reporting_interval_configured_through_parser():
 
 
 @pytest.mark.parametrize('contents', ['', 'null', '[]', '42', 'false'])
-def test_RP_033_non_mapping_yaml_root_has_canonical_settings_error(contents):
+def test_RP_033_non_mapping_yaml_root_has_canonical_settings_error(contents: str) -> None:
     module = importlib.import_module('plugins.signal-scout.scout_runtime.settings')
     with pytest.raises(ValueError, match='^Invalid Scout operating settings\\.$'):
         module.parse_settings(contents)
 
 
-def test_RP_038_final_report_separates_reviewer_advice_from_research_status(reporting):
+def test_RP_038_final_report_separates_reviewer_advice_from_research_status(reporting: ModuleType) -> None:
     console = Console()
     with reporting.MissionReports('Compare the routes.', settings(), console) as reports:
         reports.review('continue', 1, 2)

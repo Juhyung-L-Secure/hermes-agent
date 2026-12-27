@@ -1,18 +1,29 @@
+from __future__ import annotations
+
 import importlib
 import json
 import time
 import uuid
+from collections.abc import Iterator
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 import yaml
 
 from tests.signal_scout.support.stack import lifecycle
 
+if TYPE_CHECKING:
+    from browser_run import BrowserRun, ContainerInfo
+
+    from tests.signal_scout.support.model import JsonObject
+    from tests.signal_scout.support.stack import ScoutStack
+
 settings = importlib.import_module('plugins.signal-scout.scout_runtime.settings')
 
 
 @pytest.fixture
-def runtime_logs(scout_stack, tmp_path):
+def runtime_logs(scout_stack: ScoutStack, tmp_path: Path) -> Iterator[Path]:
     owner = uuid.uuid4().hex
     volume = 'scout-config-logs-' + owner
     override = tmp_path / 'logs.yaml'
@@ -32,11 +43,17 @@ def runtime_logs(scout_stack, tmp_path):
             lifecycle.checked(['docker', 'volume', 'rm', identifier])
 
 
-def consumers(stack, run, config, *, native=True):
+def helper(run: BrowserRun, service: str) -> ContainerInfo:
+    info = run.inspect_helper(service)
+    assert info is not None
+    return info
+
+
+def consumers(stack: ScoutStack, run: BrowserRun, config: JsonObject, *, native: bool = True) -> dict[str, str]:
     expected = config
     helpers = {}
     for service in ('proxy', 'firewall'):
-        info = run.inspect_helper(service)
+        info = helper(run, service)
         helpers[service] = info['Id']
     code = r'''
 import errno, importlib, json, os
@@ -86,6 +103,7 @@ print('all-consumers-fixed-and-readonly')
         binds = [m for m in mounts if m['Type'] == 'bind']
         expected_binds={'/opt/scout/config.yaml':str(run._slot_path())}
         if service=='browser' and config['browser']['mode']=='headed':
+            assert run._config_override is not None
             expected_binds[str(lifecycle.wayland.SOCKET)]=json.loads(run._config_override.read_text())['services']['browser']['volumes'][0]['source']
         assert {m['Destination']:m['Source'] for m in binds}==expected_binds
         assert all(m['RW'] is False for m in binds)
@@ -96,10 +114,12 @@ print('all-consumers-fixed-and-readonly')
     return helpers
 
 
-def test_BT_006_selected_file_reaches_real_browser_without_build(scout_stack, tmp_path, runtime_logs, monkeypatch):
+def test_BT_006_selected_file_reaches_real_browser_without_build(
+    scout_stack: ScoutStack, tmp_path: Path, runtime_logs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     real_checked = lifecycle.checked
 
-    def checked(command, **kwargs):
+    def checked(command: list[str], **kwargs: object) -> str:
         assert 'build' not in command and '--build' not in command, 'Config-only run invoked image build'
         return real_checked(command, **kwargs)
 
@@ -137,14 +157,15 @@ def test_BT_006_selected_file_reaches_real_browser_without_build(scout_stack, tm
         consumers(scout_stack, run, config, native=False)
         backing = run._slot_path()
         override = run._config_override
+    assert override is not None
     assert backing.is_file() and not override.exists()
     for service, identifier in first_helpers.items():
         lifecycle.checked(['docker', 'restart', identifier])
         deadline = time.monotonic() + 30
-        while run.inspect_helper(service)['State']['Health']['Status'] != 'healthy':
+        while helper(run, service)['State']['Health']['Status'] != 'healthy':
             assert time.monotonic() < deadline
             time.sleep(.1)
-        assert run.inspect_helper(service)['State']['Health']['Status'] == 'healthy'
+        assert helper(run, service)['State']['Health']['Status'] == 'healthy'
     with scout_stack.browser_run(compose_files=files, config_path=path, restore_helpers=True) as second:
         assert second.config == later
         next_helpers = consumers(scout_stack, second, later)
@@ -155,24 +176,26 @@ def test_BT_006_selected_file_reaches_real_browser_without_build(scout_stack, tm
 
 
 @pytest.mark.parametrize('state', ['proxy-stopped', 'firewall-stopped', 'proxy-absent'])
-def test_BT_006_actual_mixed_or_absent_helper_state_restores(scout_stack, state):
+def test_BT_006_actual_mixed_or_absent_helper_state_restores(scout_stack: ScoutStack, state: str) -> None:
     service = state.split('-')[0]
     original = scout_stack.browser_run()
-    info = original.inspect_helper(service)
+    info = helper(original, service)
     lifecycle.checked(['docker', 'stop', '-t', '5', info['Id']])
     if state.endswith('absent'):
         lifecycle.checked(['docker', 'rm', info['Id']])
     try:
         with scout_stack.browser_run(restore_helpers=True) as run:
-            assert all(run.inspect_helper(name)['State']['Running'] for name in ('proxy', 'firewall'))
-        assert original.inspect_helper(service)['State']['Running'] is False
+            assert all(helper(run, name)['State']['Running'] for name in ('proxy', 'firewall'))
+        assert helper(original, service)['State']['Running'] is False
         other = 'firewall' if service == 'proxy' else 'proxy'
-        assert original.inspect_helper(other)['State']['Running'] is True
+        assert helper(original, other)['State']['Running'] is True
     finally:
         scout_stack.compose('up', '-d', '--wait', '--no-build', '--pull', 'never', '--force-recreate', 'proxy', 'firewall')
 
 
-def test_BT_006_SR_012_headed_display_and_configuration_are_fixed(scout_stack, tmp_path, native_display, monkeypatch):
+def test_BT_006_SR_012_headed_display_and_configuration_are_fixed(
+    scout_stack: ScoutStack, tmp_path: Path, native_display: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     config=settings.load_settings(scout_stack.browser_config_path)
     config['browser']['mode']='headed'
     path=tmp_path/'native.yaml'

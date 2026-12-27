@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from ._errors import ControlUnavailable
 
 
-def validate_endpoint(endpoint, host, port):
+def validate_endpoint(endpoint: str, host: str, port: int) -> str:
     """Require the exact numeric host/port and a Chromium browser UUID path."""
     try:
         parsed = urlsplit(endpoint)
@@ -20,7 +20,7 @@ def validate_endpoint(endpoint, host, port):
         raise ValueError("Unexpected browser control endpoint.") from None
 
 
-def discover(host, port, timeout):
+def discover(host: str, port: int, timeout: float) -> str:
     """Fetch one bounded response directly; reject redirects and bad URLs."""
     connection = http.client.HTTPConnection(host, port, timeout=timeout)
     try:

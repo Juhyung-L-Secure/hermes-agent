@@ -1,3 +1,4 @@
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -5,21 +6,41 @@ import logging
 import sys
 import threading
 import time
+from types import TracebackType
+from typing import TYPE_CHECKING, Protocol, TypeVar, cast, overload
+
+if TYPE_CHECKING:
+    from ..reporting import MissionReports
+    from .hermes import ModelRequest, NativeAgent, PluginContext
+    from .mission import MissionControl
 
 
 logger = logging.getLogger(__name__)
+_Response = TypeVar('_Response')
+_Decision = TypeVar('_Decision')
+AttemptKey = tuple[str, str, int]
+
+
+class _Prepare(Protocol):
+    def __call__(self, request: "ModelRequest", **context: object) -> "ModelRequest | None": ...
+
+
+class _Observe(Protocol):
+    def __call__(
+        self, request: "ModelRequest", *, api_request_id: str, collect: bool,
+    ) -> "ModelRequest | None": ...
 
 
 @dataclass(eq=False)
 class _Binding:
-    agent: object
+    agent: "NativeAgent"
     max_attempts: int
-    control: object = None
-    prepare: object = None
-    reports: object = None
-    observe: object = None
+    control: "MissionControl | None" = None
+    prepare: _Prepare | None = None
+    reports: "MissionReports | None" = None
+    observe: _Observe | None = None
     attempts: dict[str, int] = field(default_factory=dict)
-    dispatched: set = field(default_factory=set)
+    dispatched: set[AttemptKey] = field(default_factory=set)
     stopped: bool = False
 
 
@@ -29,16 +50,35 @@ class _Attempt:
     session_id: str
     api_request_id: str
     number: int
-    exc_info: tuple | None = None
+    exc_info: tuple[type[BaseException], BaseException, TracebackType | None] | tuple[None, None, None] | None = None
 
 
-_binding = None
+_binding: _Binding | None = None
 _binding_lock = threading.Lock()
-_request_attempt = ContextVar('scout_model_request_attempt', default=None)
+_request_attempt: ContextVar[_Attempt | None] = ContextVar('scout_model_request_attempt', default=None)
+
+
+@overload
+@contextmanager
+def bind_model_requests(
+    agent: "NativeAgent", *, max_attempts: int, control: "MissionControl | None" = None,
+    prepare: _Prepare | None = None, reports: "MissionReports | None" = None, observe: None = None,
+) -> Generator[None, None, None]: ...
+
+
+@overload
+@contextmanager
+def bind_model_requests(
+    agent: "NativeAgent", *, max_attempts: int, control: "MissionControl",
+    prepare: _Prepare | None = None, reports: "MissionReports | None" = None, observe: _Observe | None = None,
+) -> Generator[None, None, None]: ...
 
 
 @contextmanager
-def bind_model_requests(agent, *, max_attempts, control=None, prepare=None, reports=None, observe=None):
+def bind_model_requests(
+    agent: "NativeAgent", *, max_attempts: int, control: "MissionControl | None" = None,
+    prepare: _Prepare | None = None, reports: "MissionReports | None" = None, observe: _Observe | None = None,
+) -> Generator[None, None, None]:
     global _binding
     binding = _Binding(agent, max_attempts, control, prepare, reports, observe)
     with _binding_lock:
@@ -56,7 +96,10 @@ def bind_model_requests(agent, *, max_attempts, control=None, prepare=None, repo
             _request_attempt.set(None)
 
 
-def _execute(*, request, next_call, session_id='', api_request_id='', **context):
+def _execute(
+    *, request: "ModelRequest", next_call: "Callable[[ModelRequest], _Response]",
+    session_id: str = '', api_request_id: str = '', **context: object,
+) -> _Response | None:
     _request_attempt.set(None)
     with _binding_lock:
         binding = _binding
@@ -70,24 +113,26 @@ def _execute(*, request, next_call, session_id='', api_request_id='', **context)
         return next_call(request)
     _request_attempt.set(attempt)
     if binding.prepare is not None:
-        request = binding.prepare(request, session_id=session_id,
-                                  api_request_id=api_request_id, **context)
-        if request is None:
+        prepared = binding.prepare(request, session_id=session_id, api_request_id=api_request_id, **context)
+        if prepared is None:
             return None
-    if binding.control is not None and not binding.control.before_model_request(api_request_id):
+        request = prepared
+    control = binding.control
+    if control is not None and not control.before_model_request(api_request_id):
         binding.agent.interrupt(hard_cancel=True)
         return None
     if binding.observe is not None:
-        request = binding.observe(request, api_request_id=api_request_id,
-                                  collect=binding.control.mode == 'research')
-        if request is None:
+        control = cast("MissionControl", control)
+        observed = binding.observe(request, api_request_id=api_request_id, collect=control.mode == 'research')
+        if observed is None:
             return None
-        if not binding.control.before_model_request(api_request_id, reclassify=True):
+        request = observed
+        if not control.before_model_request(api_request_id, reclassify=True):
             binding.agent.interrupt(hard_cancel=True)
             return None
     key = (session_id, api_request_id, number)
 
-    def dispatch():
+    def dispatch() -> _Response:
         with _binding_lock:
             binding.dispatched.add(key)
         if binding.reports is not None:
@@ -100,13 +145,13 @@ def _execute(*, request, next_call, session_id='', api_request_id='', **context)
             raise
 
     try:
-        if binding.control is not None and binding.control.mode == 'report_only':
+        if control is not None and control.mode == 'report_only':
             from agent.deadline import run_bounded_sync
 
-            def expire():
-                binding.control.expire_report()
+            def expire() -> None:
+                control.expire_report()
                 binding.agent.interrupt(hard_cancel=True)
-            remaining = binding.control.remaining_report_seconds()
+            remaining = control.remaining_report_seconds()
             if remaining <= 0:
                 expire()
                 return None
@@ -119,7 +164,9 @@ def _execute(*, request, next_call, session_id='', api_request_id='', **context)
         raise
 
 
-def _on_error(*, session_id='', api_request_id='', retryable=None, **_):
+def _on_error(
+    *, session_id: str = '', api_request_id: str = '', retryable: bool | None = None, **_: object,
+) -> None:
     _report_response(session_id, api_request_id, 'failed')
     attempt = _request_attempt.get()
     _request_attempt.set(None)
@@ -139,7 +186,7 @@ def _on_error(*, session_id='', api_request_id='', retryable=None, **_):
                      session_id, api_request_id, attempt.number, exc_info=attempt.exc_info)
 
 
-def _report_response(session_id, request_id, state, usage=None):
+def _report_response(session_id: str, request_id: str, state: str, usage: object = None) -> None:
     attempt = _request_attempt.get()
     with _binding_lock:
         binding = _binding
@@ -154,11 +201,11 @@ def _report_response(session_id, request_id, state, usage=None):
                     binding.control.goals.received()
 
 
-def _on_response(*, session_id='', api_request_id='', usage=None, **_):
+def _on_response(*, session_id: str = '', api_request_id: str = '', usage: object = None, **_: object) -> None:
     _report_response(session_id, api_request_id, 'completed', usage)
 
 
-def register(ctx):
+def register(ctx: "PluginContext") -> None:
     ctx.register_middleware('llm_execution', _execute)
     ctx.register_hook('api_request_error', _on_error)
     ctx.register_hook('post_api_request', _on_response)
@@ -167,14 +214,16 @@ def register(ctx):
 class ReviewFailure(ValueError):
     """Only fixed categories may reach logs and reports. The provider can echo page data."""
 
-    def __init__(self, category, *, retryable=False, delay=None):
+    def __init__(self, category: str, *, retryable: bool = False, delay: float | None = None) -> None:
         super().__init__(category)
         self.category = category
         self.retryable = retryable
         self.delay = delay
 
 
-def _review_call(agent, control, request, remaining):
+def _review_call(
+    agent: "NativeAgent", control: "MissionControl", request: "ModelRequest", remaining: float,
+) -> object:
     from agent.deadline import run_bounded_sync
     from agent.error_classifier import classify_api_error
     from agent.retry_utils import parse_retry_after_seconds
@@ -194,7 +243,10 @@ def _review_call(agent, control, request, remaining):
     return result.value
 
 
-def review_response(agent, control, reports, request, request_id, max_attempts, *, decode):
+def review_response(
+    agent: "NativeAgent", control: "MissionControl", reports: "MissionReports | None", request: "ModelRequest",
+    request_id: str, max_attempts: int, *, decode: Callable[[object], _Decision],
+) -> _Decision | None:
     """Run one tool-free review. Provider and decision failures spend the same attempts."""
     from agent.retry_utils import jittered_backoff
 

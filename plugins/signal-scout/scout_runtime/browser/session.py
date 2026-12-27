@@ -1,23 +1,46 @@
 import base64
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 import itertools
 import json
 import logging
 import time
+from typing import TYPE_CHECKING, Literal, NotRequired, Protocol, TypedDict, TypeVar, cast, overload
 
 from websockets.exceptions import ConnectionClosed
 
 from hermes_sdk.providers import interrupted
 
 from ..actions import VISION_ACTIONS
-from . import mouse
-from ._cdp import EVIDENCE_WORLD, _CDP, _DocumentKey, _NavigationOutcome, _ObservedEffect, _Page, _ProtocolError
+from . import cdp_types, mouse, results
+from ._cdp import (
+    EVIDENCE_WORLD, _CDP, _DocumentKey, _NavigationOutcome, _ObservedEffect, _Page, _ProtocolError,
+)
 from ._errors import ActionRejected, BrowserFailure, _RequiredFrameUnavailable, RequestRevoked, OwnershipFailure, ControlUnavailable
-from ._geometry import _clip, _project
-from .observation import enroll
+from ._geometry import Point, _clip, _project
+from .observation import PageObservation, _Cursor, enroll
 from .request import _FormatRejected, copy_request
 from .facts import Intent, RendererCheck, RendererState
 from .triage import BrowserUse
+
+
+if TYPE_CHECKING:
+    from ..mission import MissionControl
+    from .lifetime import BrowserRequests, RequestAuthority, _RequestBrowser
+    from .owner import Browser
+
+
+_T = TypeVar("_T")
+
+
+class _Invoke(Protocol):
+    def __call__(self, operation: Callable[[], _T], *, phase_name: str = "execution") -> _T: ...
+
+
+class _PreparedRequest(TypedDict):
+    action: str
+    args: dict[str, str] | mouse.Gesture
+    activity: NotRequired[str]
 
 
 logger = logging.getLogger(__name__)
@@ -56,7 +79,7 @@ class _FrameScan:
     frames: dict[str, _Frame]
     omitted: tuple[_FrameOmission, ...] = ()
 
-    def exclude(self, frame, target=None, parent=None):
+    def exclude(self, frame: str | None, target: str | None = None, parent: str | None = None) -> None:
         unavailable = {frame} if frame is not None else set()
         while True:
             descendants = {key for key, value in self.frames.items() if value.parent in unavailable}
@@ -69,8 +92,8 @@ class _FrameScan:
         if not any(item.frame == frame and (frame is not None or item.target == target) for item in self.omitted):
             self.omitted += (omission,)
 
-    def summary(self):
-        result = {"complete": not self.omitted,
+    def summary(self) -> results._Inspection:
+        result: results._Inspection = {"complete": not self.omitted,
                   "omitted_branches": sum(item.frame is not None for item in self.omitted)}
         unresolved = sum(item.frame is None for item in self.omitted)
         if unresolved:
@@ -79,7 +102,7 @@ class _FrameScan:
             result["reason"] = "frame_unavailable"
         return result
 
-    def describe(self, text):
+    def describe(self, text: str) -> str:
         if self.omitted:
             counts = self.summary()
             parts = []
@@ -100,7 +123,7 @@ class _HiddenPoint(ActionRejected):
     pass
 
 
-def _native_labels(name):
+def _native_labels(name: cdp_types.AXValue) -> Iterator[int]:
     for source in name.get("sources", ()):
         if source.get("nativeSource") not in {"labelfor", "labelwrapped"} or source.get("superseded"):
             continue
@@ -110,7 +133,7 @@ def _native_labels(name):
                 yield node
 
 
-def _checked_state(node):
+def _checked_state(node: cdp_types.AXNode) -> str:
     for prop in node.get("properties") or ():
         match prop:
             case {"name": "checked", "value": {"value": "true" | "false" | "mixed" as state}}:
@@ -118,7 +141,7 @@ def _checked_state(node):
     return ""
 
 
-def _key_params(value):
+def _key_params(value: str) -> dict[str, str | int]:
     parts, modifiers, remaining = value.split("+"), 0, []
     for part in parts:
         bit = {"alt": 1, "control": 2, "ctrl": 2, "meta": 4, "cmd": 4,
@@ -169,43 +192,62 @@ def _key_params(value):
 class BrowserSession:
     """Own browser actions, selected page, original refs and private CDP."""
 
-    def __init__(self, browser):
+    def __init__(self, browser: "Browser | _RequestBrowser") -> None:
         self._browser = browser
-        self._cdp = None
-        self._refs = {}
+        self._cdp: _CDP | None = None
+        self._refs: dict[str, _Binding] = {}
         self._ref_numbers = itertools.count(1)
-        self._authority = None
-        self._requests = None
-        self._selected = None
+        self._authority: RequestAuthority | None = None
+        self._requests: BrowserRequests | None = None
+        self._selected: str | None = None
         self._terminal = False
         self._fatal_reason = "Browser gate is closed."
-        self._page_cursor = None
+        self._page_cursor: _Cursor | None = None
         self._view: mouse.View | None = None
 
 
-    def _request_owner(self):
+    @property
+    def _target(self) -> str:
+        return cast(str, self._selected)
+
+    @property
+    def _active_authority(self) -> "RequestAuthority":
+        return cast("RequestAuthority", self._authority)
+
+    @property
+    def _transport(self) -> _CDP:
+        return cast(_CDP, self._cdp)
+
+    @property
+    def _owner(self) -> "Browser":
+        return cast("Browser", self._browser)
+
+    def _request_owner(self) -> "BrowserRequests":
         from .lifetime import BrowserRequests
 
         if self._requests is None:
             self._requests = BrowserRequests(self)
         return self._requests
 
-    def watch_crashes(self, control, on_terminal):
+    def watch_crashes(self, control: "MissionControl",
+                      on_terminal: "Callable[[RequestAuthority | None], object]") -> None:
         from .crashes import CrashMonitor
 
         owner = self._request_owner()
         owner.monitor = CrashMonitor(owner, control, on_terminal)
         owner.monitor.start()
 
-    def request(self, proposal, *, call_id='', on_terminal=None):
-        return self._request_owner().dispatch(proposal, call_id=call_id, on_terminal=on_terminal)
+    def request(self, proposal: object, *, call_id: str = '',
+                on_terminal: "Callable[[RequestAuthority | None], object] | None" = None) -> results.BrowserResult:
+        result = self._request_owner().dispatch(proposal, call_id=call_id, on_terminal=on_terminal)
+        return cast(results.BrowserResult, result)
 
-    def take_page_observation(self):
-        from .observation import PAGE_OBSERVATION, PageObservation, UNAVAILABLE
+    def take_page_observation(self) -> PageObservation | None:
+        from .observation import PAGE_OBSERVATION, UNAVAILABLE
 
         if self._terminal:
             return None
-        result = self._request_owner().dispatch(PAGE_OBSERVATION)
+        result = cast(results.BrowserResult, self._request_owner().dispatch(PAGE_OBSERVATION))
         page = (result['data'].get('page_observation') if result['status'] == 'success'
                 else PageObservation(note=UNAVAILABLE, failure=result))
         notice = result['data'].get('crash_notice')
@@ -215,15 +257,15 @@ class BrowserSession:
         return page
 
 
-    def abandon(self, parent_tid, reason):
+    def abandon(self, parent_tid: int, reason: str) -> None:
         if self._requests is not None:
             self._requests.abandon(parent_tid=parent_tid)
 
-    def containment_failed(self):
+    def containment_failed(self) -> bool:
         return self._requests is not None and self._requests.containment_failed()
 
 
-    def _bind(self, target_id):
+    def _bind(self, target_id: str | None) -> None:
         browser = self._browser
         if target_id is None:
             target_id = self._tabs()[0]["target_id"]
@@ -239,7 +281,7 @@ class BrowserSession:
             raise ValueError("Invalid trusted browser gate binding.")
 
 
-    def _live(self):
+    def _live(self) -> None:
         if self._authority is not None:
             self._authority.check()
         if self._terminal:
@@ -251,24 +293,25 @@ class BrowserSession:
 
 
     @staticmethod
-    def _result(status, reason=None, *, started=False, data=None):
+    def _result(status: results.BrowserStatus, reason: str | None = None, *, started: bool = False,
+                data: results.BrowserData | None = None) -> results.BrowserResult:
         return {"status": status, "reason": reason, "execution_started": started,
                 "data": {} if data is None else data}
 
 
-    def _fatal(self, reason, started):
+    def _fatal(self, reason: str, started: bool) -> results.BrowserResult:
         if not self._terminal:
             self._terminal = True
             self._fatal_reason = reason
             if self._authority is None:
                 try:
-                    self._browser.close()
+                    self._owner.close()
                 except Exception:
                     pass
         return self._result("fatal", self._fatal_reason, started=started)
 
 
-    def close(self):
+    def close(self) -> None:
         """Revoke this binding before closing its Browser.
 
         Trusted adapter uses this at scope exit. Host BrowserRun remains owner
@@ -278,12 +321,12 @@ class BrowserSession:
             self._terminal = True
             if self._authority is None:
                 try:
-                    self._browser.close()
+                    self._owner.close()
                 except Exception:
                     raise RuntimeError("Browser gate cleanup failed.") from None
 
 
-    def _type_target(self, binding, frames):
+    def _type_target(self, binding: _Binding, frames: Mapping[str, _Frame]) -> tuple[_Frame, str]:
         frame, obj = self._resolve(binding, frames)
         editable = self._call(frame, obj, """function() {
             return this.isConnected && !this.matches(':disabled') && !this.readOnly &&
@@ -297,19 +340,20 @@ class BrowserSession:
         return frame, obj
 
 
-    def _observe_effect(self, action, origin, effect, invoke, *, prepare=None):
+    def _observe_effect(self, action: str, origin: str | _DocumentKey, effect: Callable[[], object],
+                        invoke: _Invoke, *, prepare: Callable[[], None] | None = None) -> _ObservedEffect:
         explicit = action == "navigate"
-        session = origin if explicit else origin.session
-        def enable_lifecycle():
+        session = origin if isinstance(origin, str) else origin.session
+        def enable_lifecycle() -> None:
             self._command("Page.enable", session=session)
             self._command("Page.setLifecycleEventsEnabled", {"enabled": True}, session)
         if not explicit:
             enable_lifecycle()
         if prepare is not None:
             prepare()
-        connection = self._cdp
+        connection = self._transport
         return invoke(lambda: connection.observe(effect, origin,
-            lambda: invoke(lambda: self._document_key(self._frames(self._selected, root_only=True).frames),
+            lambda: invoke(lambda: self._document_key(self._frames(self._target, root_only=True).frames),
                            phase_name="observation"),
             lambda: invoke(lambda: self._navigation_page(connection), phase_name="observation"),
             after_ack=(lambda: invoke(enable_lifecycle, phase_name="observation")) if explicit else None,
@@ -317,42 +361,52 @@ class BrowserSession:
             authority=self._authority))
 
 
-    def _navigation_page(self, connection):
+    def _navigation_page(self, connection: _CDP | None) -> _Page:
         self._live()
         if connection is None or self._cdp is not connection:
             raise OwnershipFailure("Browser control connection changed unexpectedly.")
         self._browser.verify_control()
-        page = self._page(self._selected)
+        page = self._page(self._target)
         self._live()
         if self._cdp is not connection:
             raise OwnershipFailure("Browser control connection changed unexpectedly.")
         return page
 
 
-    def _effect_data(self, result, action, args, *, completed):
+    def _effect_data(self, result: _ObservedEffect, action: str, args: dict[str, str] | mouse.Gesture, *,
+                     completed: bool) -> results.BrowserData:
         page = result.page
-        data = {"snapshot": page.snapshot, "target_id": self._selected,
+        data: results.BrowserData = {"snapshot": page.snapshot, "target_id": self._target,
             "observation": {"url": page.url, "ready_state": page.ready_state,
                 "document_relation": result.document_relation,
                 "state": result.outcome.value, "commands_acknowledged": True,
                 "action_completed": completed,
                 "timeout_seconds": result.timeout, "elapsed_seconds": round(result.elapsed, 3)}}
         if action == "navigate":
-            data["requested_url"] = args["url"]
+            data["requested_url"] = cast(dict[str, str], args)["url"]
         return data
 
 
-    def _execute(self, action, args, invoke):
+    @overload
+    def _execute(self, action: Literal["close"], args: dict[str, str],
+                 invoke: _Invoke) -> results.BrowserData: ...
+
+    @overload
+    def _execute(self, action: str, args: dict[str, str],
+                 invoke: _Invoke) -> results.BrowserData | _ObservedEffect: ...
+
+    def _execute(self, action: str, args: dict[str, str],
+                 invoke: _Invoke) -> results.BrowserData | _ObservedEffect:
         if action == "list_tabs":
             return {"tabs": invoke(self._tabs)}
         if action == "close":
             invoke(self.close)
             return {"closed": True}
-        tab = args["target_id"] if action == "switch_tab" else self._selected
+        tab = args["target_id"] if action == "switch_tab" else self._target
         if action == 'reload':
             target = self._session(tab)
             invoke(lambda: self._command('Page.reload', {}, target))
-            self._authority.action_acknowledged = True
+            self._active_authority.action_acknowledged = True
             return {'snapshot': invoke(lambda: self._inspect_snapshot(tab), phase_name='observation'),
                     'target_id': tab}
         if action == "navigate":
@@ -380,15 +434,15 @@ class BrowserSession:
             raise ActionRejected("Exact browser keyboard focus changed.")
         command = lambda method, params: invoke(lambda: self._command(method, params, root.session))
         if action == "click":
-            x, y = point
-            def click():
+            x, y = cast(Point, point)
+            def click() -> None:
                 for kind, buttons in (("mousePressed", 1), ("mouseReleased", 0)):
                     self._live()
                     self._command("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y,
                         "button": "left", "buttons": buttons, "clickCount": 1}, root.session)
             return self._observe_effect(action, self._document_key(frames), click, invoke)
         elif action == "type":
-            frame, obj = self._type_target(binding, frames)
+            frame, obj = self._type_target(cast(_Binding, binding), frames)
             try:
                 invoke(lambda: self._call(frame, obj, "function() { this.focus(); }", intent=Intent.MUTATE))
                 if self._focus(tab, frames)[0] != binding:
@@ -401,12 +455,12 @@ class BrowserSession:
                 if self._focus(tab, frames)[0] != binding:
                     raise BrowserFailure("Exact browser typing focus changed.")
                 command("Input.insertText", {"text": args["text"]})
-                self._authority.action_acknowledged = True
+                self._active_authority.action_acknowledged = True
             finally:
                 self._command("Runtime.releaseObject", {"objectId": obj}, frame.session)
         elif action == "keypress":
             params = _key_params(args["key"])
-            def keypress():
+            def keypress() -> None:
                 self._live()
                 self._command("Input.dispatchKeyEvent", {"type": "keyDown", **params}, root.session)
                 self._live()
@@ -431,7 +485,7 @@ class BrowserSession:
         elif action == "screenshot":
             screenshot = invoke(lambda: self._capture(root, self._document_key(frames)))
             return {"screenshot": {"bytes": screenshot, "mime_type": "image/png"}, "target_id": tab,
-                    "viewport": self._view.public(),
+                    "viewport": cast(mouse.View, self._view).public(),
                     **({"inspection": scan.summary()} if scan.omitted else {})}
         elif action == "get_images":
             images = invoke(lambda: self._evaluate(root, """[...document.images].map(img => ({
@@ -441,17 +495,17 @@ class BrowserSession:
                     **({"inspection": scan.summary()} if scan.omitted else {})}
         else:
             raise BrowserFailure("Browser action execution unavailable.")
-        self._authority.action_acknowledged = True
-        return {"snapshot": invoke(lambda: self._inspect_snapshot(self._selected), phase_name="observation"),
-                "target_id": self._selected}
+        self._active_authority.action_acknowledged = True
+        return {"snapshot": invoke(lambda: self._inspect_snapshot(self._target), phase_name="observation"),
+                "target_id": self._target}
 
 
-    def _prepare(self, request):
+    def _prepare(self, request: object) -> tuple[_PreparedRequest, None] | tuple[None, results.BrowserResult]:
         try:
             self._live()
             prepared = copy_request(request, self._permissions)
-            prepared['args'] = mouse.prepare(self._view, prepared['action'], prepared['args'])
-            return prepared, None
+            args = mouse.prepare(self._view, prepared['action'], prepared['args'])
+            return {**prepared, 'args': args}, None
         except _FormatRejected as error:
             return None, self._result('rejected', str(error), data={'error': {
                 'kind': 'request_format', 'code': error.rule.code, 'field': error.rule.field}})
@@ -460,14 +514,16 @@ class BrowserSession:
         except _Stopped as error:
             return None, self._fatal(str(error), False)
 
-    def _perform(self, action, args, invoke):
+    def _perform(self, action: str, args: dict[str, str] | mouse.Gesture,
+                 invoke: _Invoke) -> results.BrowserData | _ObservedEffect:
         data = (args.perform(self, action, invoke) if isinstance(args, mouse.Gesture)
                 else self._execute(action, args, invoke))
-        if self._view is not None and self._view.held is not None and action != 'screenshot':
-            invoke(lambda: self._view.verify(self), phase_name='observation')
+        view = self._view
+        if view is not None and view.held is not None and action != 'screenshot':
+            invoke(lambda: view.verify(self), phase_name='observation')
         return data
 
-    def _rejection(self, action, error):
+    def _rejection(self, action: str, error: ActionRejected) -> results.BrowserResult:
         if isinstance(error, mouse.PointUnavailable):
             return self._result('rejected', str(error), data={'error': {'kind': 'point_unavailable'}})
         if action in VISION_ACTIONS:
@@ -478,7 +534,7 @@ class BrowserSession:
         return self._result("rejected", "Browser context changed.")
 
 
-    def dispatch(self, request):
+    def dispatch(self, request: object) -> results.BrowserResult:
         from .lifetime import RequestAuthority
 
         previous = self._authority
@@ -494,14 +550,14 @@ class BrowserSession:
             self._authority = RequestAuthority('direct-session')
         try:
             try:
-                request, rejected = self._prepare(request)
-                result = rejected if rejected is not None else self._dispatch(request)
+                prepared = self._prepare(request)
+                result = prepared[1] if prepared[1] is not None else self._dispatch(prepared[0])
             except RequestRevoked:
-                result = self._fatal('Browser action interrupted.', self._authority.started)
+                result = self._fatal('Browser action interrupted.', self._active_authority.started)
             if previous is None and self._terminal and not was_terminal:
-                self._authority.phase = 'cleanup'
+                self._active_authority.phase = 'cleanup'
                 try:
-                    self._browser.close()
+                    self._owner.close()
                 except Exception:
                     logger.exception('Browser direct owner cleanup failed')
                     failure = self._failure('unknown', 'cleanup', result['execution_started'], capture=False)
@@ -511,34 +567,35 @@ class BrowserSession:
                     result = failure
             return result
         finally:
-            if previous is None and self._view is not None and self._authority.facts().mutations:
+            if previous is None and self._view is not None and self._active_authority.facts().mutations:
                 self._view = None
             self._authority = previous
 
 
-    def _dispatch(self, request):
+    def _dispatch(self, request: _PreparedRequest) -> results.BrowserResult:
         started, action, phase, began = False, "unknown", "preparation", time.monotonic()
-        self._authority.action_acknowledged = False
-        def invoke(operation, *, phase_name="execution"):
+        self._active_authority.action_acknowledged = False
+        def invoke(operation: Callable[[], _T], *, phase_name: str = "execution") -> _T:
             nonlocal started, phase
             if self._permissions.get(action, "blocked") == "blocked":
                 raise ActionRejected("Browser action is blocked.")
             phase = phase_name
-            self._authority.phase = phase
+            self._active_authority.phase = phase
             self._live()
             if self._cdp is not connection:
                 raise OwnershipFailure("Browser control connection changed unexpectedly.")
             started = True
-            self._authority.started = True
+            self._active_authority.started = True
             return operation()
-        def diagnostic(*, failure=None):
+        def diagnostic(*, failure: str | None = None) -> None:
             try:
                 logger.error("Browser action failed action=%s phase=%s elapsed_ms=%d failure=%s",
                     action, phase, int((time.monotonic() - began) * 1000), failure,
                     exc_info=True if failure is None else None)
             except Exception:
                 pass
-        def incomplete(reason="Browser navigation recovery was not performed."):
+        def incomplete(loading_error: _ObservedEffect,
+                       reason: str = "Browser navigation recovery was not performed.") -> results.BrowserResult:
             nonlocal phase
             phase = "observation"
             page = self._navigation_page(connection)
@@ -551,16 +608,17 @@ class BrowserSession:
             action = request["action"]
             connection = self._cdp
             if action == 'close':
-                data = self._execute(action, request['args'], invoke)
+                data = self._execute(action, cast(dict[str, str], request['args']), invoke)
                 return self._result('success', started=started, data=data)
             if self._cdp is None:
                 self._connect()
             connection = self._cdp
             loading_error = None
             attempts = 1 + self._navigation_retries if action == "navigate" else 1
-            for attempt in range(attempts):
+            attempt = 0
+            while True:
                 phase = "preparation"
-                self._authority.phase = phase
+                self._active_authority.phase = phase
                 try:
                     args = request["args"]
                     self._browser.verify_control()
@@ -571,7 +629,7 @@ class BrowserSession:
                 except (ActionRejected, _ProtocolError) as error:
                     if (loading_error is not None and phase == "preparation"
                             and (isinstance(error, ActionRejected) or error.stale)):
-                        return incomplete()
+                        return incomplete(loading_error)
                     raise
                 if isinstance(data, _ObservedEffect):
                     outcome = data.outcome
@@ -579,6 +637,7 @@ class BrowserSession:
                     if outcome is _NavigationOutcome.LOADING_ERROR:
                         if action == "navigate" and attempt + 1 < attempts:
                             loading_error = data
+                            attempt += 1
                             continue
                         reason = "Browser navigation reported a loading error."
                     elif outcome is _NavigationOutcome.OBSERVATION_TIMEOUT:
@@ -631,25 +690,26 @@ class BrowserSession:
             return self._failure("unknown", phase, started, capture=False)
 
 
-    def _failure(self, kind, phase, started, *, capture=True):
+    def _failure(self, kind: str, phase: str, started: bool, *,
+                 capture: bool = True) -> results.BrowserResult:
         connection = self._cdp
-        facts = self._authority.failure(kind)
-        data = {'failure': {'kind': kind, **facts.public(), 'phase': phase},
+        facts = self._active_authority.failure(kind)
+        data: results.BrowserData = {'failure': {'kind': kind, **facts.public(), 'phase': phase},
                 'capture': {'state': 'unavailable'}}
-        if capture and connection is not None and self._selected not in self._authority.renderer_issues:
+        if capture and connection is not None and self._target not in self._active_authority.renderer_issues:
             connection.capture_deadline = time.monotonic() + self._browser.settings['browser']['capture_timeout']
             try:
                 self._browser.verify_control()
-                snapshot = self._inspect_snapshot(self._selected)
-                data.update(snapshot=snapshot, target_id=self._selected)
+                snapshot = self._inspect_snapshot(self._target)
+                data.update(snapshot=snapshot, target_id=self._target)
                 data['capture'] = {'state': 'fresh'}
             except RequestRevoked:
                 raise
             except OwnershipFailure:
-                self._authority.note('ownership')
+                self._active_authority.note('ownership')
                 logger.exception('Browser recovery capture ownership failed')
             except Exception as error:
-                self._authority.note('capture_unavailable' if isinstance(error, (TimeoutError, ActionRejected, BrowserFailure)) else 'unknown')
+                self._active_authority.note('capture_unavailable' if isinstance(error, (TimeoutError, ActionRejected, BrowserFailure)) else 'unknown')
                 logger.exception('Browser recovery capture unavailable')
             finally:
                 connection.capture_deadline = None
@@ -665,17 +725,18 @@ class BrowserSession:
         return self._result('incomplete', reason, started=started, data=data)
 
 
-    def _command(self, method, params=None, session=None, *, intent=None, root_target=None):
+    def _command(self, method: str, params: Mapping[str, object] | None = None, session: str | None = None, *,
+                 intent: Intent | None = None, root_target: str | None = None) -> cdp_types.CommandResult:
         self._live()
         if not self._browser.ready or self._browser.failed:
             raise BrowserFailure("Browser evidence unavailable.")
         if self._cdp is None:
             self._connect()
-        return self._cdp.command(method, params, session, intent=intent, authority=self._authority,
+        return self._transport.command(method, params, session, intent=intent, authority=self._authority,
                                  root_target=root_target)
 
 
-    def _connect(self, timeout=None):
+    def _connect(self, timeout: float | None = None) -> None:
         self._live()
         self._browser.verify_control()
         policy = self._browser.settings['browser']
@@ -684,7 +745,7 @@ class BrowserSession:
 
 
 
-    def _run(self, operation):
+    def _run(self, operation: Callable[[], _T]) -> _T:
         began = time.monotonic()
         try:
             return operation()
@@ -703,10 +764,10 @@ class BrowserSession:
             raise
 
 
-    def _session(self, target):
+    def _session(self, target: str) -> str:
         if self._cdp is None:
             self._connect()
-        sessions = self._cdp._connection.sessions
+        sessions = self._transport.owned.sessions
         if target not in sessions:
             session = self._command("Target.attachToTarget",
                 {"targetId": target, "flatten": True})["sessionId"]
@@ -716,7 +777,8 @@ class BrowserSession:
         return sessions[target]
 
 
-    def _evaluate(self, frame, expression, *, value=True, intent=Intent.UNKNOWN, root_target=None):
+    def _evaluate(self, frame: _Frame, expression: str, *, value: bool = True, intent: Intent = Intent.UNKNOWN,
+                  root_target: str | None = None) -> cdp_types.RemoteObject:
         result = self._command("Runtime.evaluate", {"expression": expression,
             "contextId": frame.context, "returnByValue": value}, frame.session, intent=intent,
             root_target=root_target)
@@ -725,13 +787,13 @@ class BrowserSession:
         return result["result"]
 
 
-    def _page_targets(self, tab):
+    def _page_targets(self, tab: str) -> list[cdp_types.TargetInfo]:
         targets = self._command("Target.getTargets")["targetInfos"]
         if not any(t["targetId"] == tab and t["type"] == "page" for t in targets):
             raise ActionRejected("Original browser tab is unavailable.")
         return targets
 
-    def _read_renderer(self, target, *, blank=False):
+    def _read_renderer(self, target: str, *, blank: bool = False) -> RendererCheck:
         try:
             frames = self._frames(target, root_only=True).frames
             root = frames[self._document_key(frames).frame]
@@ -747,13 +809,13 @@ class BrowserSession:
                 state = self._evaluate(root, 'document.readyState', intent=Intent.READ, root_target=target)
                 valid = state.get('value') in ('loading', 'interactive', 'complete')
         except (TimeoutError, _ProtocolError):
-            if target in self._authority.renderer_issues:
+            if target in self._active_authority.renderer_issues:
                 return RendererCheck(RendererState.UNRESPONSIVE, target)
             raise
         return RendererCheck(RendererState.RESPONSIVE if valid else RendererState.INCONCLUSIVE, target)
 
-    def _probe_tab(self):
-        existing = {info['targetId'] for info in self._page_targets(self._selected)}
+    def _probe_tab(self) -> RendererCheck:
+        existing = {info['targetId'] for info in self._page_targets(self._target)}
         try:
             target = self._command('Target.createTarget', {'url': 'about:blank', 'background': True})['targetId']
         except _ProtocolError as error:
@@ -766,7 +828,7 @@ class BrowserSession:
             check = self._read_renderer(target, blank=True)
         except (ActionRejected, BrowserFailure, _ProtocolError, TimeoutError):
             check = RendererCheck(RendererState.INCONCLUSIVE)
-        sessions = self._cdp._connection.sessions
+        sessions = self._transport.owned.sessions
         attached = sessions.get(target)
         self._browser.verify_control()
         pages = self._page_targets(target)
@@ -774,9 +836,9 @@ class BrowserSession:
         if tab.get('url') != 'about:blank' or tab.get('openerId'):
             return RendererCheck(RendererState.INCONCLUSIVE)
         if (check.state is RendererState.RESPONSIVE and attached and sessions.get(target) == attached
-                and target not in self._authority.renderer_issues):
+                and target not in self._active_authority.renderer_issues):
             self._command('Target.activateTarget', {'targetId': target})
-            if sessions.get(target) != attached or target in self._authority.renderer_issues:
+            if sessions.get(target) != attached or target in self._active_authority.renderer_issues:
                 return RendererCheck(RendererState.INCONCLUSIVE)
             return RendererCheck(RendererState.FRESH, target)
         closed = self._command('Target.closeTarget', {'targetId': target})
@@ -784,14 +846,14 @@ class BrowserSession:
             return RendererCheck(RendererState.INCONCLUSIVE)
         return self._check_siblings(existing, target)
 
-    def _check_siblings(self, existing, closed=None):
+    def _check_siblings(self, existing: set[str], closed: str | None = None) -> RendererCheck:
         pages = {page['target_id'] for page in self._tabs()}
-        for sibling in pages - {self._selected, closed}:
+        for sibling in pages - {self._target, closed}:
             if sibling not in existing:
                 return RendererCheck(RendererState.INCONCLUSIVE)
             other = self._read_renderer(sibling)
             if (other.state is RendererState.UNRESPONSIVE
-                    and self._authority.renderer_issues.pop(sibling, None) == 'timeout'):
+                    and self._active_authority.renderer_issues.pop(sibling, None) == 'timeout'):
                 self._browser.verify_control()
                 other = self._read_renderer(sibling)
             if other.state is not RendererState.UNRESPONSIVE:
@@ -801,7 +863,8 @@ class BrowserSession:
         return RendererCheck(RendererState.UNRESPONSIVE)
 
 
-    def _frames(self, tab, *, root_only=False, ax_chunks=None):
+    def _frames(self, tab: str, *, root_only: bool = False,
+                ax_chunks: dict[str, list[cdp_types.AXNode]] | None = None) -> _FrameScan:
         targets = self._page_targets(tab)
         try:
             root_session = self._session(tab)
@@ -827,12 +890,12 @@ class BrowserSession:
         frames = scan.frames
         excluded = set()
 
-        def exclude_tree(tree):
+        def exclude_tree(tree: cdp_types.FrameTree) -> None:
             excluded.add(tree["frame"]["id"])
             for child in tree.get("childFrames", ()):
                 exclude_tree(child)
 
-        def visit(tree, target, session, parent=None):
+        def visit(tree: cdp_types.FrameTree, target: str, session: str, parent: str | None = None) -> None:
             raw = tree["frame"]
             frame_id = raw["id"]
             if frame_id in excluded:
@@ -906,12 +969,12 @@ class BrowserSession:
         return scan
 
 
-    def _binding(self, tab, frame_id, frame, node):
+    def _binding(self, tab: str, frame_id: str, frame: _Frame, node: int) -> _Binding:
         return _Binding(tab, frame.target, frame_id, frame.document, frame.loader, node)
 
 
     @staticmethod
-    def _owner_chain(frame_id, frames):
+    def _owner_chain(frame_id: str | None, frames: Mapping[str, _Frame]) -> list[str]:
         result = []
         while frame_id:
             frame = frames.get(frame_id)
@@ -922,7 +985,7 @@ class BrowserSession:
         return result
 
 
-    def _resolve(self, binding, frames):
+    def _resolve(self, binding: _Binding, frames: Mapping[str, _Frame]) -> tuple[_Frame, str]:
         frame = frames.get(binding.frame)
         if frame is None:
             raise _RequiredFrameUnavailable()
@@ -936,7 +999,16 @@ class BrowserSession:
         return frame, obj
 
 
-    def _call(self, frame, obj, function, args=(), *, value=True, intent=Intent.UNKNOWN):
+    @overload
+    def _call(self, frame: _Frame, obj: str, function: str, args: Sequence[Mapping[str, str]] = (),
+              *, value: Literal[False], intent: Intent = Intent.UNKNOWN) -> cdp_types.RemoteObject: ...
+
+    @overload
+    def _call(self, frame: _Frame, obj: str, function: str, args: Sequence[Mapping[str, str]] = (),
+              *, value: Literal[True] = True, intent: Intent = Intent.UNKNOWN) -> bool | None: ...
+
+    def _call(self, frame: _Frame, obj: str, function: str, args: Sequence[Mapping[str, str]] = (), *,
+              value: bool = True, intent: Intent = Intent.UNKNOWN) -> object:
         result = self._command("Runtime.callFunctionOn", {"objectId": obj,
             "functionDeclaration": function, "arguments": list(args), "returnByValue": value}, frame.session, intent=intent)
         if "exceptionDetails" in result:
@@ -944,7 +1016,7 @@ class BrowserSession:
         return result["result"].get("value") if value else result["result"]
 
 
-    def _focus(self, tab, frames):
+    def _focus(self, tab: str, frames: Mapping[str, _Frame]) -> tuple[_Binding | None, list[_Binding]]:
         frame_id = next(key for key, value in frames.items() if value.parent is None)
         chain = []
         while True:
@@ -979,7 +1051,7 @@ class BrowserSession:
                 return None, chain
 
 
-    def _owners_visible(self, binding, frames):
+    def _owners_visible(self, binding: _Binding, frames: Mapping[str, _Frame]) -> None:
         # Child visibility alone cannot see a hidden containing iframe.
         chain = self._owner_chain(binding.frame, frames)
         for current, parent_id in zip(chain, chain[1:]):
@@ -993,7 +1065,7 @@ class BrowserSession:
                 self._command("Runtime.releaseObject", {"objectId": obj}, frame.session)
 
 
-    def _scroll(self, binding, frames):
+    def _scroll(self, binding: _Binding, frames: Mapping[str, _Frame]) -> None:
         self._owners_visible(binding, frames)
         frame, obj = self._resolve(binding, frames)
         try:
@@ -1004,14 +1076,14 @@ class BrowserSession:
         finally:
             self._command("Runtime.releaseObject", {"objectId": obj}, frame.session)
         current = binding.frame
-        while frames[current].parent:
-            parent = frames[frames[current].parent]
+        while parent_id := frames[current].parent:
+            parent = frames[parent_id]
             owner = self._command("DOM.getFrameOwner", {"frameId": current}, parent.session)["backendNodeId"]
             self._command("DOM.scrollIntoViewIfNeeded", {"backendNodeId": owner}, parent.session)
-            current = frames[current].parent
+            current = parent_id
 
 
-    def _hit(self, frame, point):
+    def _hit(self, frame: _Frame, point: Point) -> cdp_types.CommandResult:
         scroll = self._evaluate(frame, "({x:scrollX,y:scrollY})", intent=Intent.READ)["value"]
         try:
             # DOM.getNodeForLocation takes document CSS coordinates, unlike quads.
@@ -1023,7 +1095,8 @@ class BrowserSession:
             raise
 
 
-    def _matches_hit(self, binding, frames, frame, obj, hit):
+    def _matches_hit(self, binding: _Binding, frames: Mapping[str, _Frame], frame: _Frame, obj: str,
+                     hit: str) -> bool | None:
         if binding.label_for is None:
             return self._call(frame, obj, "function(hit) { while(hit) { if(hit===this) return true; hit=hit.parentNode ?? hit.host; } return false; }",
                               [{"objectId": hit}], intent=Intent.READ)
@@ -1047,7 +1120,7 @@ class BrowserSession:
             self._command("Runtime.releaseObject", {"objectId": control}, frame.session)
 
 
-    def _point(self, binding, frames):
+    def _point(self, binding: _Binding, frames: Mapping[str, _Frame]) -> Point:
         self._owners_visible(binding, frames)
         frame, obj = self._resolve(binding, frames)
         try:
@@ -1058,30 +1131,30 @@ class BrowserSession:
             root = next(key for key, value in frames.items() if value.parent is None)
             viewport = self._evaluate(frames[root], "({width:innerWidth,height:innerHeight})", intent=Intent.READ)["value"]
             for quad in quads:
-                points = [tuple(quad[i:i + 2]) for i in range(0, 8, 2)]
+                points = [(quad[i], quad[i + 1]) for i in range(0, 8, 2)]
                 transforms = []
                 # Quads are relative to this CDP target's root viewport.
                 current = binding.frame
-                while frames[current].parent and frames[frames[current].parent].target == frame.target:
-                    current = frames[current].parent
-                while frames[current].parent:
+                while (ancestor := frames[current].parent) and frames[ancestor].target == frame.target:
+                    current = ancestor
+                while parent_id := frames[current].parent:
                     local = frames[current]
                     size = self._evaluate(local, "({width:innerWidth,height:innerHeight})", intent=Intent.READ)["value"]
                     points = _clip(points, size["width"], size["height"])
-                    parent_id = local.parent
                     parent = frames[parent_id]
                     owner = self._command("DOM.getFrameOwner", {"frameId": current}, parent.session)["backendNodeId"]
                     box = self._command("DOM.getBoxModel", {"backendNodeId": owner}, parent.session)["model"]["content"]
                     points = [_project(p, box, size["width"], size["height"]) for p in points]
                     transforms.append((current, parent_id, owner, box, size))
                     current = parent_id
-                    while frames[current].parent and frames[frames[current].parent].target == parent.target:
-                        current = frames[current].parent
+                    while (ancestor := frames[current].parent) and frames[ancestor].target == parent.target:
+                        current = ancestor
                 points = _clip(points, viewport["width"], viewport["height"])
                 if len(points) < 3 or not abs(sum(points[i][0] * points[(i + 1) % len(points)][1]
                         - points[(i + 1) % len(points)][0] * points[i][1] for i in range(len(points)))):
                     continue
-                point = tuple(round(sum(p[i] for p in points) / len(points)) for i in (0, 1))
+                point = (round(sum(x for x, _ in points) / len(points)),
+                         round(sum(y for _, y in points) / len(points)))
                 if not (0 <= point[0] < viewport["width"] and 0 <= point[1] < viewport["height"]):
                     continue
                 local_point, local_root = point, root
@@ -1112,12 +1185,12 @@ class BrowserSession:
 
 
     @staticmethod
-    def _document_key(frames):
+    def _document_key(frames: Mapping[str, _Frame]) -> _DocumentKey:
         frame_id, root = next((key, value) for key, value in frames.items() if value.parent is None)
         return _DocumentKey(root.session, frame_id, root.loader, root.document)
 
 
-    def _accessibility(self, scan):
+    def _accessibility(self, scan: _FrameScan) -> dict[str, list[cdp_types.AXNode]]:
         chunks = {}
         for frame_id, frame in list(scan.frames.items()):
             if frame_id not in scan.frames:
@@ -1136,11 +1209,12 @@ class BrowserSession:
         return chunks
 
 
-    def _snapshot_text(self, target_id, scan, chunks):
+    def _snapshot_text(self, target_id: str, scan: _FrameScan,
+                       chunks: Mapping[str, list[cdp_types.AXNode]]) -> str:
         lines = []
         refs = {value: key for key, value in self._refs.items()}
 
-        def reference(binding):
+        def reference(binding: _Binding) -> str:
             if binding not in refs:
                 ref = "@s" + str(next(self._ref_numbers))
                 self._refs[ref] = binding
@@ -1176,17 +1250,17 @@ class BrowserSession:
         return scan.describe("\n".join(lines))
 
 
-    def _snapshot(self, target_id, scan):
+    def _snapshot(self, target_id: str, scan: _FrameScan) -> str:
         chunks = self._accessibility(scan)
         return self._snapshot_text(target_id, scan, chunks)
 
 
-    def _inspect_snapshot(self, target_id):
+    def _inspect_snapshot(self, target_id: str) -> str:
         return self._run(lambda: self._snapshot(target_id, self._frames(target_id)))
 
 
-    def _page(self, target_id, *, observed_root=None):
-        def capture():
+    def _page(self, target_id: str, *, observed_root: _Frame | None = None) -> _Page:
+        def capture() -> _Page:
             if observed_root is None:
                 scan = self._frames(target_id)
                 chunks = self._accessibility(scan)
@@ -1218,12 +1292,12 @@ class BrowserSession:
         return self._run(capture)
 
 
-    def _tabs(self):
+    def _tabs(self) -> list[results._Tab]:
         return self._run(lambda: [{"target_id": t["targetId"], "title": t["title"], "url": t["url"]}
             for t in self._command("Target.getTargets")["targetInfos"] if t["type"] == "page"])
 
 
-    def _capture(self, root, key):
+    def _capture(self, root: _Frame, key: _DocumentKey) -> bytes:
         try:
             enroll(self, root)
             geometry = mouse.Geometry.read(self, root)
@@ -1237,7 +1311,7 @@ class BrowserSession:
         return screenshot
 
 
-    def _disconnect(self):
+    def _disconnect(self) -> None:
         try:
             if self._requests is not None:
                 self._requests.disconnect_idle()

@@ -1,18 +1,39 @@
+from __future__ import annotations
+
 import importlib
 import json
-from queue import Queue
 import socket
+from collections.abc import Callable
+from pathlib import Path
+from queue import Queue
+from typing import TYPE_CHECKING
 
 import httpx
 import pytest
 
 from tests.signal_scout.integration.test_completion_review import (
-    ANSWER, FEE, GOAL, MODES, OPENING, approve, navigate, observed, review_case,
+    ANSWER,
+    FEE,
+    GOAL,
+    MODES,
+    OPENING,
+    approve,
+    navigate,
+    observed,
+    review_case,
 )
 from tests.signal_scout.integration.test_research_context_delivery import (
-    assert_tool_pairs, content, native_research, research_texts,
+    assert_tool_pairs,
+    content,
+    native_research,
+    research_texts,
 )
 from tests.signal_scout.reporting.test_reports import Console, settings
+from tests.signal_scout.support.model import FakeSession
+
+if TYPE_CHECKING:
+    from tests.signal_scout.integration.test_research_context_delivery import PlanReply
+    from tests.signal_scout.support.model import JsonObject
 
 
 reporting = importlib.import_module('plugins.signal-scout.reporting')
@@ -22,17 +43,17 @@ TASKS = [{'id': 'plan', 'content': 'Check the schedule.', 'status': 'in_progress
 
 
 class Stream:
-    def __init__(self):
+    def __init__(self) -> None:
         self.events = []
 
-    def listen(self, receive):
+    def listen(self, receive: Callable[[int, str], None]) -> None:
         self.change = receive
 
-    def publish(self, **event):
+    def publish(self, **event: object) -> None:
         self.events.append(event)
 
 
-def test_RP_037_RP_041_live_native_tasks_include_clears_and_ignore_stale_revisions():
+def test_RP_037_RP_041_live_native_tasks_include_clears_and_ignore_stale_revisions() -> None:
     from tools.todo_tool import TodoStore, todo_tool
 
     stream = Stream()
@@ -53,10 +74,12 @@ def test_RP_037_RP_041_live_native_tasks_include_clears_and_ignore_stale_revisio
 
 
 @pytest.mark.parametrize('mode', MODES)
-def test_MI_039_MI_043_MI_044_RP_030_RP_038_change_during_review_discards_old_approval(tmp_path, monkeypatch, mode):
+def test_MI_039_MI_043_MI_044_RP_030_RP_038_change_during_review_discards_old_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
     stream = Stream()
 
-    def plan(index, _):
+    def plan(index: int, _: object) -> PlanReply:
         if index == 4:
             stream.change(1, REVISED)
         return [navigate('details'), ('todo_list', {'todos': TASKS}), ANSWER, approve(1, 1),
@@ -66,6 +89,7 @@ def test_MI_039_MI_043_MI_044_RP_030_RP_038_change_during_review_discards_old_ap
             native_research(tmp_path, monkeypatch, plan, mode=mode, reports=reports,
                             browser_result=lambda _: observed(ANSWER), observe_page=lambda: None) as (
                                 research, agent, wires, _, _, control):
+        assert isinstance(control.browser, FakeSession)
         browser = control.browser
         result = research.resolve(GOAL, stream=stream)
         assert result['completed'] is True and result['final_response'] == OPENING
@@ -91,11 +115,13 @@ def test_MI_039_MI_043_MI_044_RP_030_RP_038_change_during_review_discards_old_ap
 
 
 @pytest.mark.parametrize('mode', MODES)
-def test_MI_038_MI_039_MI_044_native_batch_steer_survives_compaction(tmp_path, monkeypatch, mode):
+def test_MI_038_MI_039_MI_044_native_batch_steer_survives_compaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
     stream = Stream()
     boundaries = []
 
-    def plan(index, _):
+    def plan(index: int, _: object) -> PlanReply:
         if not boundaries:
             assert index <= 16
             return navigate(str(index))
@@ -103,7 +129,7 @@ def test_MI_038_MI_039_MI_044_native_batch_steer_survives_compaction(tmp_path, m
             return OPENING
         return approve(1, 1)
 
-    def visit(proposal):
+    def visit(proposal: JsonObject) -> JsonObject:
         if proposal == navigate('1'):
             stream.change(1, REVISED)
             stream.change(1, 'Duplicate delivery')
@@ -131,11 +157,13 @@ def test_MI_038_MI_039_MI_044_native_batch_steer_survives_compaction(tmp_path, m
 
 
 @pytest.mark.parametrize('requests', [3, 5])
-def test_MI_040_MI_041_MI_044_unread_change_uses_remaining_turn_and_correction_allowance(tmp_path, monkeypatch, requests):
+def test_MI_040_MI_041_MI_044_unread_change_uses_remaining_turn_and_correction_allowance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requests: int
+) -> None:
     stream = Stream()
     more = json.dumps({'verdict': 'continue', 'gap': 'opening day', 'lead': 'other_source'})
 
-    def plan(index, _):
+    def plan(index: int, _: object) -> PlanReply:
         if index == 3:
             stream.change(1, REVISED)
         return [FEE, more, ANSWER, OPENING, more][index - 1]
@@ -145,6 +173,7 @@ def test_MI_040_MI_041_MI_044_unread_change_uses_remaining_turn_and_correction_a
         result = research.resolve(GOAL, stream=stream)
         assert len(wires) == requests
         assert list(control.requests.values()) == ['research'] * requests
+        assert result['final_response'] is not None
         assert result['scout_incomplete'] and FEE not in result['final_response']
         if requests == 3:
             assert 'No completed findings available.' in result['final_response']
@@ -160,17 +189,19 @@ def test_MI_040_MI_041_MI_044_unread_change_uses_remaining_turn_and_correction_a
 
 
 @pytest.mark.parametrize('fault', ['cancel', 'out-of-requests', 'unconfirmed', 'later-failure'])
-def test_MI_041_MI_044_failed_inference_never_replays_change_or_old_findings(tmp_path, monkeypatch, fault):
+def test_MI_041_MI_044_failed_inference_never_replays_change_or_old_findings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
     stream = Stream()
 
-    def visit(_):
+    def visit(_: object) -> JsonObject:
         if fault != 'later-failure':
             stream.change(1, REVISED)
         if fault == 'cancel':
             agent.interrupt(hard_cancel=True)
         return observed(OPENING)
 
-    def plan(index, _):
+    def plan(index: int, _: object) -> PlanReply:
         if index == 1 and fault == 'later-failure':
             stream.change(1, REVISED)
             return FEE
@@ -182,10 +213,12 @@ def test_MI_041_MI_044_failed_inference_never_replays_change_or_old_findings(tmp
         if fault == 'out-of-requests':
             control.policy['research_model_requests'] = 1
         result = research.resolve(GOAL, stream=stream)
+        assert result['final_response'] is not None
         assert result['scout_incomplete'] and 'No completed findings available.' in result['final_response']
         assert FEE not in result['final_response']
         assert len(wires) == {'cancel': 1, 'out-of-requests': 1, 'unconfirmed': 2, 'later-failure': 3}[fault]
         assert list(control.requests.values()) == ['research'] * len(wires)
+        assert isinstance(control.browser, FakeSession)
         assert control.browser.requests == [navigate('opening')]
         assert stream.events == [{'phase': 'running'},
                                  {'applied': 1} if fault == 'later-failure' else {'rejected': 1}]
@@ -193,7 +226,9 @@ def test_MI_041_MI_044_failed_inference_never_replays_change_or_old_findings(tmp
             assert control.before_model_request('first-report') and control.before_model_request('second-report')
 
 
-def test_MI_043_MI_044_RP_040_private_stream_accepts_only_framed_goals(caplog):
+def test_MI_043_MI_044_RP_040_private_stream_accepts_only_framed_goals(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     control = importlib.import_module('plugins.signal-scout.missions.control')
     received = Queue()
     nonce = 'f' * 32
@@ -218,7 +253,7 @@ def test_MI_043_MI_044_RP_040_private_stream_accepts_only_framed_goals(caplog):
 
 
 @pytest.mark.parametrize('latest', [TASKS[:1], []], ids=['partial', 'clear'])
-def test_RP_041_busy_stream_keeps_latest_tasks_and_ordered_controls(latest):
+def test_RP_041_busy_stream_keeps_latest_tasks_and_ordered_controls(latest: list[dict[str, str]]) -> None:
     control = importlib.import_module('plugins.signal-scout.missions.control')
     received = Queue()
     connection, host = socket.socketpair()
@@ -250,17 +285,17 @@ def test_RP_041_busy_stream_keeps_latest_tasks_and_ordered_controls(latest):
             stream.close()
 
 
-def test_RP_039_RP_041_unread_stream_does_not_block_saved_report_or_delivery():
+def test_RP_039_RP_041_unread_stream_does_not_block_saved_report_or_delivery() -> None:
     from tools.todo_tool import TodoStore, todo_tool
 
     control = importlib.import_module('plugins.signal-scout.missions.control')
     delivered = []
 
     class Delivery:
-        def offer(self, text, outcome):
+        def offer(self, text: str, outcome: str) -> None:
             delivered.append((text, outcome, (reports.directory / 'report.md').read_text()))
 
-        def close(self, deadline):
+        def close(self, deadline: float) -> None:
             return None
 
     connection, host = socket.socketpair()

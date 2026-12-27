@@ -1,19 +1,34 @@
 """Private, per-launch channel to the controller that started this mission."""
 
+from collections.abc import Callable, Generator
 from contextlib import contextmanager, suppress
 import json
 import logging
 import socket
 import threading
+from typing import TYPE_CHECKING, TypedDict, Unpack
 
 from agent.memory_provider import spawn_context_thread
+
+
+if TYPE_CHECKING:
+    from ..scout_runtime.hermes import Task
+
+
+class ControlEvent(TypedDict, total=False):
+    hello: str
+    phase: str
+    applied: int
+    rejected: int
+    revision: int
+    tasks: list["Task"]
 
 
 logger = logging.getLogger(__name__)
 _FRAME_LIMIT = 8 * 1024 * 1024
 
 
-def _object(pairs):
+def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     value = dict(pairs)
     if len(value) != len(pairs):
         raise ValueError('Duplicate control field.')
@@ -21,16 +36,16 @@ def _object(pairs):
 
 
 class ControlStream:
-    def __init__(self, connection, nonce):
+    def __init__(self, connection: socket.socket, nonce: str) -> None:
         self._connection = connection
         self._ready = threading.Condition()
         self._closing = False
-        self._outgoing = []
+        self._outgoing: list[ControlEvent] = []
         self.publish(hello=nonce)
         self._writer = spawn_context_thread(self._send, name='scout-control-writer')
         self._writer.start()
 
-    def publish(self, **event):
+    def publish(self, **event: Unpack[ControlEvent]) -> None:
         with self._ready:
             if self._closing:
                 return
@@ -42,7 +57,7 @@ class ControlStream:
                 return
         self._disconnect()
 
-    def _disconnect(self):
+    def _disconnect(self) -> None:
         with self._ready:
             self._closing = True
             self._outgoing.clear()
@@ -50,7 +65,7 @@ class ControlStream:
         with suppress(OSError):
             self._connection.shutdown(socket.SHUT_RDWR)
 
-    def _send(self):
+    def _send(self) -> None:
         try:
             while True:
                 with self._ready:
@@ -67,10 +82,10 @@ class ControlStream:
         finally:
             self._disconnect()
 
-    def listen(self, receive):
+    def listen(self, receive: Callable[[int, str], None]) -> None:
         spawn_context_thread(self._read, name='scout-control-reader', args=(receive,)).start()
 
-    def _read(self, receive):
+    def _read(self, receive: Callable[[int, str], None]) -> None:
         try:
             with self._connection.makefile('rb') as incoming:
                 while line := incoming.readline(_FRAME_LIMIT + 1):
@@ -92,7 +107,7 @@ class ControlStream:
         finally:
             self._disconnect()
 
-    def close(self):
+    def close(self) -> None:
         with self._ready:
             self._closing = True
             self._ready.notify()
@@ -102,7 +117,7 @@ class ControlStream:
 
 
 @contextmanager
-def control_stream(nonce):
+def control_stream(nonce: str | None) -> Generator[ControlStream | None, None, None]:
     if nonce is None:
         yield None
         return

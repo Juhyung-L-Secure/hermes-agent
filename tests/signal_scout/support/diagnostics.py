@@ -1,15 +1,29 @@
+from __future__ import annotations
+
 import json
-from pathlib import Path
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
+from subprocess import CompletedProcess
+from typing import TYPE_CHECKING, TypedDict
 
 import yaml
+
+if TYPE_CHECKING:
+    from tests.signal_scout.support.stack import Proxy
+
+
+class WriterIdentity(TypedDict):
+    token: str
+    run: str
+    pid: int
+    start: str
 
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def saved_run(stack, run):
+def saved_run(stack: Proxy, run: str) -> str:
     return stack.exec_proxy(f"""
 from pathlib import Path
 p = Path('/var/log/scout/browser.log')
@@ -18,7 +32,7 @@ print('\\n'.join(line for path in p.parent.glob('browser.log*') if path.is_file(
 """)
 
 
-def writer_identity(stack, run, *, token=None):
+def writer_identity(stack: Proxy, run: str, *, token: str | None = None) -> WriterIdentity:
     return json.loads(stack.exec_proxy(f"""
 from pathlib import Path
 import json, re, sys
@@ -42,7 +56,7 @@ print(json.dumps(matches[0]))
 """))
 
 
-def assert_writer_stopped(stack, run, writer):
+def assert_writer_stopped(stack: Proxy, run: str, writer: WriterIdentity) -> None:
     assert writer['run'] == run
     marker = '/tmp/scout-browser-writer-' + writer['token'] + '.json'
     pid, start = writer['pid'], writer['start']
@@ -55,7 +69,7 @@ if path.exists():
     assert fields[0]=='Z' or fields[19]!={start!r}
 """)
 
-def isolated(tmp_path, code):
+def isolated(tmp_path: Path, code: str) -> CompletedProcess[str]:
     config = yaml.safe_load((ROOT / 'docker/signal-scout/config.yaml').read_text())
     config['logging'] = {'level': 'INFO', 'max_size_mb': 1, 'backup_count': 2}
     (tmp_path / 'config.yaml').write_text(yaml.safe_dump(config))

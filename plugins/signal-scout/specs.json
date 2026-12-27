@@ -16,6 +16,29 @@
       "blocker": ""
     },
     {
+      "id": "IN_002",
+      "subfeature": "development",
+      "title": "Check Scout function signatures and their callers",
+      "contract": "A repeatable local check covers Python in the Scout plugin, Docker commands, development skills and their tests without requiring type changes to Hermes. It reports missing parameter and return annotations, except for implicit method receivers, and incompatible typed calls. It exits unsuccessfully for either error and succeeds for correctly typed code. Checking types requires no running browser, live provider, Discord session or application credentials.",
+      "requiredCoverage": [
+        "unit"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_typing.py",
+          "test": "test_IN_002_checks_typed_imports"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_typing.py",
+          "test": "test_IN_002_checks_missing_annotations"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
       "id": "BT_001",
       "subfeature": "bootstrap",
       "title": "Native bootstrap status",

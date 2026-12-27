@@ -3,12 +3,38 @@ import json
 import math
 import secrets
 import struct
+from typing import TYPE_CHECKING, Self, TypedDict, Unpack, cast
 
 from ..actions import VISION_ACTIONS
-from ._cdp import _DocumentKey
+from ._cdp import _DocumentKey, _ObservedEffect
+from ._geometry import Point
 from ._errors import ActionRejected, BrowserFailure
 from .facts import Intent
 from .observation import _root
+
+
+if TYPE_CHECKING:
+    from .session import BrowserSession, _Frame, _Invoke
+
+
+class Viewport(TypedDict):
+    view: str
+    width: int
+    height: int
+
+
+class _MouseOptions(TypedDict, total=False):
+    button: str
+    clickCount: int
+    deltaX: int
+    deltaY: int
+
+
+class _MouseEvent(_MouseOptions):
+    type: str
+    x: float
+    y: float
+    buttons: int
 
 
 STALE_VIEW = 'The viewport changed. Take a fresh screenshot before using mouse input.'
@@ -32,7 +58,7 @@ class Geometry:
     revision: int
 
     @classmethod
-    def read(cls, session, root):
+    def read(cls, session: "BrowserSession", root: "_Frame") -> Self:
         values = session._evaluate(root, """[
             innerWidth, innerHeight, devicePixelRatio, scrollX, scrollY,
             ...globalThis.__scoutView()
@@ -54,16 +80,16 @@ class View:
     geometry: Geometry
     width: int
     height: int
-    held: tuple[float, float] | None = None
+    held: Point | None = None
 
     @classmethod
-    def captured(cls, session, key, geometry, png):
+    def captured(cls, session: "BrowserSession", key: _DocumentKey, geometry: Geometry, png: bytes) -> Self:
         if len(png) < 24 or png[:16] != b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR':
             raise BrowserFailure('Required viewport capture failed.')
         width, height = struct.unpack('>II', png[16:24])
         if (width, height) != (round(geometry.width * geometry.scale), round(geometry.height * geometry.scale)):
             raise BrowserFailure('Required viewport capture failed.')
-        view = cls('@v' + secrets.token_hex(8), session._browser.generation, session._selected,
+        view = cls('@v' + secrets.token_hex(8), session._browser.generation, session._target,
                    key, geometry, width, height)
         view.verify(session)
         if session._view is not None and session._view.held is not None:
@@ -73,18 +99,19 @@ class View:
             view = replace(view, held=previous.held)
         return view
 
-    def public(self):
+    def public(self) -> Viewport:
         return {'view': self.token, 'width': self.width, 'height': self.height}
 
-    def project(self, x, y):
-        x, y = int(x), int(y)
-        if x >= self.width or y >= self.height:
+    def project(self, x: str, y: str) -> Point:
+        px, py = int(x), int(y)
+        if px >= self.width or py >= self.height:
             raise ActionRejected('Use zero-based pixels inside the current screenshot.')
-        return x * self.geometry.width / self.width, y * self.geometry.height / self.height
+        return px * self.geometry.width / self.width, py * self.geometry.height / self.height
 
-    def verify(self, session, *, current=None, points=()):
-        key, root = current or _root(session, session._selected)
-        if (self.generation != session._browser.generation or self.target != session._selected
+    def verify(self, session: "BrowserSession", *, current: "tuple[_DocumentKey, _Frame] | None" = None,
+               points: tuple[Point, ...] = ()) -> None:
+        key, root = current or _root(session, session._target)
+        if (self.generation != session._browser.generation or self.target != session._target
                 or self.key != key or self.geometry != Geometry.read(session, root)):
             raise ActionRejected(STALE_VIEW)
         if points:
@@ -98,12 +125,12 @@ class View:
 @dataclass(frozen=True)
 class Gesture:
     view: View
-    events: tuple[dict, ...]
-    held: tuple[float, float] | None = None
+    events: tuple[_MouseEvent, ...]
+    held: Point | None = None
 
-    def perform(self, session, action, invoke):
+    def perform(self, session: "BrowserSession", action: str, invoke: "_Invoke") -> _ObservedEffect:
         points = tuple((event['x'], event['y']) for event in self.events)
-        def send():
+        def send() -> None:
             for i, event in enumerate(self.events):
                 if i:
                     self.view.verify(session, points=(points[i],))
@@ -114,7 +141,7 @@ class Gesture:
         return result
 
 
-def prepare(view, action, args):
+def prepare(view: View | None, action: str, args: dict[str, str]) -> Gesture | dict[str, str]:
     held = view.held if view is not None else None
     if held is not None and action not in _HOLD_ACTIONS:
         raise ActionRejected('Release the held mouse button with mouse_up before other input.')
@@ -125,14 +152,14 @@ def prepare(view, action, args):
     if view is None or args['view'] != view.token:
         raise ActionRejected('Use the latest viewport view ID or take a fresh screenshot.')
 
-    def event(kind, point, buttons, **extra):
+    def event(kind: str, point: Point, buttons: int, **extra: Unpack[_MouseOptions]) -> _MouseEvent:
         return {'type': kind, 'x': point[0], 'y': point[1], 'buttons': buttons, **extra}
 
-    def release(point):
+    def release(point: Point) -> _MouseEvent:
         return event('mouseReleased', point, 0, button='left', clickCount=1)
 
     if action == 'mouse_up':
-        return Gesture(view, (release(held),))
+        return Gesture(view, (release(cast(Point, held)),))
     point = view.project(args['x'], args['y'])
     if action == 'mouse_move_xy':
         move = event('mouseMoved', point, int(held is not None), button='left' if held else 'none')

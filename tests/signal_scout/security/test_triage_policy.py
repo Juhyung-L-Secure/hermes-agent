@@ -1,14 +1,28 @@
+from __future__ import annotations
+
 import importlib
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 
-from tests.signal_scout.support.unit_browser import transport
+from tests.signal_scout.support.unit_browser import AbortableTransport, is_action_failure, transport
 
 lifetime = importlib.import_module('plugins.signal-scout.scout_runtime.browser.lifetime')
 session_module = importlib.import_module('plugins.signal-scout.scout_runtime.browser.session')
-facts = importlib.import_module('plugins.signal-scout.scout_runtime.browser.facts')
-triage = importlib.import_module('plugins.signal-scout.scout_runtime.browser.triage')
+
+if TYPE_CHECKING:
+    from scout_runtime.browser import facts, triage
+    from scout_runtime.browser._cdp import _ObservedEffect
+    from scout_runtime.browser.cdp_types import CommandResult
+    from scout_runtime.browser.results import BrowserData
+    from scout_runtime.browser.session import BrowserSession
+
+    from tests.signal_scout.support.model import JsonObject
+    from tests.signal_scout.support.unit_browser import BrowserBoundary, InvokeEffect
+else:
+    facts = importlib.import_module('plugins.signal-scout.scout_runtime.browser.facts')
+    triage = importlib.import_module('plugins.signal-scout.scout_runtime.browser.triage')
 
 
 @pytest.mark.parametrize('phase', ['preparation', 'execution', 'observation', 'recovery_observation'])
@@ -16,13 +30,15 @@ triage = importlib.import_module('plugins.signal-scout.scout_runtime.browser.tri
     ('unknown', 'unavailable', 'continue'), ('ownership', 'blocked', 'report_only'),
     ('context_changed', 'ready', 'continue'), ('command_timeout', 'ready', 'continue'),
 ])
-def test_AG_005_AE_006_AE_007_phase_does_not_hide_failure_kind(phase, kind, permission, mission):
+def test_AG_005_AE_006_AE_007_phase_does_not_hide_failure_kind(
+    phase: str, kind: str, permission: str, mission: str
+) -> None:
     observed = facts.EffectFacts((), phase, phase != 'preparation', False)
     result = triage.decide(triage.RequestFacts(kind, observed), triage.BrowserUse.READY)
     assert result.browser_use == permission and result.mission == mission
 
 
-def test_AG_005_AE_006_capture_ownership_and_partial_gesture_never_clear_on_read():
+def test_AG_005_AE_006_capture_ownership_and_partial_gesture_never_clear_on_read() -> None:
     authority = lifetime.RequestAuthority('one')
     pressed = authority.admit(1, 'Input.dispatchMouseEvent', facts.Intent.PRESS)
     authority.record(pressed, sent=True, response_valid=True, acknowledged=True)
@@ -43,7 +59,10 @@ def test_AG_005_AE_006_capture_ownership_and_partial_gesture_never_clear_on_read
     ('protection', 'success', 'blocked', 'report_only'),
     ('uncontained', 'fatal', 'uncontained', 'stop'),
 ])
-def test_BR_003_AG_005_AG_006_MI_035_closed_owner_publishes_no_operations(boundary, monkeypatch, fault, status, permission, mission):
+def test_BR_003_AG_005_AG_006_MI_035_closed_owner_publishes_no_operations(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, fault: str, status: str, permission: str,
+    mission: str,
+) -> None:
     import threading
 
     mission_module = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
@@ -53,8 +72,10 @@ def test_BR_003_AG_005_AG_006_MI_035_closed_owner_publishes_no_operations(bounda
     owners, calls, stops = [], [], []
     native_close = boundary.browser.close
     native_execute = session_module.BrowserSession._execute
-    def close():
+    def close() -> None:
+        assert gate._requests is not None
         authority = gate._requests.active
+        assert authority is not None
         owners.append(authority)
         entered.set()
         if fault == 'timeout':
@@ -66,7 +87,9 @@ def test_BR_003_AG_005_AG_006_MI_035_closed_owner_publishes_no_operations(bounda
         if fault == 'cleanup_failure':
             raise OSError('Owned cleanup failed')
         native_close()
-    def execute(self, action, args, invoke):
+    def execute(
+        self: BrowserSession, action: str, args: dict[str, str], invoke: InvokeEffect
+    ) -> BrowserData | CommandResult | _ObservedEffect | None:
         calls.append(action)
         return native_execute(self, action, args, invoke)
     monkeypatch.setattr(boundary.browser, 'close', close)
@@ -87,11 +110,13 @@ def test_BR_003_AG_005_AG_006_MI_035_closed_owner_publishes_no_operations(bounda
         if fault == 'timeout':
             assert not release.is_set() and not owners[0].done.is_set()
             assert result['data']['failure']['kind'] == 'worker_timeout'
+            assert is_action_failure(result['data']['failure'])
             assert result['data']['failure']['phase'] == 'cleanup'
             assert result['data']['capture']['state'] == 'unavailable'
             assert result['data']['worker']['termination_confirmed'] is False
         elif fault == 'cleanup_failure':
             assert result['data']['failure']['kind'] == 'unknown'
+            assert is_action_failure(result['data']['failure'])
             assert result['data']['failure']['phase'] == 'cleanup'
         denied = gate.request({'action': 'snapshot', 'args': {}})
         assert denied['status'] == 'fatal' and denied['reason'] == 'Browser binding is closing or closed.'
@@ -112,18 +137,22 @@ def test_BR_003_AG_005_AG_006_MI_035_closed_owner_publishes_no_operations(bounda
     assert boundary.closed == ([] if fault == 'cleanup_failure' else [True])
 
 
-def test_BR_003_AG_005_AE_006_persistent_gate_blocks_ignored_partial_input(boundary, monkeypatch):
+def test_BR_003_AG_005_AE_006_persistent_gate_blocks_ignored_partial_input(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch
+) -> None:
     gate = boundary.session
     boundary.browser.settings['scout_recovery']['strategy'] = 'reconnect'
     monkeypatch.setattr(lifetime._RequestBrowser, 'verify_control', lambda _: None)
     monkeypatch.setattr(session_module.BrowserSession, '_disconnect', lambda _: None)
     calls = []
-    def connect(self, timeout=None):
+    def connect(self: BrowserSession, timeout: float | None = None) -> None:
         self._cdp, _ = transport([{'id': 1, 'sessionId': 'owned', 'result': {}}])
         self._cdp.authority = self._authority
-    def execute(self, action, args, invoke):
+    def execute(
+        self: BrowserSession, action: str, args: dict[str, str], invoke: InvokeEffect
+    ) -> BrowserData | CommandResult | _ObservedEffect | None:
         calls.append(action)
-        def compound():
+        def compound() -> None:
             self._command('Input.dispatchKeyEvent', {'type': 'keyDown'}, 'owned')
             self._command('Input.dispatchKeyEvent', {'type': 'keyUp'}, 'owned')
         return invoke(compound)
@@ -141,7 +170,7 @@ def test_BR_003_AG_005_AE_006_persistent_gate_blocks_ignored_partial_input(bound
     assert denied['data']['triage']['mission'] == 'report_only'
 
 
-def test_AE_006_AG_005_runtime_exception_is_valid_reply_without_mutation_ack():
+def test_AE_006_AG_005_runtime_exception_is_valid_reply_without_mutation_ack() -> None:
     cdp, sent = transport([{'id': 1, 'sessionId': 'owned', 'result': {
         'result': {'type': 'undefined'}, 'exceptionDetails': {'text': 'Throw after mutation'}}}])
     authority = cdp.authority = lifetime.RequestAuthority('one')
@@ -153,20 +182,25 @@ def test_AE_006_AG_005_runtime_exception_is_valid_reply_without_mutation_ack():
     assert sent[0]['method'] == 'Runtime.callFunctionOn'
 
 
-def test_BR_003_AE_006_AG_005_capture_ownership_fault_persists_after_acknowledged_input(boundary, monkeypatch):
+def test_BR_003_AE_006_AG_005_capture_ownership_fault_persists_after_acknowledged_input(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch
+) -> None:
     gate = boundary.session
     checks = []
-    def verify(_):
+    def verify(_: object) -> None:
         checks.append('verify')
         if len(checks) > 1:
             raise lifetime.OwnershipFailure('Controlled capture ownership mismatch')
     monkeypatch.setattr(lifetime._RequestBrowser, 'verify_control', verify)
     monkeypatch.setattr(session_module.BrowserSession, '_disconnect', lambda _: None)
-    def connect(self, timeout=None):
+    def connect(self: BrowserSession, timeout: float | None = None) -> None:
         self._cdp, _ = transport([{'id': 1, 'sessionId': 'owned', 'result': {}}])
         self._cdp.authority = self._authority
-    def execute(self, action, args, invoke):
+    def execute(
+        self: BrowserSession, action: str, args: dict[str, str], invoke: InvokeEffect
+    ) -> BrowserData | CommandResult | _ObservedEffect | None:
         invoke(lambda: self._command('Input.insertText', {'text': 'x'}, 'owned'))
+        assert self._authority is not None
         self._authority.action_acknowledged = True
         return invoke(lambda: (_ for _ in ()).throw(TimeoutError('Observation reply missing')), phase_name='observation')
     monkeypatch.setattr(session_module.BrowserSession, '_connect', connect)
@@ -174,6 +208,7 @@ def test_BR_003_AE_006_AG_005_capture_ownership_fault_persists_after_acknowledge
     monkeypatch.setattr(session_module.BrowserSession, '_execute', execute)
     result = gate.request({'action': 'type', 'args': {'ref': '@s1', 'text': 'x'}})
     assert result['status'] == 'incomplete'
+    assert is_action_failure(result['data']['failure'])
     assert result['data']['failure']['action_acknowledged'] is True
     assert result['data']['failure']['remote_effects'] == 'acknowledged'
     assert result['data']['triage']['browser_use'] == 'blocked'
@@ -184,13 +219,15 @@ def test_BR_003_AE_006_AG_005_capture_ownership_fault_persists_after_acknowledge
 
 
 @pytest.mark.parametrize('failed_step', [1, 2, 3])
-def test_AE_006_AG_005_type_focus_clear_and_insert_preserve_prior_mutations(boundary, monkeypatch, failed_step):
+def test_AE_006_AG_005_type_focus_clear_and_insert_preserve_prior_mutations(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, failed_step: int
+) -> None:
     import json
 
     gate = boundary.session
     frame = SimpleNamespace(session='owned', parent=None)
     binding = SimpleNamespace(tab='owned-page', label_for=None)
-    gate._refs['@s1'] = binding
+    monkeypatch.setitem(gate._refs, '@s1', binding)
     monkeypatch.setattr(gate, '_execute', session_module.BrowserSession._execute.__get__(gate))
     monkeypatch.setattr(gate, '_frames', lambda _: SimpleNamespace(frames={'root': frame}))
     monkeypatch.setattr(gate, '_scroll', lambda *_: gate._command('DOM.scrollIntoViewIfNeeded', {}, 'owned'))
@@ -201,36 +238,43 @@ def test_AE_006_AG_005_type_focus_clear_and_insert_preserve_prior_mutations(boun
     cdp, sent = transport()
     gate._cdp = cdp
     stage = [0]
-    def receive(**kwargs):
+    def receive(**kwargs: object) -> str:
         command = sent[-1]
         if command['method'] in {'Runtime.callFunctionOn', 'Input.insertText'}:
             stage[0] += 1
             if stage[0] == failed_step:
                 raise TimeoutError('Controlled mutation reply missing')
         return json.dumps({'id': command['id'], 'sessionId': 'owned', 'result': {'result': {'value': None}}})
-    cdp.connection.recv = receive
+    monkeypatch.setattr(cdp.connection, 'recv', receive)
     result = gate.dispatch({'action': 'type', 'args': {'ref': '@s1', 'text': 'x'}})
+    assert is_action_failure(result['data']['failure'])
     mutations = result['data']['failure']['commands']
     expected = ['DOM.scrollIntoViewIfNeeded', 'Runtime.callFunctionOn', 'Runtime.callFunctionOn', 'Input.insertText']
     assert [command['method'] for command in mutations] == expected[:failed_step + 1]
     assert all(command['intent'] == 'mutate' for command in mutations)
     assert all(command['acknowledged'] for command in mutations[:-1])
     assert mutations[-1]['sent'] is True and mutations[-1]['acknowledged'] is False
+    assert is_action_failure(result['data']['failure'])
     assert result['data']['failure']['remote_effects'] == 'unknown'
     assert result['data']['capture']['state'] == 'fresh'
 
 
-def test_BR_003_AG_005_uncontained_failure_preserves_stop_before_cleanup(boundary, monkeypatch):
+def test_BR_003_AG_005_uncontained_failure_preserves_stop_before_cleanup(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch
+) -> None:
     gate = boundary.session
     events = []
     monkeypatch.setattr(lifetime._RequestBrowser, 'verify_control', lambda _: None)
-    def connect(self, timeout=None):
+    def connect(self: BrowserSession, timeout: float | None = None) -> None:
         self._cdp, _ = transport()
         self._cdp.authority = self._authority
-    def execute(self, action, args, invoke):
+    def execute(
+        self: BrowserSession, action: str, args: dict[str, str], invoke: InvokeEffect
+    ) -> BrowserData | CommandResult | _ObservedEffect | None:
+        assert self._authority is not None
         self._authority.contained = False
         return {'snapshot': 'Unavailable control', 'target_id': 'owned-page'}
-    def disconnect(self):
+    def disconnect(self: BrowserSession) -> None:
         events.append('cleanup')
         assert events[0] == 'stop'
     monkeypatch.setattr(session_module.BrowserSession, '_connect', connect)
@@ -243,7 +287,9 @@ def test_BR_003_AG_005_uncontained_failure_preserves_stop_before_cleanup(boundar
     assert events == ['stop', 'cleanup']
 
 
-def test_AE_006_AG_005_switch_tab_acknowledgment_survives_observation_failure(boundary, monkeypatch):
+def test_AE_006_AG_005_switch_tab_acknowledgment_survives_observation_failure(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch
+) -> None:
     gate = boundary.session
     frame = SimpleNamespace(session='owned', parent=None)
     cdp, sent = transport([{'id': 1, 'result': {}}])
@@ -253,18 +299,21 @@ def test_AE_006_AG_005_switch_tab_acknowledgment_survives_observation_failure(bo
     monkeypatch.setattr(gate, '_inspect_snapshot', lambda _: (_ for _ in ()).throw(TimeoutError('Observation reply missing')))
     result = gate.dispatch({'action': 'switch_tab', 'args': {'target_id': 'existing-tab'}})
     assert sent == [{'id': 1, 'method': 'Target.activateTarget', 'params': {'targetId': 'existing-tab'}}]
+    assert is_action_failure(result['data']['failure'])
     mutation, = result['data']['failure']['commands']
     assert mutation['intent'] == 'mutate' and mutation['acknowledged'] is True
     assert result['data']['failure']['remote_effects'] == 'acknowledged'
     assert result['data']['failure']['phase'] == 'observation'
 
 
-def test_BR_003_AG_010_denied_restart_does_not_disable_healthy_browser(boundary, monkeypatch):
+def test_BR_003_AG_010_denied_restart_does_not_disable_healthy_browser(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch
+) -> None:
     gate = boundary.session
     boundary.browser.settings['scout_recovery']['max_replacements'] = 0
     monkeypatch.setattr(lifetime._RequestBrowser, 'verify_control', lambda _: None)
     monkeypatch.setattr(session_module.BrowserSession, '_disconnect', lambda _: None)
-    def connect(self, timeout=None):
+    def connect(self: BrowserSession, timeout: float | None = None) -> None:
         self._cdp, _ = transport()
     monkeypatch.setattr(session_module.BrowserSession, '_connect', connect)
     denied = gate.request({'action': 'restart', 'args': {}})
@@ -277,7 +326,9 @@ def test_BR_003_AG_010_denied_restart_does_not_disable_healthy_browser(boundary,
     assert boundary.effects == [('snapshot', {})]
 
 
-def test_AG_010_pending_remote_work_keeps_cumulative_repair_clock(boundary, monkeypatch):
+def test_AG_010_pending_remote_work_keeps_cumulative_repair_clock(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch
+) -> None:
     clock = [10.0]
     monkeypatch.setattr(lifetime.time, 'monotonic', lambda: clock[0])
     manager = lifetime.BrowserRequests(boundary.session)
@@ -295,11 +346,13 @@ def test_AG_010_pending_remote_work_keeps_cumulative_repair_clock(boundary, monk
     assert manager._remaining_repair() == 0
 
 
-def test_BR_003_AG_006_late_retired_generation_fault_cannot_disable_current_browser(boundary, monkeypatch):
+def test_BR_003_AG_006_late_retired_generation_fault_cannot_disable_current_browser(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch
+) -> None:
     gate = boundary.session
     monkeypatch.setattr(lifetime._RequestBrowser, 'verify_control', lambda _: None)
     monkeypatch.setattr(session_module.BrowserSession, '_disconnect', lambda _: None)
-    def connect(self, timeout=None):
+    def connect(self: BrowserSession, timeout: float | None = None) -> None:
         self._cdp, _ = transport()
     monkeypatch.setattr(session_module.BrowserSession, '_connect', connect)
     manager = gate._requests = lifetime.BrowserRequests(gate)
@@ -321,11 +374,11 @@ def test_BR_003_AG_006_late_retired_generation_fault_cannot_disable_current_brow
     assert stops == ['hard-stop'] and boundary.effects == [('snapshot', {})]
 
 
-def test_AG_006_AG_010_child_abort_failure_cannot_publish_reconnected_ready(boundary):
+def test_AG_006_AG_010_child_abort_failure_cannot_publish_reconnected_ready(boundary: BrowserBoundary) -> None:
     manager = lifetime.BrowserRequests(boundary.session)
     root = lifetime.RequestAuthority('root', generation=1)
     child = lifetime.RequestAuthority('child', parent=root)
-    child.transport = SimpleNamespace(abort=lambda: (_ for _ in ()).throw(OSError('Abort failed')))
+    child.transport = AbortableTransport(abort=lambda: (_ for _ in ()).throw(OSError('Abort failed')))
     child.revoke()
     manager.active = root
     result = manager._finish(boundary.session, root, {'status': 'incomplete', 'reason': 'Reconnected.',
@@ -335,7 +388,9 @@ def test_AG_006_AG_010_child_abort_failure_cannot_publish_reconnected_ready(boun
     assert result['data']['triage']['browser_use'] == 'uncontained'
 
 
-def test_BR_003_AG_006_outer_abandonment_fences_before_old_request_returns(boundary, monkeypatch):
+def test_BR_003_AG_006_outer_abandonment_fences_before_old_request_returns(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import threading
 
     gate = boundary.session
@@ -343,16 +398,20 @@ def test_BR_003_AG_006_outer_abandonment_fences_before_old_request_returns(bound
     monkeypatch.setattr(session_module.BrowserSession, '_disconnect', lambda _: None)
     parked, release = threading.Event(), threading.Event()
     sent = []
-    def connect(self, timeout=None):
+    def connect(self: BrowserSession, timeout: float | None = None) -> None:
         self._cdp, calls = transport([{'id': 1, 'sessionId': 'owned', 'result': {}}])
         self._cdp.authority = self._authority
         sent.append(calls)
-    def execute(self, action, args, invoke):
+    def execute(
+        self: BrowserSession, action: str, args: dict[str, str], invoke: InvokeEffect
+    ) -> BrowserData | CommandResult | _ObservedEffect | None:
         if action == 'keypress':
             invoke(lambda: self._command('Input.dispatchKeyEvent', {'type': 'keyDown'}, 'owned'))
             parked.set()
             assert release.wait(5)
+            assert self._authority is not None
             self._authority.check()
+        assert self._selected is not None
         return {'snapshot': '- heading "Accepted fresh generation"', 'target_id': self._selected}
     monkeypatch.setattr(session_module.BrowserSession, '_connect', connect)
     del gate._execute
@@ -362,6 +421,8 @@ def test_BR_003_AG_006_outer_abandonment_fences_before_old_request_returns(bound
     caller.start()
     try:
         assert parked.wait(5)
+        assert gate._requests is not None
+        assert caller.ident is not None
         gate._requests.abandon(parent_tid=caller.ident)
         denied = gate.request({'action': 'keypress', 'args': {'key': 'Enter'}})
         assert denied['status'] == 'rejected'
@@ -370,7 +431,8 @@ def test_BR_003_AG_006_outer_abandonment_fences_before_old_request_returns(bound
         boundary.browser.generation = 2
         gate._requests.use = triage.BrowserUse.READY
         gate._requests.replacement_required = False
-        gate._selected, gate._refs = 'fresh-page', {'@s999': 'fresh reference'}
+        gate._selected = 'fresh-page'
+        monkeypatch.setattr(gate, '_refs', {'@s999': 'fresh reference'})
         fresh = gate.request({'action': 'snapshot', 'args': {}})
         assert fresh['status'] == 'success'
         release.set()
@@ -383,7 +445,9 @@ def test_BR_003_AG_006_outer_abandonment_fences_before_old_request_returns(bound
         caller.join(5)
 
 
-def test_BR_003_AG_005_MI_032_machinery_read_timeout_advances_mission_failure_limit(boundary, monkeypatch):
+def test_BR_003_AG_005_MI_032_machinery_read_timeout_advances_mission_failure_limit(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch
+) -> None:
     mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
     state = mission.MissionControl({
         'research_model_requests': 10, 'research_seconds': 100, 'max_consecutive_failures': 2,
@@ -391,10 +455,12 @@ def test_BR_003_AG_005_MI_032_machinery_read_timeout_advances_mission_failure_li
     gate = boundary.session
     monkeypatch.setattr(lifetime._RequestBrowser, 'verify_control', lambda _: None)
     monkeypatch.setattr(session_module.BrowserSession, '_disconnect', lambda _: None)
-    def connect(self, timeout=None):
+    def connect(self: BrowserSession, timeout: float | None = None) -> None:
         self._cdp, _ = transport()
         self._cdp.authority = self._authority
-    def execute(self, action, args, invoke):
+    def execute(
+        self: BrowserSession, action: str, args: dict[str, str], invoke: InvokeEffect
+    ) -> BrowserData | CommandResult | _ObservedEffect | None:
         return invoke(lambda: self._command('Target.getTargets'))
     monkeypatch.setattr(session_module.BrowserSession, '_connect', connect)
     monkeypatch.setattr(session_module.BrowserSession, '_inspect_snapshot', lambda *_: '- heading "Current"')
@@ -412,12 +478,14 @@ def test_BR_003_AG_005_MI_032_machinery_read_timeout_advances_mission_failure_li
 
 @pytest.mark.parametrize('fault,permission', [(ValueError('Unknown capture protocol'), 'unavailable'),
                                             (TimeoutError('Capture reply missing'), 'ready')])
-def test_AG_005_AG_010_new_capture_fault_outranks_earlier_reconnect_proof(boundary, monkeypatch, fault, permission):
+def test_AG_005_AG_010_new_capture_fault_outranks_earlier_reconnect_proof(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, fault: TimeoutError | ValueError, permission: str
+) -> None:
     boundary.browser.settings['scout_recovery'].update(reconnect_attempts=1, strategy='reconnect')
     gate = boundary.session
     monkeypatch.setattr(lifetime._RequestBrowser, 'verify_control', lambda _: None)
     monkeypatch.setattr(session_module.BrowserSession, '_disconnect', lambda _: None)
-    def connect(self, timeout=None):
+    def connect(self: BrowserSession, timeout: float | None = None) -> None:
         self._cdp, _ = transport()
         self._cdp.authority = self._authority
     monkeypatch.setattr(session_module.BrowserSession, '_connect', connect)
@@ -433,7 +501,7 @@ def test_AG_005_AG_010_new_capture_fault_outranks_earlier_reconnect_proof(bounda
     assert result['data']['triage']['browser_use'] == permission
 
 
-def test_AE_006_AG_005_neutral_missing_reply_preserves_uncertainty_without_disabling_control():
+def test_AE_006_AG_005_neutral_missing_reply_preserves_uncertainty_without_disabling_control() -> None:
     authority = lifetime.RequestAuthority('navigation')
     ticket = authority.admit(1, 'Page.navigate', facts.Intent.MUTATE)
     authority.record(ticket, sent=True)
@@ -451,7 +519,9 @@ def test_AE_006_AG_005_neutral_missing_reply_preserves_uncertainty_without_disab
     assert triage.decide(down.snapshot(), triage.BrowserUse.READY).browser_use == 'unavailable'
 
 
-def test_AG_006_AG_010_repair_time_charged_before_abandoned_worker_finishes(boundary, monkeypatch):
+def test_AG_006_AG_010_repair_time_charged_before_abandoned_worker_finishes(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch
+) -> None:
     now = [0.0]
     monkeypatch.setattr(lifetime.time, 'monotonic', lambda: now[0])
     boundary.browser.settings['scout_recovery']['max_repair_seconds'] = 5
@@ -480,7 +550,10 @@ def test_AG_006_AG_010_repair_time_charged_before_abandoned_worker_finishes(boun
 
 @pytest.mark.parametrize('current_generation,child_generation,expected', [(1, 1, 'fatal'), (2, 1, 'success'), (1, 2, 'fatal')])
 @pytest.mark.parametrize('admission', ['browser', 'tool', 'model'])
-def test_BR_004_AG_006_AG_010_MI_035_late_child_gates_all_admission(boundary, native_plugin, monkeypatch, current_generation, child_generation, expected, admission):
+def test_BR_004_AG_006_AG_010_MI_035_late_child_gates_all_admission(
+    boundary: BrowserBoundary, native_plugin: ModuleType, monkeypatch: pytest.MonkeyPatch,
+    current_generation: int, child_generation: int, expected: str, admission: str,
+) -> None:
     from copy import deepcopy
     import threading
 
@@ -490,29 +563,33 @@ def test_BR_004_AG_006_AG_010_MI_035_late_child_gates_all_admission(boundary, na
     parked, release = threading.Event(), threading.Event()
     abort_entered, abort_release = threading.Event(), threading.Event()
     old, connections = [], []
-    def connect(self, timeout=None):
+    def connect(self: BrowserSession, timeout: float | None = None) -> None:
         token = self._authority
+        assert token is not None
         connections.append(token.call_id)
         late = token.parent is not None and token.call_id.endswith('-reconnect-0')
-        def abort():
+        def abort() -> None:
             if late:
                 abort_entered.set()
                 assert abort_release.wait(10)
                 raise OSError('Late handoff abort failed')
-        resource = SimpleNamespace(capture_deadline=None, abort=abort, close=lambda: None, reusable=False)
+        resource = AbortableTransport(capture_deadline=None, abort=abort, close=lambda: None, reusable=False)
         if late:
             token.generation = child_generation
             old.append(token)
             parked.set()
             assert release.wait(10)
         token.attach(resource)
-        self._cdp = resource
+        setattr(self, '_cdp', resource)
     first = [True]
-    def execute(self, action, args, invoke):
+    def execute(
+        self: BrowserSession, action: str, args: dict[str, str], invoke: InvokeEffect
+    ) -> BrowserData | CommandResult | _ObservedEffect | None:
         if first[0]:
             first[0] = False
             return invoke(lambda: (_ for _ in ()).throw(session_module.ControlUnavailable('Initial control lost')))
         invoke(lambda: boundary.effects.append('snapshot'))
+        assert self._selected is not None
         return {'snapshot': '- heading "Current owned page"', 'target_id': self._selected}
     monkeypatch.setattr(session_module.BrowserSession, '_connect', connect)
     monkeypatch.setattr(session_module.BrowserSession, '_disconnect', lambda self: setattr(self, '_cdp', None))
@@ -527,6 +604,7 @@ def test_BR_004_AG_006_AG_010_MI_035_late_child_gates_all_admission(boundary, na
         accepted = deepcopy(recovered)
         root = old[0].parent
         assert root.done.is_set() and not old[0].done.is_set()
+        assert gate._requests is not None
         assert gate._requests.abandoned == [root]
         assert gate.request({'action': 'snapshot', 'args': {}})['status'] == 'success'
         assert gate._requests.abandoned == [root] and boundary.effects == ['snapshot']
@@ -534,7 +612,7 @@ def test_BR_004_AG_006_AG_010_MI_035_late_child_gates_all_admission(boundary, na
         release.set()
         assert abort_entered.wait(5)
         original_done = root.done.is_set
-        def complete_at_retirement():
+        def complete_at_retirement() -> bool:
             abort_release.set()
             assert old[0].done.wait(5)
             return original_done()
@@ -551,21 +629,22 @@ def test_BR_004_AG_006_AG_010_MI_035_late_child_gates_all_admission(boundary, na
             import json
             from hermes_cli.plugins import get_plugin_manager
             from tests.signal_scout.support.model import dispatch
-            from tests.signal_scout.support.model_fixture import FAKE_MAIN
+            from tests.signal_scout.support.model_fixture import load_model_fixture
 
-            scope = {'json': json}
-            exec(FAKE_MAIN, scope)
+            scope = load_model_fixture()
             mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
             state = mission.MissionControl({
                 'research_model_requests': 10, 'research_seconds': 100,
                 'finalization_model_requests': 2, 'finalization_seconds': 10, 'max_consecutive_failures': 5})
             state.require_report('Research allowance reached.')
-            def plan(index, kwargs):
+            def plan(index: int, kwargs: JsonObject) -> SimpleNamespace:
                 assert expected == 'success' and index == 1, 'Uncontained owned worker admitted provider'
                 return scope['response'](content='Earlier verified finding.')
-            models = get_plugin_manager()._plugins['signal-scout'].module.model_requests
+            plugin = get_plugin_manager()._plugins['signal-scout'].module
+            assert plugin is not None
+            models = plugin.model_requests
             with scope['fake_main'](plan) as (agent, requests):
-                def stop():
+                def stop() -> None:
                     stops.append(True)
                     agent.interrupt(hard_cancel=True)
                 with native_plugin.bind_browser(gate, action_reference=native_plugin.load_action_reference(),
@@ -590,7 +669,9 @@ def test_BR_004_AG_006_AG_010_MI_035_late_child_gates_all_admission(boundary, na
             assert old[0].done.wait(5)
 
 
-def test_AG_006_AG_010_overlapping_settlement_cannot_drop_new_repair_charge(boundary, monkeypatch):
+def test_AG_006_AG_010_overlapping_settlement_cannot_drop_new_repair_charge(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import threading
 
     now = [0.0]
@@ -601,19 +682,19 @@ def test_AG_006_AG_010_overlapping_settlement_cannot_drop_new_repair_charge(boun
     fresh = lifetime.RequestAuthority('fresh')
     manager._begin_repair(old)
     parked, release, entering = threading.Event(), threading.Event(), threading.Event()
-    def old_done():
+    def old_done() -> bool:
         parked.set()
         assert release.wait(5)
         return True
     monkeypatch.setattr(old.done, 'is_set', old_done)
     now[0] = 3
     errors = []
-    def settle():
+    def settle() -> None:
         try:
             manager._end_repair()
         except Exception as error:
             errors.append(error)
-    def admit():
+    def admit() -> None:
         entering.set()
         try:
             manager._begin_repair(fresh)
