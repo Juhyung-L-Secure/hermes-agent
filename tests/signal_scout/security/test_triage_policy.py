@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import importlib
 from types import ModuleType, SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 
 import pytest
 
@@ -290,20 +290,29 @@ def test_BR_003_AG_005_uncontained_failure_preserves_stop_before_cleanup(
 def test_AE_006_AG_005_switch_tab_acknowledgment_survives_observation_failure(
     boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    def missing_observation(target: str, *, selected: bool) -> NoReturn:
+        assert target == 'existing-tab' and selected
+        raise TimeoutError('Observation reply missing')
+
     gate = boundary.session
     frame = SimpleNamespace(session='owned', parent=None)
     cdp, sent = transport([{'id': 1, 'result': {}}])
     gate._cdp = cdp
     monkeypatch.setattr(gate, '_execute', session_module.BrowserSession._execute.__get__(gate))
     monkeypatch.setattr(gate, '_frames', lambda _: SimpleNamespace(frames={'root': frame}))
-    monkeypatch.setattr(gate, '_inspect_snapshot', lambda _: (_ for _ in ()).throw(TimeoutError('Observation reply missing')))
+    monkeypatch.setattr(gate, '_page', missing_observation)
+    monkeypatch.setattr(gate, '_snapshot', lambda *_: '- heading "Recovered"')
     result = gate.dispatch({'action': 'switch_tab', 'args': {'target_id': 'existing-tab'}})
     assert sent == [{'id': 1, 'method': 'Target.activateTarget', 'params': {'targetId': 'existing-tab'}}]
+    assert result['status'] == 'incomplete' and result['execution_started'] is True
     assert is_action_failure(result['data']['failure'])
+    assert result['data']['failure']['kind'] == 'command_timeout'
     mutation, = result['data']['failure']['commands']
     assert mutation['intent'] == 'mutate' and mutation['acknowledged'] is True
     assert result['data']['failure']['remote_effects'] == 'acknowledged'
     assert result['data']['failure']['phase'] == 'observation'
+    assert result['data']['capture']['state'] == 'fresh'
+    assert result['data']['target_id'] == 'existing-tab' and result['data']['snapshot'] == '- heading "Recovered"'
 
 
 def test_BR_003_AG_010_denied_restart_does_not_disable_healthy_browser(

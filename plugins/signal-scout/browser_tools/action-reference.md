@@ -2,11 +2,13 @@
 
 `browser_scout` accepts one object with required `action` string and `args` object, plus optional `activity` string. No other outer fields are accepted. Each action accepts exactly the argument keys below; every argument value is a string. `activity` optionally describes browsing progress. Trusted allowed/blocked permissions and ordinary exact-target checks apply to every new proposal.
 
-Examples illustrate syntax only. Actual `ref` values must come from a current snapshot and match `@s[1-9][0-9]*`. Actual nonempty `target_id` values must come from `list_tabs`; IDs have no further syntax rule. Invented, obsolete or example targets do not identify current browser elements.
+Examples illustrate syntax only. Use the exact `ref` from the current page's snapshot or a live update. References match `@s[1-9][0-9]*`. Get `target_id` values from `list_tabs`. Never invent a target or reuse one from a previous document.
+
+When a new page loads, Scout supplies a text snapshot and a viewport image when available. After an action on the same page, read the result and any changes since the last update. Use a new control's reference directly. If you need a missing reference or state, request `snapshot`. For visual changes such as scrolling or drawing, request `screenshot` when you need to see the result.
 
 ## Actions and examples
 
-`click` requires `ref` for an observed element. To use a visible radio or checkbox label, click its own bracketed reference and verify the control's `checked` state in the returned snapshot.
+`click` requires `ref` for an observed element. To use a visible radio or checkbox label, click its own bracketed reference. Check the control's `checked` state and request a snapshot if the update omits it.
 
 ```json
 {"action":"click","args":{"ref":"@s1"},"activity":"Inspect an observed link"}

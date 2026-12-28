@@ -68,8 +68,8 @@ with Browser(config) as browser:
     assert replacement != choice
     assert f'- radio "Local feed" checked=false [{current}]' in fresh.splitlines()
     selected = action('click', ref=replacement)
-    assert selected['status'] == 'success'
-    assert f'- radio "Local feed" checked=true [{current}]' in selected['data']['snapshot'].splitlines()
+    assert selected['status'] == 'success' and 'snapshot' not in selected['data']
+    assert f'- radio "Local feed" checked=true [{current}]' in action('snapshot')['data']['snapshot'].splitlines()
     assert evaluate('[feed.checked,other.checked,events]') == [True, False, [['span', True], ['input', True]]]
     evaluate('events.length=0;true')
     box = reference(fresh, 'Include updates')
@@ -77,8 +77,8 @@ with Browser(config) as browser:
     assert 'label' in rejected(box)
     check, = labels(fresh, 'checkbox', box)
     updated = action('click', ref=check)
-    assert updated['status'] == 'success'
-    assert f'- checkbox "Include updates" checked=true [{box}]' in updated['data']['snapshot'].splitlines()
+    assert updated['status'] == 'success' and 'snapshot' not in updated['data']
+    assert f'- checkbox "Include updates" checked=true [{box}]' in action('snapshot')['data']['snapshot'].splitlines()
     assert evaluate('[box.checked, events]') == [True, [['label',True], ['input',True]]]
 ''', timeout=120)
 
@@ -90,8 +90,7 @@ from unittest.mock import patch
 with Browser(config) as browser:
     gate = browser.session()
     assert gate.take_page_observation() is None
-    navigation = gate.request({'action':'navigate', 'args':{'url':'http://public.test/safe'}})
-    assert navigation['status'] == 'success'
+    browser.navigate('http://public.test/safe')
     browser.command('eval', """(() => {
         for (let i=0; i<9; i++) {
             const frame = document.createElement('iframe');
@@ -117,7 +116,7 @@ with Browser(config) as browser:
     assert 'public fixture survives' in view.snapshot and all(
         f'Child view {i}' in view.snapshot for i in range(9)), view.snapshot
     assert gate.take_page_observation() is None
-    assert gate.request({'action':'navigate', 'args':{'url':'http://public.test/safe'}})['status'] == 'success'
+    browser.navigate('http://public.test/safe')
     browser.command('eval', """document.body.insertAdjacentHTML('beforeend',
         '<iframe srcdoc="<button>Old child action</button>"></iframe>');true""")
     deadline = time.monotonic() + 5
@@ -133,7 +132,8 @@ with Browser(config) as browser:
     assert partial.failure is None and 'unavailable frame branch omitted' in partial.snapshot, partial.note
     assert 'Old child action' not in partial.snapshot and 'public fixture survives' in partial.snapshot
 
-    assert gate.request({'action':'navigate', 'args':{'url':'http://public.test/safe'}})['status'] == 'success'
+    navigation = gate.request({'action':'navigate', 'args':{'url':'http://public.test/safe'}})
+    assert navigation['status'] == 'success' and 'public fixture survives' in navigation['data']['snapshot']
     def change_document(self, method, *args, **kwargs):
         reply = original(self, method, *args, **kwargs)
         if method == 'Page.captureScreenshot':

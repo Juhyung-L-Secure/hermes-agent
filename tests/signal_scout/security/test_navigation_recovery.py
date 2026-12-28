@@ -148,7 +148,8 @@ def recovery_boundary(
     boundary.browser.verify_control = lambda: None
     monkeypatch.setattr(boundary.session, '_frames', lambda _: session_module._FrameScan({'root':SimpleNamespace(parent=None,session='owned')}))
     monkeypatch.setattr(boundary.session, '_inspect_snapshot', lambda _: '- heading "Current incomplete observation"')
-    monkeypatch.setattr(boundary.session, '_page', lambda target: cdp_module._Page(cdp_module._DocumentKey('owned','root','current',2),
+    key = cdp_module._DocumentKey('owned', 'root', 'current', 2)
+    monkeypatch.setattr(boundary.session, '_page', lambda target: cdp_module._Page(key,
         boundary.session._inspect_snapshot(target), 'http://public.test/current', 'loading'))
     pending = iter(outcomes)
     def execute(action: str, args: dict[str, str], invoke: InvokeEffect) -> _ObservedEffect:
@@ -160,7 +161,11 @@ def recovery_boundary(
                 raise value
             assert boundary.session._authority is not None
             boundary.session._authority.action_acknowledged = True
-            return observed(cdp_module._NavigationOutcome(value), boundary.session._navigation_page(boundary.session._cdp))
+            outcome = cdp_module._NavigationOutcome(value)
+            if outcome is cdp_module._NavigationOutcome.SAME_DOCUMENT:
+                state = cdp_module._PageState(key, args['url'], 'complete')
+                return cdp_module._ObservedEffect(outcome, 'same', state, 5, 0.125)
+            return observed(outcome, boundary.session._navigation_page(boundary.session._cdp))
         value = invoke(effect)
         if boundary.session._cdp is None:
             raise session_module.BrowserFailure('Browser control unavailable.')
@@ -301,9 +306,39 @@ def test_AG_008_first_complete_attempt_returns_without_retry(
     request=recovery_boundary(boundary,monkeypatch,[outcome])
     result=boundary.session.dispatch(request)
     assert result['status']=='success' and result['reason'] is None and result['execution_started'] is True
-    assert result['data']['snapshot']=='- heading "Current incomplete observation"'
+    assert result['data']['target_id']=='owned-page'
+    if outcome=='same_document':
+        assert 'snapshot' not in result['data']
+        assert result['data']['observation']['document_relation']=='same'
+    else:
+        assert result['data']['snapshot']=='- heading "Current incomplete observation"'
     assert result['data']['observation']['state']==outcome
     assert len(boundary.effects)==1 and [item[0] for item in boundary.calls]==['execute']
+
+
+def test_AG_008_same_document_retry_preserves_incomplete_observation(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = recovery_boundary(boundary, monkeypatch, ['loading_error', 'same_document', 'ready'], retries=2)
+    url = 'http://public.test/original#section'
+    request['args'] = {'url': url}
+    key = cdp_module._DocumentKey('owned', 'root', 'current', 2)
+    pages = iter([
+        cdp_module._Page(key, 'Initial loading error', 'http://public.test/original', 'loading'),
+        cdp_module._Page(key, 'Still on the original page', url, 'complete'),
+    ])
+    monkeypatch.setattr(boundary.session, '_page', lambda _: next(pages))
+    result = boundary.session.dispatch(request)
+    assert result['status'] == 'incomplete' and result['execution_started'] is True
+    assert result['reason'] == 'Browser navigation recovery did not establish document readiness.'
+    assert boundary.effects == [('navigate', {'url': url})] * 2
+    assert result['data']['requested_url'] == url
+    assert result['data']['snapshot'] == 'Still on the original page'
+    assert result['data']['target_id'] == 'owned-page'
+    assert result['data']['observation'] == {
+        'state': 'same_document', 'document_relation': 'same', 'url': url, 'ready_state': 'complete',
+        'commands_acknowledged': True, 'action_completed': False, 'timeout_seconds': 5, 'elapsed_seconds': 0.125,
+    }
 
 
 def test_AG_008_later_execution_failure_preserves_aggregate_started(
@@ -551,13 +586,18 @@ def test_AG_008_same_document_requires_matching_root_and_requested_url(
             parent=None, session='owned', loader=frame['loaderId'], document=2)})
     monkeypatch.setattr(gate, '_frames', frames)
     key = cdp_module._DocumentKey('owned', 'root', loader, 2)
-    monkeypatch.setattr(gate, '_page', lambda _: cdp_module._Page(key, '- heading "Observed"', url, 'complete'))
+    captures: list[str] = []
+    def page(target: str) -> _Page:
+        captures.append(target)
+        return cdp_module._Page(key, '- heading "Observed"', url, 'complete')
+    monkeypatch.setattr(gate, '_current_page', lambda: cdp_module._PageState(key, url, 'complete'))
+    monkeypatch.setattr(gate, '_page', page)
     args = {'url': 'http://PUBLIC.TEST:80/path/../current' + requested_suffix}
     with caplog.at_level(logging.INFO):
         result = gate.dispatch({'action': 'navigate', 'args': args})
     assert result['status'] == expected and result['execution_started'] is True, result
     data = result['data']
-    assert data['snapshot'] == '- heading "Observed"' and data['target_id'] == 'owned-page'
+    assert data['target_id'] == 'owned-page'
     assert data['requested_url'] == args['url']
     observation = data['observation']
     assert observation['url'] == url and observation['commands_acknowledged'] is True
@@ -566,8 +606,10 @@ def test_AG_008_same_document_requires_matching_root_and_requested_url(
     assert observation['document_relation'] == ('same' if expected == 'success' else 'unknown')
     if expected == 'success':
         assert observation['state'] == 'same_document' and result['reason'] is None
+        assert 'snapshot' not in data and captures == []
     else:
         assert observation['state'] == 'unconfirmed', result
+        assert data['snapshot'] == '- heading "Observed"' and captures == ['owned-page']
         assert result['reason'] is not None
         reason = result['reason'].lower()
         assert reason and 'deadline' not in reason and 'timeout' not in reason

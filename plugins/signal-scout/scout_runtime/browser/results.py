@@ -93,6 +93,7 @@ class RecoveryDetails(TypedDict, total=False):
 class BrowserData(TypedDict, total=False):
     action_reference: str
     snapshot: str
+    note: str
     target_id: str
     requested_url: str
     tabs: list[_Tab]

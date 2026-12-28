@@ -64,6 +64,13 @@ class _DocumentKey:
 
 
 @dataclass(frozen=True)
+class _PageState:
+    key: _DocumentKey
+    url: str
+    ready_state: str
+
+
+@dataclass(frozen=True)
 class _Page:
     key: _DocumentKey
     snapshot: str
@@ -75,7 +82,7 @@ class _Page:
 class _ObservedEffect:
     outcome: _NavigationOutcome
     document_relation: str
-    page: _Page
+    page: _Page | _PageState
     timeout: float
     elapsed: float
 
@@ -172,7 +179,7 @@ class _Observation:
             return _NavigationOutcome.READY
         return _NavigationOutcome.UNCONFIRMED
 
-    def classify(self, page: _Page) -> tuple[_NavigationOutcome, str]:
+    def classify(self, page: _Page | _PageState) -> tuple[_NavigationOutcome, str]:
         key = page.key
         outcome = self.candidate(key)
         if outcome in {_NavigationOutcome.READY, _NavigationOutcome.RESTORED} and key != self.confirmed:
@@ -473,9 +480,15 @@ class _CDP:
                 response_received, wait_state, protocol_code, protocol_message, exc_info=True)
             raise
 
+    def confirmed_document(self, key: _DocumentKey) -> bool:
+        observation = self._observation
+        return (observation is not None and observation.confirmed == key
+                and observation.candidate(key) in {_NavigationOutcome.READY, _NavigationOutcome.RESTORED})
+
     def observe(self, effect: Callable[[], object], origin: str | _DocumentKey,
                 inspect: Callable[[], _DocumentKey], capture: Callable[[], _Page], *, explicit: bool = False,
                 interaction: bool = False, authority: "RequestAuthority | None" = None,
+                current: Callable[[], _PageState] | None = None,
                 after_ack: Callable[[], None] | None = None) -> _ObservedEffect:
         if self._observation is not None:
             raise RuntimeError("Browser observation is already active.")
@@ -519,10 +532,15 @@ class _CDP:
                 except TimeoutError:
                     document_timeout = observation.navigation
                     break
-            page = capture()
+            same = observation.native is _NavigationOutcome.SAME_DOCUMENT if explicit else observation.same_document
+            page = current() if current is not None and (same or not observation.navigation) else capture()
+            outcome, relation = observation.classify(page)
+            if isinstance(page, _PageState) and outcome not in {
+                    _NavigationOutcome.CURRENT, _NavigationOutcome.SAME_DOCUMENT}:
+                page = capture()
+                outcome, relation = observation.classify(page)
             if self.connection is not connection:
                 raise RuntimeError("Browser control connection changed.")
-            outcome, relation = observation.classify(page)
             elapsed = time.monotonic() - began
             if document_timeout and outcome is _NavigationOutcome.UNCONFIRMED:
                 outcome = _NavigationOutcome.OBSERVATION_TIMEOUT

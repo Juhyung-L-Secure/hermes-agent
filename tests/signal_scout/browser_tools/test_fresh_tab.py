@@ -29,6 +29,7 @@ mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
 class Chromium:
     def __init__(self) -> None:
         self.pages = {'owned-page': 'https://public.test/'}
+        self.documents = {'owned-page': ('loading', '')}
         self.commands = []
         self.connections = []
         self.events = []
@@ -80,6 +81,7 @@ class Chromium:
         return wire
 
     def reply(self, tab: str, method: str, params: JsonObject) -> JsonObject:
+        ready_state, title = self.documents.get(tab, ('complete', ''))
         if method == 'Target.getTargets':
             return {'targetInfos': [{'targetId': key, 'type': 'page', 'url': url, 'title': ''}
                                     for key, url in self.pages.items()]}
@@ -104,15 +106,19 @@ class Chromium:
             if params['expression'] == 'document':
                 return {'result': {'objectId': 'doc'}}
             if params['expression'] == 'document.readyState':
-                return {'result': {'value': 'loading'}}
-            if params['expression'] == 'globalThis.__scoutPageChanges?.()':
+                return {'result': {'value': ready_state}}
+            if params['expression'] == '({url:location.href,readyState:document.readyState})':
+                return {'result': {'value': {'url': self.pages[tab], 'readyState': ready_state}}}
+            if params['expression'] in ('globalThis.__scoutPageChanges?.()', 'globalThis.__scoutPageChanges?.(0)'):
                 return {'result': {'value': {'id': tab, 'sequence': 0, 'records': [],
                                              'blank': self.pages[tab] == 'about:blank'}}}
             return {'result': {'value': self.marker}}
         if method == 'DOM.describeNode':
             return {'node': {'backendNodeId': 4}}
         if method == 'Accessibility.getFullAXTree':
-            return {'nodes': [{'frameId': params['frameId'], 'nodeId': '1', 'role': {'value': 'RootWebArea'}}]}
+            return {'nodes': [{'frameId': params['frameId'], 'nodeId': '1', 'backendDOMNodeId': 4,
+                               'role': {'value': 'RootWebArea'},
+                               'name': {'value': title if params['frameId'] == 'root' else ''}}]}
         return {}
 
     def effects(self) -> list[tuple[str, JsonObject]]:
@@ -138,6 +144,22 @@ CRASH = {'method': 'Inspector.targetCrashed', 'sessionId': 'session-owned-page'}
 CREATE = ('Target.createTarget', {'url': 'about:blank', 'background': True})
 ACTIVATE = ('Target.activateTarget', {'targetId': 'fresh'})
 CLOSE = ('Target.closeTarget', {'targetId': 'fresh'})
+
+
+def test_BR_008_switch_to_loading_tab_delivers_ready_text_once(renderer: Renderer) -> None:
+    gate, chrome = renderer
+    gate._permissions['screenshot'] = 'blocked'
+    chrome.pages['report'] = 'https://public.test/report'
+    chrome.documents['report'] = ('loading', 'Loading report')
+    switched = gate.request({'action': 'switch_tab', 'args': {'target_id': 'report'}})
+    assert switched['status'] == 'success' and switched['data']['target_id'] == 'report'
+    assert 'Loading report' in switched['data']['snapshot']
+
+    chrome.documents['report'] = ('interactive', 'Quarterly results')
+    page = gate.take_page_observation()
+    assert page is not None and page.failure is None and page.snapshot is not None
+    assert 'Quarterly results' in page.snapshot and 'Loading report' not in page.snapshot
+    assert gate.take_page_observation() is None
 
 
 @pytest.mark.parametrize('events', [[], [CRASH, CRASH],

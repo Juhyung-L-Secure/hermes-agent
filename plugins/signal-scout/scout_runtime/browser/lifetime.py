@@ -664,10 +664,11 @@ class BrowserRequests:
                         authority.done.set()
             return result
 
+        publish_cursor = False
         try:
             timeout = policy['request_timeout']
             if proposal is PAGE_OBSERVATION:
-                timeout = min(timeout, policy['observation_timeout'])
+                timeout = min(timeout, policy['page_update_timeout'])
             authority.deadline = time.monotonic() + timeout
             bounded = run_bounded_sync(work, timeout, label='scout-browser-request',
                                        on_timeout=expire)
@@ -684,11 +685,11 @@ class BrowserRequests:
                         self.replacement_required = False
                         self.use = BrowserUse.READY
                     root._refs, root._selected = private._refs, private._selected
-                    root._page_cursor = private._page_cursor
                     if proposal is not PAGE_OBSERVATION:
                         self.unavailable_page = ((root._browser.generation, root._target)
                             if result['data'].get('recovery', {}).get('kind') == 'page_unavailable' else None)
             result = self._finish(private, authority, result, on_terminal=notify_stop)
+            publish_cursor = result['status'] == 'success' or private._page_cursor is None
         except RequestRevoked:
             authority.revoke()
             result = self._finish(private, authority, authority.feedback(), on_terminal=notify_stop)
@@ -700,6 +701,8 @@ class BrowserRequests:
                 if self.active is authority:
                     if authority.revoked.is_set():
                         result = self._finish(private, authority, authority.feedback())
+                    elif publish_cursor:
+                        root._page_cursor = private._page_cursor
                     if authority not in self.abandoned:
                         self.abandoned.append(authority)
                     self._settle_lifecycle()

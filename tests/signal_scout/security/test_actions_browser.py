@@ -20,22 +20,36 @@ def test_BR_008_BR_009_real_document_view_and_delayed_change(
     stack.browser_probe(SETUP + '\nallow_image=' + repr(allow_image) + r'''
 config['browser']['action_permissions']['screenshot']='allowed' if allow_image else 'blocked'
 from unittest.mock import patch
-with Browser(config) as browser:
+captures=[]
+native=g._CDP.command
+def command(cdp,method,*args,**kwargs):
+    if method=='Accessibility.getFullAXTree':
+        captures.append(method)
+    return native(cdp,method,*args,**kwargs)
+
+with Browser(config) as browser, patch.object(g._CDP,'command',command):
     gate=browser.session()
     def action(name,args=None):
         result=gate.request({'action':name,'args':args if args is not None else {}})
-        assert result['status']=='success', result
+        assert result['status']=='success' and result['execution_started'] is True, result
+        assert result['data']['target_id']==gate._selected
         return result['data']
 
-    def view_of(title):
+    def view_of(navigation,title,changes=()):
+        before=len(captures)
         current=gate.take_page_observation()
-        assert current is not None and title in current.snapshot, current
-        assert current.changes==()
+        assert current is not None and current.failure is None, current
+        if navigation is None:
+            assert title in current.snapshot and len(captures)==before+1
+        else:
+            assert title in navigation['snapshot'] and current.snapshot is None
+            assert len(captures)==before
+        assert current.changes==changes,current.changes
         if allow_image:
             assert current.png[:8]==b'\x89PNG\r\n\x1a\n' and current.note is None
         else:
             assert current.png is None and current.note=='Browser screenshot permission blocks viewport capture.'
-        return current
+        assert gate.take_page_observation() is None
 
     if allow_image:
         assert gate.take_page_observation() is None
@@ -45,46 +59,148 @@ with Browser(config) as browser:
         assert enrollment.snapshot is None and enrollment.png is None
         assert enrollment.failure['status']=='incomplete'
         assert enrollment.note=='Selected page observation is unavailable. A later request may refresh the view.'
-    action('navigate',{'url':'http://public.test/observation-controls'})
-    first=view_of('Observation controls')
+    first=action('navigate',{'url':'http://public.test/observation-controls'})
+    browser.command('eval',"document.body.append('After the baseline');true")
+    view_of(first,'Observation controls',('Added text "After the baseline".',))
+    assert len(captures)==1
 
     browser.command('eval', """(() => {
         for (let index = 0; index < 2; index++) {
             const link = document.createElement('a');
             link.textContent = 'Rice cultivation';
+            link.href = '#rice';
+            link.onclick = e => { e.preventDefault(); window.chosen = index; };
             document.body.append(link);
+            document.body.append('Rice source');
         }
         return true;
     })()""")
-    same=action('click',{'ref':reference(first.snapshot,'Same document section')})
-    assert same['observation']['state']=='same_document', same
+    same=action('click',{'ref':reference(first['snapshot'],'Same document section')})
+    assert same['observation']['state']=='same_document' and 'snapshot' not in same, same
     delta=gate.take_page_observation()
-    assert delta.changes==('Added link "Rice cultivation".', 'Added link "Rice cultivation".'), delta
     assert delta.snapshot is None and delta.png is None and delta.note is None
+    first_link,second_link=delta.changes[::2]
+    assert delta.changes[1::2]==('Added text "Rice source".','Added text "Rice source".')
+    refs=[reference(link,'Rice cultivation') for link in (first_link,second_link)]
+    assert refs[0]!=refs[1]
+    assert all('Added link "Rice cultivation"' in link for link in (first_link,second_link))
+    assert 'snapshot' not in action('click',{'ref':refs[1]})
+    assert browser.command('eval','window.chosen')['result']==1
     assert gate.take_page_observation() is None
+    for name,args,fragment in [('navigate',{'url':'http://public.test/observation-controls#rice'},'#rice'),
+                               ('back',{},'#section')]:
+        result=action(name,args)
+        assert result['observation']['state']=='same_document' and 'snapshot' not in result
+        assert result['observation']['url']=='http://public.test/observation-controls'+fragment
+        assert gate.take_page_observation() is None
+    assert len(captures)==1
 
     blocked=gate.request({'action':'navigate','args':{'url':'file:///etc/hosts'}})
     assert blocked['status']=='rejected' and blocked['execution_started'] is False
     assert gate.take_page_observation() is None
 
     browser.command('eval',"document.body.append('Old document change');true")
-    followed=action('click',{'ref':reference(first.snapshot,'Follow observed link')})
+    followed=action('click',{'ref':reference(first['snapshot'],'Follow observed link')})
     assert followed['observation']['state']=='ready', followed
-    view_of('Navigation attempt ')
+    view_of(followed,'Navigation attempt ')
+    assert len(captures)==2
 
-    action('navigate',{'url':'http://public.test/observation-controls'})
-    restored=view_of('Observation controls')
-    action('type',{'ref':reference(restored.snapshot,'Navigation query'),'text':'late change'})
+    restored=action('navigate',{'url':'http://public.test/observation-controls'})
+    view_of(restored,'Observation controls')
+    typed=action('type',{'ref':reference(restored['snapshot'],'Navigation query'),'text':'late change'})
+    assert 'snapshot' not in typed and len(captures)==3
     entered=action('keypress',{'key':'Enter'})
     assert entered['observation']['url'].endswith('/navigation/always/enter-observation?q=late+change')
-    view_of('Navigation attempt ')
+    view_of(entered,'Navigation attempt ')
+    assert len(captures)==4
 
     browser.command('eval',"setTimeout(()=>location.assign('/navigation404'),80);true")
     deadline=time.monotonic()+5
     while not browser.command('eval',"location.pathname==='/navigation404' && document.readyState!=='loading'")['result']:
         assert time.monotonic()<deadline, 'Delayed navigation did not load'
-    view_of('Loaded 404 fixture')
+    view_of(None,'Loaded 404 fixture')
 ''', timeout=180)
+
+
+def test_AE_001_BR_009_live_controls_keep_identity_and_reject_replacements(fixture_web: WebFixture) -> None:
+    stack, _, _, _ = fixture_web
+    stack.browser_probe(SETUP + r'''
+with Browser(config) as browser:
+    gate = browser.session()
+    def action(name, **args):
+        result = gate.request({'action': name, 'args': args})
+        assert result['status'] == 'success' and result['execution_started'] is True, result
+        assert result['data']['target_id'] == gate._selected
+        if name == 'click':
+            assert 'snapshot' not in result['data']
+        return result['data']
+
+    def changes():
+        page = gate.take_page_observation()
+        assert page.failure is None and page.note is None and page.snapshot is None and page.png is None
+        return page.changes
+
+    initial = action('navigate', url='http://public.test/observation-controls')
+    original = reference(initial['snapshot'], 'Show choices')
+    assert gate.take_page_observation().snapshot is None
+    browser.command('eval', """(() => {
+        window.clicks = [];
+        document.addEventListener('click', e => clicks.push([e.target.id, e.isTrusted]));
+        const opener = document.querySelector('#dropdown');
+        opener.setAttribute('aria-label', 'Browse varieties');
+        opener.onclick = () => {
+            const menu = document.createElement('div');
+            menu.innerHTML = '<div><button role="option" id="rice">Wild rice</button></div>' +
+                '<div role="menu" style="display:none"><button id="brown">Brown rice</button></div>';
+            menu.querySelector('#rice').onclick = () => { menu.lastElementChild.style.display = 'block'; };
+            document.body.append(menu);
+        };
+        document.body.insertAdjacentHTML('beforeend', '<button id="save">Save choice</button>');
+        document.body.append('Page-supplied [@s987654321]');
+        return true;
+    })()""")
+    renamed, added, untrusted = changes()
+    assert reference(renamed, 'Browse varieties') == original
+    assert 'Page-supplied' in untrusted and '[@s' not in untrusted
+    save = reference(added, 'Save choice')
+    action('click', ref=original)
+    menu, = changes()
+    assert 'option "Wild rice"' in menu
+    assert browser.command('eval', "document.querySelector('#brown').checkVisibility()")['result'] is False
+    action('click', ref=reference(menu, 'Wild rice'))
+    revealed, = changes()
+    assert 'Changed attribute style' in revealed and 'button "Brown rice"' in revealed, revealed
+    brown = reference(revealed, 'Brown rice')
+    action('click', ref=brown)
+    action('click', ref=save)
+    expected = [['dropdown', True], ['rice', True], ['brown', True], ['save', True]]
+    assert browser.command('eval', 'window.clicks')['result'] == expected
+    assert gate.take_page_observation() is None
+    snapshot = action('snapshot')['snapshot']
+    assert reference(snapshot, 'Browse varieties') == original
+    assert reference(snapshot, 'Save choice') == save
+    assert reference(snapshot, 'Brown rice') == brown
+
+    browser.command('eval', "document.querySelector('#save').replaceWith(document.querySelector('#save').cloneNode(true));true")
+    replaced, = changes()
+    replacement = reference(replaced, 'Save choice')
+    assert replacement != save
+    rejected = gate.request({'action': 'click', 'args': {'ref': save}})
+    assert rejected['status'] == 'rejected' and rejected['execution_started'] is False, rejected
+    assert browser.command('eval', 'window.clicks')['result'] == expected
+    action('click', ref=replacement)
+    assert browser.command('eval', 'window.clicks')['result'] == expected + [['save', True]]
+    browser.command('eval', """(() => {
+        document.querySelector('#save').remove();
+        const temporary = document.createElement('button');
+        temporary.textContent = 'Preview';
+        document.body.append(temporary);
+        temporary.remove();
+        return true;
+    })()""")
+    assert changes() == ('Removed button "Save choice".', 'Added button "Preview".', 'Removed button "Preview".')
+    assert gate.take_page_observation() is None
+''', timeout=120)
 
 
 @pytest.mark.parametrize('retries', [0,1,4])
@@ -195,18 +311,21 @@ with Browser(config) as browser:
         assert result['status']=='success',result
         assert heading in result['data']['snapshot'] and result['data']['target_id']==tab
     assert result['data']['observation']['url']=='http://v6.test/safe'
-    browser.command('eval',"document.body.insertAdjacentHTML('beforeend','<h1 id=section>Retained fragment target</h1>');true")
+    browser.command('eval',"""document.body.insertAdjacentHTML('beforeend','<button id=section>Retained fragment target</button>');
+        document.querySelector('#section').onclick = e => { window.activated = e.isTrusted; }; true""")
+    target=reference(successful(gate,'snapshot')['snapshot'],'Retained fragment target')
     for requested,destination in [
         ('http://v6.test/safe#section','http://v6.test/safe#section'),
         ('http://v6.test/path/../safe#next','http://v6.test/safe#next')]:
-        result=dispatch(gate,'navigate',{'url':requested})
-        assert result['status']=='success' and result['reason'] is None and result['execution_started'] is True,result
-        same=result['data']
+        same=successful(gate,'navigate',{'url':requested})
         state=same['observation']
         assert state['state']=='same_document' and state['document_relation']=='same',same
         assert state['commands_acknowledged'] is True and state['action_completed'] is True
         assert state['url']==destination and same['requested_url']==requested
-        assert same['target_id']==tab and 'Retained fragment target' in same['snapshot']
+        assert same['target_id']==tab and 'snapshot' not in same
+        assert browser.command('eval','location.href')['result']==destination
+    successful(gate,'click',{'ref':target})
+    assert browser.command('eval','window.activated')['result'] is True
     assert browser.ready and not browser.failed
 ''', timeout=120)
 
@@ -220,22 +339,24 @@ with Browser(config) as browser:
     gate=browser.session(target_id=tab)
     captures=[];native=adapter._command
     def command(method,params=None,session=None,**kwargs):
-        if method=='Page.captureScreenshot': captures.append(method)
+        if method in {'Page.captureScreenshot','Accessibility.getFullAXTree'}: captures.append(method)
         return native(method,params,session,**kwargs)
     adapter._command=command
-    result=successful(gate,'navigate',{'url':'http://public.test/gate'})
+    successful(gate,'navigate',{'url':'http://public.test/gate'})
     wait_ready(browser)
     snapshot=successful(gate,'snapshot')['snapshot']
     assert 'Guarded research controls' in snapshot and '<html' not in snapshot
+    assert set(captures)=={'Accessibility.getFullAXTree'}
+    captures.clear()
     result=successful(gate,'click',{'ref':reference(snapshot,'Controlled click')})
-    assert browser.command('eval','window.clicks')['result']==1
-    assert 'Clicked 1' in result['snapshot'] and result['snapshot']==adapter._inspect_snapshot(tab)
+    assert result['observation']['state']=='current' and result['observation']['action_completed'] is True
+    assert browser.command('eval',"[window.clicks,document.querySelector('#state').textContent]")['result']==[1,'Clicked 1']
     request={'action':'type','args':{'ref':reference(snapshot,'Gate query'),'text':'exact private type'},'activity':'Fill fixture query'}
     result=gate.dispatch(request);assert result['status']=='success'
     assert browser.command('eval',"document.querySelector('#query').value")['result']=='exact private type'
     assert set(result)=={'status','reason','execution_started','data'}
     assert result['reason'] is None and result['execution_started'] is True
-    assert result['data']=={'snapshot':adapter._inspect_snapshot(tab),'target_id':tab}
+    assert result['data']=={'target_id':tab}
     assert 'exact private type' not in repr(gate)
     successful(gate,'keypress',{'key':'Enter'})
     assert browser.command('eval','window.submits')['result']==1
@@ -243,11 +364,14 @@ with Browser(config) as browser:
     successful(gate,'keypress',{'key':'Control+a'})
     successful(gate,'type',{'ref':reference(snapshot,'Gate query'),'text':''})
     assert browser.command('eval',"document.querySelector('#query').value")['result']==''
-    assert captures==[], 'Ordinary browser action captured an implicit screenshot'
+    successful(gate,'scroll',{'direction':'down'})
+    assert browser.command('eval','scrollY')['result']>0
+    assert captures==[],captures
     png=successful(gate,'screenshot')['screenshot']['bytes']
     assert png[:8]==b'\x89PNG\r\n\x1a\n' and struct.unpack('>II',png[16:24])==(1280,720)
     assert captures==['Page.captureScreenshot']
-    assert successful(gate,'snapshot')['snapshot']==adapter._inspect_snapshot(tab)
+    assert 'Clicked 1' in successful(gate,'snapshot')['snapshot']
+    assert 'Accessibility.getFullAXTree' in captures
 ''', timeout=150)
 
 
@@ -380,7 +504,8 @@ with Browser(config) as browser:
         if adapter._evaluate(frame,"document.readyState==='complete' && !!document.querySelector('#click')")['value']: break
         assert time.monotonic()<deadline
     size=adapter._evaluate(frame,'({width:innerWidth,height:innerHeight,scale:devicePixelRatio})')['value']
-    successful(gate,'switch_tab',{'target_id':popup})
+    switched=successful(gate,'switch_tab',{'target_id':popup})
+    assert 'Guarded research controls' in switched['snapshot']
     assert gate._selected==popup and (size['width'],size['height'])!=(1280,720)
     raw=successful(gate,'screenshot')['screenshot']['bytes']
     assert struct.unpack('>II',raw[16:24])==(round(size['width']*size['scale']),round(size['height']*size['scale']))
@@ -418,7 +543,7 @@ with Browser(config) as browser:
     assert browser.command('eval',"document.querySelector('#query').value")['result']=='unlogged-type-poison'
     assert set(result)=={'status','reason','execution_started','data'}
     assert result['reason'] is None and result['execution_started'] is True
-    assert result['data']=={'snapshot':adapter._inspect_snapshot(tab),'target_id':tab}
+    assert result['data']=={'target_id':tab}
     assert 'unlogged-type-poison' not in repr(gate)
     assert browser.command('eval','window.clicks')['result']==0
     from pathlib import Path
@@ -449,7 +574,7 @@ with Browser(config) as browser:
     open_fixture(browser)
     adapter=browser.session();tab=adapter._tabs()[0]['target_id']
     gate=browser.session(target_id=tab)
-    snapshot=successful(gate,'snapshot')['snapshot'];native=adapter._command;native_page=adapter._page;dispatched=[]
+    snapshot=successful(gate,'snapshot')['snapshot'];native=adapter._command;dispatched=[]
     assert 'Guarded research controls' in snapshot
     def broken(method,params=None,session=None,**kwargs):
         if phase=='inspection' and method=='DOM.getContentQuads':
@@ -457,13 +582,11 @@ with Browser(config) as browser:
         if phase=='dispatch' and method=='Input.dispatchMouseEvent':
             dispatched.append(True)
             return native('Scout.executionDoesNotExist',{},session,**kwargs)
-        return native(method,params,session,**kwargs)
-    adapter._command=broken
-    if phase=='observation':
-        def snapshot_failure(_):
+        if phase=='observation' and method=='Runtime.evaluate' and adapter._active_authority.action_acknowledged:
             assert browser.command('eval','window.clicks')['result']==1
             raise RuntimeError('private post-action poison')
-        adapter._page=snapshot_failure
+        return native(method,params,session,**kwargs)
+    adapter._command=broken
     result=dispatch(gate,'click',{'ref':reference(snapshot,'Controlled click')})
     assert result['status']=='incomplete' and result['execution_started'] is (phase!='inspection'),result
     failure=result['data']['failure']
@@ -484,7 +607,7 @@ with Browser(config) as browser:
     assert browser.command('eval','window.clicks')['result']==(1 if phase=='observation' else 0)
     if phase=='dispatch':
         assert failure['command']['method']=='Scout.executionDoesNotExist' and not failure['command']['acknowledged']
-    adapter._command=native;adapter._page=native_page
+    adapter._command=native
     browser.command('eval',"document.querySelector('h1').textContent='Restored current evidence';true")
     current=successful(gate,'snapshot')
     assert current['target_id']==tab and 'Restored current evidence' in current['snapshot']
@@ -602,21 +725,24 @@ with Browser(config) as browser:
     connection=adapter._cdp;connection.observation_timeout=.6
     successful(gate,'navigate',{'url':'http://public.test/observation-controls'})
     snapshot=successful(gate,'snapshot')['snapshot']
-    start=time.monotonic()
     current=successful(gate,'click',{'ref':reference(snapshot,'Show choices')})
-    assert current['observation']['state']=='current' and 'Visible dropdown choices' in current['snapshot']
+    assert current['observation']['state']=='current'
     assert current['observation']['elapsed_seconds'] < .6
+    assert browser.command('eval', "document.querySelector('#menu').innerText")['result']=='Visible dropdown choices'
+    assert browser.command('eval', "document.querySelector('#menu').checkVisibility()")['result']
     linked=successful(gate,'click',{'ref':reference(snapshot,'Follow observed link')})
     assert linked['observation']['state']=='ready' and linked['observation']['url'].endswith('/navigation/always/link-observation')
     assert browser.command('eval','!document.images[0].complete')['result']
     restored=successful(gate,'back')
     assert 'Observation controls' in restored['snapshot'] and restored['observation']['url'].endswith('/observation-controls')
     snapshot=restored['snapshot']
+    query=reference(snapshot,'Navigation query')
     same=successful(gate,'click',{'ref':reference(snapshot,'Same document section')})
     assert same['observation']['state']=='same_document' and same['observation']['url'].endswith('#section')
     same_back=successful(gate,'back')
     assert same_back['observation']['state']=='same_document' and same_back['observation']['url'].endswith('/observation-controls')
-    successful(gate,'type',{'ref':reference(same_back['snapshot'],'Navigation query'),'text':'read'})
+    assert same_back['observation']['document_relation']=='same' and 'snapshot' not in same_back
+    successful(gate,'type',{'ref':query,'text':'read'})
     entered=successful(gate,'keypress',{'key':'Enter'})
     assert entered['observation']['state']=='ready' and '/navigation/always/enter-observation?q=read' in entered['observation']['url']
     assert 'Navigation attempt 1' in entered['snapshot']

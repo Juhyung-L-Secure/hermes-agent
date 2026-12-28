@@ -43,8 +43,9 @@ browser:
   command_timeout: 60
   request_timeout: 400
   capture_timeout: 3
-  observation_timeout: 5
+  observation_timeout: 30
   interaction_observation_timeout: 0.25
+  page_update_timeout: 10
   navigation_retries: 1
   scroll_pixels: 500
   action_permissions:

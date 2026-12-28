@@ -111,9 +111,10 @@ def test_MI_039_evidence_captures_observed_results_and_failures_without_transpor
     records.action('call-4', {'action': 'get_images'}, {'status': 'success',
                    'data': {'images': [{'src': 'https://images.test/?secret', 'alt': 'Rate table'}]}})
     records.action(None, {'action': 'snapshot', 'args': None}, {'data': None})
+    records.page(observation.PageObservation(png=b'secret'))
     rows = records.snapshot('Find fees.', 'Rate is $9.')
     assert [item['status'] for item in rows] == [
-        'success', 'rejected', 'success', 'incomplete', 'success', 'success', 'unavailable']
+        'success', 'rejected', 'success', 'incomplete', 'success', 'success', 'unavailable', 'success']
     assert rows[0]['host'] == 'plan.test' and rows[0]['target']['requested_host'] == 'route.test'
     assert rows[0]['observed'].startswith('Household rates.')
     assert rows[1]['target'] == {'ref': '@s1'} and rows[1]['execution_started'] is False
@@ -121,6 +122,7 @@ def test_MI_039_evidence_captures_observed_results_and_failures_without_transpor
     assert rows[2]['observed'] == 'Rates changed.\nFee is $9.' and rows[2]['image_omitted']
     assert rows[3]['reason'] == 'Capture expired.'
     assert [item['observed'] for item in rows[4:6]] == ['Service fees', 'Rate table']
+    assert rows[-1]['image_omitted'] is True and rows[-1]['observed'] == ''
     assert 'secret' not in json.dumps(rows)
 
 

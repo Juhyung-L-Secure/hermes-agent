@@ -190,8 +190,9 @@ Raw Compose `status`, `login`, `chat`, and helper commands receive the default f
 | `scout_mission.max_consecutive_failures` | 5 operational failures; ordinary format/stale/page rejections excluded |
 | `scout_mission.research_model_requests/research_seconds` | 100 logical model requests / 3600 seconds |
 | `scout_mission.finalization_model_requests/finalization_seconds` | 2 logical model requests / 60 seconds |
-| `browser.observation_timeout` | 5 seconds after final effect acknowledgment |
-| `browser.interaction_observation_timeout` | 0.25 seconds for click/key navigation detection |
+| `browser.observation_timeout` | 30 seconds for `DOMContentLoaded` after the browser acknowledges navigation |
+| `browser.interaction_observation_timeout` | 0.25 seconds to detect navigation after a click, keypress, or screenshot-based mouse action |
+| `browser.page_update_timeout` | 10 seconds to check the selected page for changes before a research model call |
 | `browser.navigation_retries` | 1 additional explicit-navigation attempt after ordinary loading error |
 | `browser.mode` | `headless` in production, `headed` for local WSLg debugging |
 | `browser.viewport.width/height/device_scale_factor` | 1280×720 main-window CSS contents / browser-wide scale 1 |
@@ -204,7 +205,11 @@ Command timeouts are integers from 1 through 120 seconds. Proxy/lifecycle timeou
 
 Hermes `agent.api_max_retries` counts total native application attempts. Value 1 means no retry; value 6 allows initial request plus 5 retries. Scout retains native retries and backoff, and uses mission-scoped middleware plus the native classified-error hook to stop after the configured total, including responses that native validation rejects after transport returns. Exhaustion logs its application-attempt count and ends the mission with failure. Permanent authentication/configuration errors retain native classification. Retry preserves the pending request, conversation prefix and completed browser effects. SDK retries can produce additional wire requests; the application budget does not claim a wire-attempt limit.
 
-`browser.observation_timeout` and `browser.interaction_observation_timeout` require finite positive numbers no greater than 120 seconds. Interaction allowance cannot exceed document allowance. Each starts after applicable effect acknowledgment. Healthy expiry returns current `incomplete` observation without replay. Response, capture, and cleanup have separate bounds, so default 5 seconds is no total-tool SLA. `browser.navigation_retries` requires nonnegative integer, initially 1. Booleans and nonintegers fail. Only acknowledged explicit-navigation loading errors permit original-URL retry. [Observation mechanics](../../plugins/signal-scout/scout_runtime/browser/README.md#observations-and-deadlines) preserve current-target checks, bounded retry, and fatal boundaries.
+All three browser observation timeouts require finite positive numbers up to 120 seconds. The interaction timeout cannot exceed the document timeout. After the browser acknowledges a click, keypress, or screenshot-based mouse action, Scout checks briefly for navigation. If navigation starts, Scout uses the document timeout measured from the same acknowledgment. Browser responses, capture, and cleanup have separate deadlines, so the full action can take longer.
+
+`browser.page_update_timeout` limits only the automatic page check before a research model call. The check also ends if `browser.request_timeout` expires first. If the operating file omits `browser.page_update_timeout`, Scout uses `browser.observation_timeout` for both navigation and the automatic check.
+
+If the document wait expires while the browser remains healthy, Scout returns the current observation as `incomplete` without repeating the action. `browser.navigation_retries` requires a nonnegative integer, initially 1. Booleans and nonintegers fail. Only acknowledged explicit-navigation loading errors permit original-URL retry. [Observation mechanics](../../plugins/signal-scout/scout_runtime/browser/README.md#observations-and-deadlines) preserve current-target checks, bounded retry, and fatal boundaries.
 
 These values are initial engineering defaults, configurable in the operating file. A successful replacement never resets cumulative limits. A spent replacement allowance leaves a healthy browser usable. Failure streak resets only after completed ordinary browser work in a usable state with resolved input. Host bounds mission lifetime by research plus finalization seconds, followed by existing bounded exact teardown. This is an active-run deadline, not a host-death watchdog.
 

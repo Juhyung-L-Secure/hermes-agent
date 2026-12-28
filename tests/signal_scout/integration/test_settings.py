@@ -288,6 +288,26 @@ def test_AG_008_required_observation_settings_reject_invalid_values(
         settings.load_settings(target)
 
 
+@pytest.mark.parametrize('value', [None, True, False, 0, -1, 121, float('inf'), float('nan'), '5'])
+def test_BR_009_page_update_timeout_rejects_invalid_values(value: bool | float | int | str | None) -> None:
+    config = yaml.safe_load(CONFIG.read_text())
+    config['browser']['page_update_timeout'] = value
+    with pytest.raises(ValueError, match=r'^Invalid Scout operating settings\.$'):
+        settings.parse_settings(yaml.safe_dump(config))
+
+
+def test_BR_009_page_update_timeout_defaults_to_document_wait_only_when_omitted() -> None:
+    config = yaml.safe_load(CONFIG.read_text())
+    browser = config['browser']
+    browser.update(observation_timeout=12.5, interaction_observation_timeout=0.2, page_update_timeout=120)
+    parsed = settings.parse_settings(yaml.safe_dump(config))['browser']
+    assert parsed['observation_timeout'] == 12.5
+    assert parsed['page_update_timeout'] == 120
+
+    del browser['page_update_timeout']
+    assert settings.parse_settings(yaml.safe_dump(config))['browser']['page_update_timeout'] == 12.5
+
+
 def test_AG_008_interaction_interval_cannot_exceed_document_allowance(tmp_path: Path) -> None:
     config=yaml.safe_load(CONFIG.read_text())
     config['browser'].update(observation_timeout=.1,interaction_observation_timeout=.25)

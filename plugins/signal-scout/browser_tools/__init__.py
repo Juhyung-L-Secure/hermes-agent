@@ -39,7 +39,7 @@ _SCHEMA = {
         "Add {to_x,to_y} for mouse_drag_xy or signed CSS pixels {delta_x,delta_y} for mouse_wheel. "
         "Use strings for all args. One gesture per PNG. During a hold use mouse_move_xy and mouse_up {view}. "
         "Optional activity describes browsing progress. "
-        "Use exact references from returned snapshots and IDs from list_tabs. "
+        "Use exact references from the current snapshot or live page updates and IDs from list_tabs. "
         "Rejected actions did not execute. Fatal outcomes stop the run. "
         "Navigation success confirms execution, even on an error page. Check data.observation.url "
         "and the snapshot for the actual destination and content. Incomplete navigation can still "

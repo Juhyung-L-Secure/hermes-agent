@@ -68,7 +68,11 @@ Healthy observation expiry returns first current incomplete capture without repl
 
 Hermes may choose ordinary `reload` after page or renderer failure. Reload attaches the selected owned target and issues `Page.reload` before frame, isolated-world or AX inspection, then obtains bounded fresh observation. No universal automatic page reload is added.
 
-Ordinary action replies include compact accessibility text and selected-page facts. An explicit screenshot captures the selected viewport as a PNG and checks its dimensions. During research, Scout reads page observations before a fresh model request. A newly selected document supplies text and clickable controls with a viewport PNG when screenshot permission allows it. A script in Chrome queues changes for that document. Each request takes its own batch, and retries replay the batch for their input.
+On navigation, Scout takes one text snapshot with references for the new document. The next research request includes that text, a viewport PNG when permitted, and any later changes. If a redirect loads a different document before the request, Scout reads that document and drops changes from the previous one.
+
+On the same page, successful clicks, typing, keypresses, scrolling, and mouse gestures return the action outcome. Following a link to a section of that page or going back to the previous section also keeps the current snapshot. The monitor reports changes to the main document in order, including references for new or changed controls it can still identify. Scout checks each reference against the original element before input. A retry uses the same changes as the original request.
+
+A property change, a canvas update, or a change inside an embedded page may leave no record in the main document. Use `snapshot` for current text and controls or `screenshot` for visible content. A history gap or a failed action can still trigger a fresh text snapshot.
 
 ## Diagnostics
 

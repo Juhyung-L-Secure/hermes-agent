@@ -86,10 +86,10 @@ def review_reply(request, goal, draft, *, quote=None, todos=()):
         assert case['evidence'] == []
         decision = {'verdict': 'partial', 'gap': goal, 'blocker': 'unavailable'}
     else:
-        page = case['evidence'][-1]
-        assert page['action'] == 'page_observation' and page['status'] == 'success'
-        assert page['image_omitted'] and quote in page['observed']
-        decision = {'verdict': 'complete', 'support': [{'id': page['id'], 'quote': quote}]}
+        source, = [row for row in case['evidence'] if quote in row['observed']]
+        assert source['action'] in ('navigate', 'click', 'mouse_click_xy') and source['status'] == 'success'
+        assert case['evidence'][-1]['image_omitted']
+        decision = {'verdict': 'complete', 'support': [{'id': source['id'], 'quote': quote}]}
     return ChatCompletion(id='review', model=request['model'], object='chat.completion', created=1,
         choices=[{'index': 0, 'finish_reason': 'stop', 'message': {
             'role': 'assistant', 'content': json.dumps(decision)}}])
@@ -205,9 +205,22 @@ def run_research(plan, *, draft, quote, todos=()):
 
 
 def test_BR_008_BR_009_native_research_delivers_live_chrome_observations(fixture_web: WebFixture) -> None:
+    """A live control can be clicked between document snapshots.
+
+    AG_005 AG_008 AE_001
+    """
     stack, _, _, _ = fixture_web
     stack.browser_probe(LIVE_RESEARCH + r'''
+import re
+
 task = {'id': 'rice', 'content': 'Read rice sources', 'status': 'in_progress'}
+captures = []
+native_command = g._CDP.command
+
+def command(cdp, method, *args, **kwargs):
+    if method == 'Accessibility.getFullAXTree':
+        captures.append(method)
+    return native_command(cdp, method, *args, **kwargs)
 
 def plan(index, request):
     if index == 1:
@@ -215,52 +228,79 @@ def plan(index, request):
 
     messages = request['messages']
     assert messages[-1]['role'] == 'tool', messages[-1]['role']
-    reply = wire_tool_replies(request)[-1]
-    if index == 2:
-        assert reply['name'] == 'browser_scout' and reply['tool_call_id'] == 'open-page'
+    replies = wire_tool_replies(request)
+    reply = replies[-1]
+    if index in (2, 6):
+        opening = index == 2
+        assert reply['tool_call_id'] == ('open-page' if opening else 'follow-link')
         parts = reply['content']
         assert isinstance(parts, list) and [part['type'] for part in parts] == ['text', 'text', 'image_url']
         navigation = model_result(reply)
-        assert navigation['status'] == 'success' and navigation['data']['observation']['url'] == url
+        assert navigation['status'] == 'success' and navigation['execution_started'] is True
+        data = navigation['data']
+        assert data['observation']['url'] == (url if opening else 'http://public.test/navigation/always/link-observation')
+        assert ('Observation controls' if opening else 'Navigation attempt 1') in data['snapshot']
+        assert len(captures) == (1 if opening else 2), captures
         page = observation(parts[1]['text'])
-        assert 'Observation controls' in page['snapshot']
+        assert set(page) == {'viewport'}, page
         image = parts[2]['image_url']['url']
         assert image.startswith('data:image/png;base64,')
         assert base64.b64decode(image.split(',', 1)[1], validate=True).startswith(b'\x89PNG\r\n\x1a\n')
+        if not opening:
+            return response(content='Live page observations received.')
         browser = adapter._binding.session._browser
         added = browser.command('eval', """(() => {
-            for (const title of ['Rice cultivation', 'Rice history']) {
-                const link = document.createElement('a');
-                link.textContent = title;
-                document.body.append(link);
-            }
+            document.querySelector('#dropdown').onclick = () => {
+                const menu = document.createElement('div');
+                const option = document.createElement('button');
+                option.textContent = 'Select rice';
+                option.onclick = () => document.body.append('Rice selection saved');
+                menu.append(option);
+                document.body.append(menu);
+            };
+            document.body.append('Rice cultivation');
+            document.body.append('Rice history');
             return location.href;
         })()""")
         assert added['result'] == url
         return response([tool({'todos': [task]}, name='todo_list', call_id='record-plan')])
 
+    assert len(captures) == 1, captures
+    baseline = model_result(replies[0])['data']
     if index == 3:
         assert reply['name'] == 'todo_list' and reply['tool_call_id'] == 'record-plan'
         stored, separator, browser_data = reply['content'].partition('\n\n' + frame)
         assert separator and json.loads(stored)['todos'] == [task]
         assert observation(frame + browser_data) == {
-            'changes': ['Added link "Rice cultivation".', 'Added link "Rice history".'],
+            'changes': ['Added text "Rice cultivation".', 'Added text "Rice history".'],
         }
-        opened = next(item for item in messages if item.get('tool_call_id') == 'open-page')
-        page = observation(opened['content'][1]['text'])
-        link = reference(page['snapshot'], 'Follow observed link')
-        return response([tool({'action': 'click', 'args': {'ref': link}}, call_id='follow-link')])
+        dropdown = reference(baseline['snapshot'], 'Show choices')
+        return response([tool({'action': 'click', 'args': {'ref': dropdown}}, call_id='open-menu')])
 
-    assert index == 4
-    assert reply['name'] == 'browser_scout' and reply['tool_call_id'] == 'follow-link'
-    page = observation(reply['content'][1]['text'])
-    assert 'Navigation attempt 1' in page['snapshot']
-    return response(content='Live page observations received.')
+    assert index in (4, 5)
+    assert reply['tool_call_id'] == ('open-menu' if index == 4 else 'select-rice')
+    original, separator, update_text = reply['content'].partition('\n\n' + frame)
+    assert separator, reply
+    click = model_result({**reply, 'content': original})
+    assert click['status'] == 'success' and click['execution_started'] is True
+    assert click['data']['target_id'] == baseline['target_id'] and 'snapshot' not in click['data']
+    page = observation(frame + update_text)
+    assert set(page) == {'changes'}, page
+    if index == 4:
+        change, = page['changes']
+        assert 'button' in change and 'Select rice' in change, change
+        option, = re.findall(r'\[(@s[1-9][0-9]*)\]', change)
+        return response([tool({'action': 'click', 'args': {'ref': option}}, call_id='select-rice')])
 
-outcome, requests = run_research(plan, draft='Live page observations received.',
-                                 quote='Navigation attempt 1', todos=[task])
+    assert page['changes'] == ['Added text "Rice selection saved".'], page
+    link = reference(baseline['snapshot'], 'Follow observed link')
+    return response([tool({'action': 'click', 'args': {'ref': link}}, call_id='follow-link')])
+
+with patch.object(g._CDP, 'command', command):
+    outcome, requests = run_research(plan, draft='Live page observations received.',
+                                     quote='Navigation attempt 1', todos=[task])
 assert outcome.get('final_response') == 'Live page observations received.'
-assert len(requests) == 4
+assert len(requests) == 6
 ''', timeout=150)
 
 
@@ -274,6 +314,7 @@ def test_BR_008_BR_009_AG_006_native_research_discards_late_viewport(
     with configured_mode(stack, tmp_path / 'browser', mode) as run, run:
         evidence = stack.browser_probe(LIVE_RESEARCH + r'''
 fresh_url = 'http://public.test/cli-mission'
+config['browser'].update(observation_timeout=24, page_update_timeout=4)
 release = threading.Event()
 held = []
 captures = []
@@ -288,7 +329,7 @@ def command(cdp, method, *args, **kwargs):
         if not held and json.loads(raw).get('id') == cdp.sequence:
             held.append(cdp.authority)
             print('Chrome screenshot reply held', cdp.sequence, time.monotonic())
-            assert release.wait(config['browser']['command_timeout'])
+            assert release.wait(12), 'The automatic page check exceeded its own deadline.'
         return raw
     with patch.object(cdp.connection, 'recv', receive):
         result = native_command(cdp, method, *args, **kwargs)
@@ -302,7 +343,7 @@ def plan(index, request):
     reply = wire_tool_replies(request)[-1]
     if index == 2:
         assert len(held) == 1 and held[0].revoked.is_set() and not held[0].done.is_set()
-        print('Observation revoked before model input', config['browser']['observation_timeout'], time.monotonic())
+        print('Observation revoked before model input', config['browser']['page_update_timeout'], time.monotonic())
         release.set()
         assert held[0].done.wait(5) and len(captures) == 1
         assert reply['tool_call_id'] == 'open-page'
@@ -312,14 +353,17 @@ def plan(index, request):
         assert navigation['status'] == 'success' and navigation['execution_started'] is True
         assert navigation['data']['operation']['action_acknowledged'] is True
         assert navigation['data']['observation']['url'] == url
+        assert navigation['data']['observation']['timeout_seconds'] == 24
         assert 'Observation controls' in navigation['data']['snapshot']
         assert observation(frame + note) == {
             'note': 'Selected page observation is unavailable. A later request may refresh the view.'}
         return response([tool({'action': 'navigate', 'args': {'url': fresh_url}}, call_id='fresh-page')])
 
     assert index == 3 and reply['tool_call_id'] == 'fresh-page'
-    assert model_result(reply)['data']['observation']['url'] == fresh_url
-    assert 'Controlled research source' in observation(reply['content'][1]['text'])['snapshot']
+    fresh = model_result(reply)
+    assert fresh['status'] == 'success' and fresh['data']['observation']['url'] == fresh_url
+    assert 'Controlled research source' in fresh['data']['snapshot']
+    assert set(observation(reply['content'][1]['text'])) == {'viewport'}
     assert len(captures) == 2 and captures[0] not in json.dumps(request['messages'])
     assert reply['content'][2]['image_url']['url'] == 'data:image/png;base64,' + captures[1]
     return response()
@@ -572,12 +616,13 @@ with Browser(config) as browser:
             results.append(result)
             assert result['status']=='success' and result['reason'] is None
             assert result['data']['target_id']==tab
-            snapshot=result['data']['snapshot']
-            assert '<html' not in snapshot and 'backendNodeId' not in snapshot
-            assert 'untrusted-tool-result' in snapshot and 'untrusted_tool_result' not in snapshot
             if index==2:
+                snapshot=result['data']['snapshot']
+                assert '<html' not in snapshot and 'backendNodeId' not in snapshot
+                assert 'untrusted-tool-result' in snapshot and 'untrusted_tool_result' not in snapshot
                 return response([tool({'action':'click','args':{'ref':reference(snapshot,'Below fold')},
                     'activity':'Inspect controlled button'},call_id='click')],content='')
+            assert 'snapshot' not in result['data']
             if index==3:
                 assert browser.command('eval','window.counts.click')['result']==1
                 return response([tool({'action':'keypress','args':{'key':'Tab'},
@@ -630,17 +675,19 @@ with Browser(config) as browser:
         if index==1:
             return response([tool({'action':'type','args':{'ref':ref,'text':text},
                 'activity':'Enter controlled query'})],content='')
-        assert index==2
         latest=wire_tool_replies(kwargs)[-1]
         result=model_result(latest)
         assert result['status']=='success' and result['reason'] is None
         assert result['execution_started'] is True and result['data']['target_id']==tab
-        assert browser.command('eval',"document.querySelector('#query').value")['result']==text
-        assert text in result['data']['snapshot']
-        assert set(result)=={'status','reason','execution_started','data'}
         data=result['data']
-        assert set(data)=={'snapshot','target_id','operation','triage'}
-        assert data['snapshot']==browser.session()._inspect_snapshot(tab)
+        if index==3:
+            assert latest['tool_call_id']=='read-query'
+            assert text in data['snapshot'] and data['snapshot']==browser.session()._inspect_snapshot(tab)
+            return response()
+        assert index==2
+        assert browser.command('eval',"document.querySelector('#query').value")['result']==text
+        assert set(result)=={'status','reason','execution_started','data'}
+        assert set(data)=={'target_id','operation','triage'}
         operation=data['operation']
         assert operation['remote_effects']=='acknowledged' and operation['action_acknowledged'] is True
         assert operation['unresolved_input'] is False
@@ -650,11 +697,11 @@ with Browser(config) as browser:
         assert operation['effect_commands_sent']==operation['effect_commands_acknowledged']==4
         assert all(item['send_started'] and item['sent'] and item['response_received']
             and item['response_valid'] and item['acknowledged'] for item in operation['commands'])
-        assert text not in json.dumps(operation,ensure_ascii=False)
+        assert text not in json.dumps(result,ensure_ascii=False)
         assert data['triage']=={'browser_use':'ready','mission':'continue',
             'allowed_operations':['ordinary_browser_actions','close'],
             'operational_failure':False,'secondary_failures':[]}
-        return response()
+        return response([tool({'action':'snapshot','args':{}},call_id='read-query')],content='')
     with fake_main(plan) as (agent,requests):
         with adapter.bind_browser(gate,action_reference=action_reference,on_fatal=partial(agent.interrupt,hard_cancel=True)):
             snapshot=unpack(dispatch({'action':'snapshot','args':{}}))
