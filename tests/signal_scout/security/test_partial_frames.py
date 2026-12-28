@@ -293,7 +293,7 @@ def test_AE_006_AE_007_required_png_frame_error_leaves_browser_available() -> No
 
 
 @pytest.mark.parametrize('action', ['screenshot', 'get_images'])
-def test_AE_007_nontext_observations_disclose_partial_inspection(
+def test_AE_007_screenshot_skips_child_frames_while_get_images_reports_omissions(
     boundary: BrowserBoundary, action: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     browser, adapter, peer = _adapter(boundary.browser)
@@ -303,6 +303,10 @@ def test_AE_007_nontext_observations_disclose_partial_inspection(
         method: str, params: JsonObject | None = None, session: str | None = None, **kwargs: object
     ) -> JsonObject:
         params = {} if params is None else params
+        if method == 'Target.getTargets':
+            return {'targetInfos': [*peer.command(method)['targetInfos'], {'targetId': 'remote', 'type': 'iframe'}]}
+        if method == 'Page.getFrameTree' and session == 'remote-session':
+            return {'frameTree': {'frame': {'id': 'child', 'parentId': 'root', 'loaderId': 'child-current'}}}
         if method in {'Page.enable', 'Page.addScriptToEvaluateOnNewDocument'}:
             return {}
         if method == 'Page.captureScreenshot':
@@ -312,7 +316,10 @@ def test_AE_007_nontext_observations_disclose_partial_inspection(
                 return {'result': {'value': [{'src': 'http://public.test/image.png', 'alt': 'Observed image'}]}}
             if 'innerWidth' in params['expression']:
                 return {'result': {'value': [1, 1, 1, 0, 0, 'current', 0, 0]}}
-        return peer.command(method, params, session, **kwargs)
+        reply = peer.command(method, params, session, **kwargs)
+        if method == 'Target.attachToTarget' and params['targetId'] == 'remote':
+            return {'sessionId': 'remote-session'}
+        return reply
     monkeypatch.setattr(adapter, '_command', command)
     lifetime = importlib.import_module('plugins.signal-scout.scout_runtime.browser.lifetime')
     monkeypatch.setattr(lifetime._RequestBrowser, 'verify_control', lambda _: None)
@@ -322,12 +329,15 @@ def test_AE_007_nontext_observations_disclose_partial_inspection(
     gate = adapter
     result = gate.dispatch({'action': action, 'args': {}})
     assert result['status'] == 'success'
-    assert result['data']['inspection'] == {'complete': False, 'omitted_branches': 1, 'reason': 'frame_unavailable'}
     assert result['data']['target_id'] == 'tab' and not browser.failed
     if action == 'screenshot':
+        assert {p['targetId'] for m, p, _ in peer.commands if m == 'Target.attachToTarget'} == {'tab'}
+        assert {p['frameId'] for _, p, _ in peer.commands if 'frameId' in p} == {'root'}
+        assert 'inspection' not in result['data']
         assert result['data']['screenshot'] == {'bytes': b64decode(png), 'mime_type': 'image/png'}
         assert result['data']['viewport']['width'] == result['data']['viewport']['height'] == 1
     else:
+        assert result['data']['inspection'] == {'complete': False, 'omitted_branches': 1, 'reason': 'frame_unavailable'}
         assert result['data']['images'] == [{'src': 'http://public.test/image.png', 'alt': 'Observed image'}]
 
 

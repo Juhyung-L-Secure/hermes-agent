@@ -112,9 +112,10 @@ class Evidence:
 
     def page(self, page: "PageObservation") -> None:
         text = '\n'.join(filter(None, (page.snapshot, *page.changes)))
-        self._add(action='page_observation', observed=_text(text), image_omitted=page.png is not None,
+        has_image = page.png is not None
+        self._add(action='page_observation', observed=_text(text), image_omitted=has_image,
                   reason=page.failure.get('reason') if page.failure else page.note,
-                  status=page.failure['status'] if page.failure else 'success' if text else 'unavailable')
+                  status=page.failure['status'] if page.failure else 'success' if text or has_image else 'unavailable')
 
     def snapshot(self, goal: str, draft: str) -> list[EvidenceRecord]:
         records = [record.copy() for record in self._records]

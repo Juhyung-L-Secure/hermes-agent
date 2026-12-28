@@ -66,19 +66,22 @@ with Browser(config) as browser:
             return str(round((left + x * width) * view['width'])), str(round((top + y * height) * view['height']))
         x, y = point(*start)
         to_x, to_y = point(*end)
-        return successful(gate, 'mouse_drag_xy', {
-            'view': view['view'], 'x': x, 'y': y, 'to_x': to_x, 'to_y': to_y})['snapshot']
+        successful(gate, 'mouse_drag_xy', {
+            'view': view['view'], 'x': x, 'y': y, 'to_x': to_x, 'to_y': to_y})
 
-    successful(gate, 'navigate', {'url': 'http://public.test/visual'})
+    initial = successful(gate, 'navigate', {'url': 'http://public.test/visual'})
     wait_ready(browser)
     blue, orange = (0.2, 0.7), (0.8, 0.3)
-    missed = drag('drawing', orange, blue)
-    assert 'Line missed' in missed and 'outside the outline' in missed and 'in color' in missed
-    assert 'Line connects blue to orange.' in drag('drawing', blue, orange)
-    moved = drag('tile', (0.25, 0.5), (0.75, 0.5))
-    assert 'Purple tile is inside the outline.' in moved
-    edited = successful(gate, 'click', {'ref': reference(moved, 'Black and white')})
-    assert 'Landscape is black and white.' in edited['snapshot']
+    drag('drawing', orange, blue)
+    assert browser.command('eval', 'Array.from(document.querySelectorAll("output"), e => e.textContent)')['result'] == [
+        'Line missed the blue-to-orange connection.', 'Purple tile is outside the outline.', 'Landscape is in color.']
+    drag('drawing', blue, orange)
+    drag('tile', (0.25, 0.5), (0.75, 0.5))
+    successful(gate, 'click', {'ref': reference(initial['snapshot'], 'Black and white')})
+    edited = successful(gate, 'snapshot')['snapshot']
+    assert 'Line connects blue to orange.' in edited
+    assert 'Purple tile is inside the outline.' in edited
+    assert 'Landscape is black and white.' in edited
     browser.command('eval', 'window.fixtureReady = false; window.visualSaved.then(ok => window.fixtureReady = ok); true')
     wait_ready(browser)
 ''', timeout=150)

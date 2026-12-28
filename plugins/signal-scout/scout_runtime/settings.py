@@ -28,6 +28,7 @@ class BrowserSettings(TypedDict):
     capture_timeout: float
     observation_timeout: float
     interaction_observation_timeout: float
+    page_update_timeout: float
     navigation_retries: int
     scroll_pixels: int
     viewport: ViewportSettings
@@ -167,6 +168,7 @@ def parse_settings(contents: bytes | str) -> ScoutSettings:
             raise ValueError
         browser.setdefault('request_timeout', 400)
         browser.setdefault('capture_timeout', 3)
+        browser.setdefault('page_update_timeout', browser['observation_timeout'])
         timeouts = config.setdefault('timeouts', {})
         if not isinstance(timeouts, dict):
             raise ValueError
@@ -243,7 +245,8 @@ def parse_settings(contents: bytes | str) -> ScoutSettings:
         if (set(browser) != {"cloud_provider", "engine", "use_real_profile", "mode",
                             "auto_local_for_private_urls", "command_timeout", "navigation_retries",
                             "request_timeout", "capture_timeout", "observation_timeout",
-                            "interaction_observation_timeout", "viewport", "action_permissions", "scroll_pixels"}
+                            "interaction_observation_timeout", "page_update_timeout",
+                            "viewport", "action_permissions", "scroll_pixels"}
                 or browser["cloud_provider"] != "local" or browser["engine"] != "chrome"
                 or browser["use_real_profile"] is not False
                 or browser["auto_local_for_private_urls"] is not False):
@@ -259,7 +262,7 @@ def parse_settings(contents: bytes | str) -> ScoutSettings:
         retries = config['agent']['api_max_retries']
         if type(retries) is not int or retries < 1:
             raise ValueError
-        for key in ("observation_timeout", "interaction_observation_timeout"):
+        for key in ("observation_timeout", "interaction_observation_timeout", "page_update_timeout"):
             value = browser[key]
             if type(value) not in (int, float) or not math.isfinite(value) or not 0 < value <= 120:
                 raise ValueError

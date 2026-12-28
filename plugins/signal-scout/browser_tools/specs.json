@@ -41,7 +41,7 @@
       "id": "BR_002",
       "subfeature": "native-browser-routing",
       "title": "Faithful proposals and ordinary browser feedback",
-      "contract": "The browser_scout handler forwards the same action, exact args and optional activity to its captured run-owned gate without semantic rewriting, auxiliary model call or another observation. Browser identity, allowed/blocked permissions and fatal callback are trusted binding inputs, never model arguments. Native dispatch faithfully returns status, sanitized reason, truthful execution_started and appropriate data, including AG_008 incomplete navigation and fresh compact snapshots with explicit selected target IDs. No rejection is silently retried.",
+      "contract": "The browser_scout handler forwards the same action, exact args and optional activity to its captured run-owned gate without semantic rewriting, auxiliary model call or another observation. Browser identity, allowed/blocked permissions and fatal callback are trusted binding inputs, never model arguments. Native dispatch faithfully returns status, sanitized reason, truthful execution_started and appropriate data, including AG_008 incomplete navigation and the selected target ID for each page action. AG_005 defines which actions supply a full snapshot. No rejection is silently retried.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -529,11 +529,21 @@
       "id": "AE_001",
       "subfeature": "action-evidence",
       "title": "Compact snapshots and immutable exact references",
-      "contract": "Scout-owned snapshot lists compact accessibility role/name text and monotonic @s refs for an explicit CDP page target ID, never full HTML/DOM. Private refs bind original browser node, frame, target and document lifetime. Same node can retain its ref across snapshots; existing refs never bind another node or substitute role/name lookalikes. Same-origin and cross-origin iframe nodes retain their exact frame and CDP target identities. Native agent-browser and Hermes core remain unchanged. For radio buttons and checkboxes, a native naming label can have its own click reference tied to the observed control. Incomplete label metadata or a text-only ARIA association cannot create a label reference or discard other observations. Radio and checkbox snapshots preserve the reported accessibility checked state (true, false or mixed) for the researcher and completion review. Unknown or absent state remains unspecified. A selection change alone preserves the element reference.",
+      "contract": "Scout-owned snapshot lists compact accessibility role/name text and monotonic @s refs for an explicit CDP page target ID, never full HTML/DOM. Private refs bind original browser node, frame, target and document lifetime. The same element keeps its reference across snapshots and live changes in the current document. A reference never transfers to a replacement element, even one with the same name and role. Same-origin and cross-origin iframe nodes retain their exact frame and CDP target identities. Native agent-browser and Hermes core remain unchanged. For radio buttons and checkboxes, a native naming label can have its own click reference tied to the observed control. Incomplete label metadata or a text-only ARIA association cannot create a label reference or discard other observations. Radio and checkbox snapshots preserve the reported accessibility checked state (true, false or mixed) for the researcher and completion review. Unknown or absent state remains unspecified. A selection change alone preserves the element reference.",
       "requiredCoverage": [
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/security/test_actions_browser.py",
+          "test": "test_AE_001_BR_009_live_controls_keep_identity_and_reject_replacements"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_native_integration.py",
+          "test": "test_BR_008_BR_009_native_research_delivers_live_chrome_observations"
+        },
         {
           "layer": "e2e",
           "file": "tests/signal_scout/security/test_inspection.py",
@@ -724,12 +734,17 @@
       "id": "AE_007",
       "subfeature": "action-evidence",
       "title": "Partial frame inspection and unavailable-target recovery",
-      "contract": "Known missing/detached iframe responses omit only unavailable branches and disclose incomplete inspection. Required original target/frame/focus/identity failure rejects without proposed effect or substitution and permits healthy continuation. Scan omissions cannot contaminate later actions. Unknown/protocol/control failures use deterministic triage rather than location-dependent fatal classification. Capture ownership/protection faults restrict persistent browser permission even if other snapshot content is available. Frame inspection never invokes an action approval model. BR_008 owns the automatic image for a newly observed selected document.",
+      "contract": "When inspecting embedded pages, Scout skips missing or detached branches and reports incomplete inspection. An explicit screenshot captures the visible viewport, including visible embedded content, without inspecting child documents or reporting their inspection status. Required original target/frame/focus/identity failure rejects without proposed effect or substitution and permits healthy continuation. Scan omissions cannot contaminate later actions. Unknown/protocol/control failures use deterministic triage rather than location-dependent fatal classification. Capture ownership/protection faults restrict persistent browser permission even if other snapshot content is available. Frame inspection never invokes an action approval model. BR_008 owns the automatic image for a newly observed selected document.",
       "requiredCoverage": [
         "unit",
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_interactions_integration.py",
+          "test": "test_AG_005_AE_007_screenshot_skips_embedded_frames"
+        },
         {
           "layer": "unit",
           "file": "tests/signal_scout/security/test_partial_frames.py",
@@ -773,7 +788,7 @@
         {
           "layer": "unit",
           "file": "tests/signal_scout/security/test_partial_frames.py",
-          "test": "test_AE_007_nontext_observations_disclose_partial_inspection"
+          "test": "test_AE_007_screenshot_skips_child_frames_while_get_images_reports_omissions"
         },
         {
           "layer": "unit",
@@ -994,12 +1009,22 @@
       "id": "AG_005",
       "subfeature": "browser-action-gate",
       "title": "Complete truthful outcomes and fresh applicable observations",
-      "contract": "Every dispatch returns truthful gate status, fixed sanitized reason or null, truthful execution_started and dictionary data. Execution start means local effect/read/close invocation, not exact wire send or proof of server effects. A proposal rejected before execution has false execution_started and no proposed input effect; preparation effects remain truthful under AE_006. Failure feedback separately records operation certainty, browser permission/allowed operations and mission disposition. Valid acknowledgment follows exact command/session/envelope checks and applies to the current effect attempt; admitted commands and failed sends remain uncertain. Post-dispatch or required observation failure preserves started state and returns nonfatal feedback when contained. Bounded fresh failure snapshots are best effort and absence is explicit; action acknowledgment and observation failure remain distinct. Snapshot success cannot prove neutral partial input or erase ownership/protection faults. Successful click/navigation/type/key/back/scroll/switch returns fresh compact AX and exact selected target_id. BR_008 adds a viewport image when Scout confirms a new selected document. Ordinary navigation-load failure follows AG_008 and never claims destination loading success. Completed native download cancellation is successful enforcement with true execution_started, fresh selected-page AX and healthy continuation, not destination loading or machinery recovery. Explicit screenshot returns full native viewport PNG bytes/MIME in memory; tabs/images return actual observations and close returns its close outcome. AG_008 owns navigation-aware observations using an independent short deadline and matching initial-document DOMContentLoaded rather than mandatory load-event wait. Readiness and configured-deadline facts do not promise all media, application data or future updates are ready. SR_022 keeps raw diagnostic exceptions, traces and protocol payloads out of model-facing results. The current result discloses effective mission disposition and allowed operations when that result reaches a mission failure/time limit, preserving original action facts and browser permission; hard containment stop has precedence. A result published after the request owner closes command admission advertises no permitted browser operations, including while cleanup remains pending. A completed deliberate close permits a final answer; incomplete or failed terminal cleanup enters bounded report-only mode without claiming worker termination. Ownership/protection report-only and uncontained stop retain precedence.",
+      "contract": "Every dispatch returns truthful gate status, fixed sanitized reason or null, truthful execution_started and dictionary data. Execution start means local effect/read/close invocation, not exact wire send or proof of server effects. A proposal rejected before execution has false execution_started and no proposed input effect; preparation effects remain truthful under AE_006. Failure feedback separately records operation certainty, browser permission/allowed operations and mission disposition. Valid acknowledgment follows exact command/session/envelope checks and applies to the current effect attempt; admitted commands and failed sends remain uncertain. Post-dispatch or required observation failure preserves started state and returns nonfatal feedback when contained. Bounded fresh failure snapshots are best effort and absence is explicit; action acknowledgment and observation failure remain distinct. Snapshot success cannot prove neutral partial input or erase ownership/protection faults. A successful page action reports the exact selected target_id. Ordinary clicks, typing, keypresses, scrolling and mouse gestures that stay in the same document do not capture or return a full text snapshot. BR_009 delivers pending changes. A new selected document receives the view under BR_008. Explicit snapshots and recovery observations remain available. Ordinary navigation-load failure follows AG_008 and never claims destination loading success. Completed native download cancellation is successful enforcement with true execution_started, fresh selected-page AX and healthy continuation, not destination loading or machinery recovery. Explicit screenshot returns full native viewport PNG bytes/MIME in memory; tabs/images return actual observations and close returns its close outcome. AG_008 owns navigation-aware observations using an independent short deadline and matching initial-document DOMContentLoaded rather than mandatory load-event wait. Readiness and configured-deadline facts do not promise all media, application data or future updates are ready. SR_022 keeps raw diagnostic exceptions, traces and protocol payloads out of model-facing results. The current result discloses effective mission disposition and allowed operations when that result reaches a mission failure/time limit, preserving original action facts and browser permission; hard containment stop has precedence. A result published after the request owner closes command admission advertises no permitted browser operations, including while cleanup remains pending. A completed deliberate close permits a final answer; incomplete or failed terminal cleanup enters bounded report-only mode without claiming worker termination. Ownership/protection report-only and uncontained stop retain precedence.",
       "requiredCoverage": [
         "unit",
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_interactions_integration.py",
+          "test": "test_AG_005_AE_007_screenshot_skips_embedded_frames"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_native_integration.py",
+          "test": "test_BR_008_BR_009_native_research_delivers_live_chrome_observations"
+        },
         {
           "layer": "unit",
           "file": "tests/signal_scout/security/test_recovery_unit.py",
@@ -1301,12 +1326,22 @@
       "id": "AG_008",
       "subfeature": "browser-action-gate",
       "title": "Early navigation observations and bounded error recovery",
-      "contract": "Explicit URL navigation and back observe the actual selected document until its matching DOMContentLoaded event or a configurable browser.observation_timeout, initially 5 seconds, whichever occurs first. The observation allowance starts after the corresponding browser command acknowledgment, and is not restarted by each unrelated event or redirect. Snapshot capture and other browser commands have their own control deadlines; 5 seconds is not a guaranteed total tool duration. browser.command_timeout remains the separate configured command-response deadline, initially 60 seconds. A late or missing load event alone does not delay observation until that deadline. Readiness events are bound to the actual selected tab, frame and document loader, including redirects; stale, child-frame or other-session events cannot establish readiness for the current destination. Clicks and keypresses also observe navigation when it results from their single execution, using the same readiness/deadline policy without replaying the already-executed input. Non-navigation interactions such as opening a dropdown return fresh current-page observations without waiting for a new DOMContentLoaded event or consuming the full navigation allowance. Required browser.interaction_observation_timeout initially 0.25 seconds bounds ordinary interaction observation; it cannot guarantee detection of every future delayed navigation. Both observation settings require finite positive numeric values up to 120 seconds, reject booleans, and require the interaction interval no greater than the document allowance. Subsequent actions retain ordinary original-document/node and current-focus checks. Same-document URL/content changes do not require a new document readiness event. On observation deadline with healthy owned control and capturable page evidence, return a nonfatal incomplete result with execution_started true, the verified current compact AX snapshot, exact selected target identity, actual observed URL, and a sanitized explicit reason identifying the observation deadline and configured wait duration. Distinguish a still-pending destination from the actually observed document; never call the previous document or about:blank a successfully loaded destination. Report initial-document readiness truthfully without claiming all images, async application content or later requests are ready. Return the first timeout observation without automatic reload, repeated input, another capture solely for retry, or an auxiliary safety-model call. The main agent chooses a later observation, an explicitly requested retry through the normal gate, another URL or a blocked-page report; no cross-turn timeout counter or automatic mission stop after a number of such observations is introduced. browser.navigation_retries remains a required nonnegative integer, never a boolean, initially one, and bounds only automatic recovery of explicit navigate requests from acknowledged ordinary loading errors. Such retries repeat only the same requested public URL and each obeys current permissions and resolves current ordinary browser state. Blocked or stale error retries perform no new effect and return current observable page state with a nonfatal warning; exhausted loading errors also return incomplete current observations. Ordinary observed 404 or CAPTCHA content does not itself trigger fatal shutdown or an automatic reload based on text. Completed native download denial retains AG_005 successful enforcement semantics. Missing command acknowledgments and recoverable ordinary inspection failures follow AG_006 bounded nonfatal feedback. Confirmed control loss follows AG_010 code-directed owned repair. Contained ownership/protection failure blocks ordinary browser actions and replacement and enters bounded report-only mode. Unavailable control, unrecoverable browser machinery failure or exhausted infrastructure repair ends browser work and enters bounded report-only when no eligible repair remains. Operator cancellation, unrecoverable agent/runtime loss, absolute mission deadline and uncontained execution retain hard-stop precedence under BR_003 and MI_035. No recovery automatically repeats click, type, keypress, back or scroll, changes protections or opens another execution route.",
+      "contract": "Explicit URL navigation and back observe the actual selected document until its matching DOMContentLoaded event or a configurable browser.observation_timeout, initially 30 seconds, whichever occurs first. The observation allowance starts after the corresponding browser command acknowledgment, and is not restarted by each unrelated event or redirect. Snapshot capture and other browser commands have their own deadlines. The full action can take longer than the document wait. browser.command_timeout remains the separate configured command-response deadline, initially 60 seconds. A late or missing load event alone does not delay observation until that deadline. Readiness events are bound to the actual selected tab, frame and document loader, including redirects; stale, child-frame or other-session events cannot establish readiness for the current destination. Clicks and keypresses also observe navigation when it results from their single execution, using the same readiness/deadline policy without replaying the already-executed input. An interaction that stays on the page, such as opening a dropdown, returns its outcome without waiting for a new DOMContentLoaded event or taking a full snapshot. Live updates deliver changes to that document. Required browser.interaction_observation_timeout initially 0.25 seconds bounds ordinary interaction observation; it cannot guarantee detection of every future delayed navigation. Both observation settings require finite positive numeric values up to 120 seconds, reject booleans, and require the interaction interval no greater than the document allowance. Subsequent actions retain ordinary original-document/node and current-focus checks. A confirmed move within the same document, including a fragment URL or a history step, reports the current URL without another full snapshot or a new document readiness event. On observation deadline with healthy owned control and capturable page evidence, return a nonfatal incomplete result with execution_started true, the verified current compact AX snapshot, exact selected target identity, actual observed URL, and a sanitized explicit reason identifying the observation deadline and configured wait duration. Distinguish a still-pending destination from the actually observed document; never call the previous document or about:blank a successfully loaded destination. Report initial-document readiness truthfully without claiming all images, async application content or later requests are ready. Return the first timeout observation without automatic reload, repeated input, another capture solely for retry, or an auxiliary safety-model call. The main agent chooses a later observation, an explicitly requested retry through the normal gate, another URL or a blocked-page report; no cross-turn timeout counter or automatic mission stop after a number of such observations is introduced. browser.navigation_retries remains a required nonnegative integer, never a boolean, initially one, and bounds only automatic recovery of explicit navigate requests from acknowledged ordinary loading errors. Such retries repeat only the same requested public URL and each obeys current permissions and resolves current ordinary browser state. Blocked or stale error retries perform no new effect and return current observable page state with a nonfatal warning; exhausted loading errors also return incomplete current observations. Ordinary observed 404 or CAPTCHA content does not itself trigger fatal shutdown or an automatic reload based on text. Completed native download denial retains AG_005 successful enforcement semantics. Missing command acknowledgments and recoverable ordinary inspection failures follow AG_006 bounded nonfatal feedback. Confirmed control loss follows AG_010 code-directed owned repair. Contained ownership/protection failure blocks ordinary browser actions and replacement and enters bounded report-only mode. Unavailable control, unrecoverable browser machinery failure or exhausted infrastructure repair ends browser work and enters bounded report-only when no eligible repair remains. Operator cancellation, unrecoverable agent/runtime loss, absolute mission deadline and uncontained execution retain hard-stop precedence under BR_003 and MI_035. No recovery automatically repeats click, type, keypress, back or scroll, changes protections or opens another execution route.",
       "requiredCoverage": [
         "unit",
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_navigation_recovery.py",
+          "test": "test_AG_008_same_document_retry_preserves_incomplete_observation"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_native_integration.py",
+          "test": "test_BR_008_BR_009_native_research_delivers_live_chrome_observations"
+        },
         {
           "layer": "unit",
           "file": "tests/signal_scout/security/test_navigation_recovery.py",
@@ -1901,11 +1936,16 @@
       "id": "BR_008",
       "subfeature": "action-evidence",
       "title": "Show text and viewport on selected page navigation",
-      "contract": "After Scout confirms that the selected tab loaded a new main document during research, Hermes receives the compact selected-page text and exact element references together with a viewport PNG when screenshot permission allows it. This applies to a navigation resulting from a link click or keypress, a delayed navigation, and an explicit navigation request. A same-document change, rejected request or unsuccessful attempt that leaves the current document in place does not trigger this capture. The image and text must describe the same browser generation, tab and document. If either capture is unavailable, disclose that outcome and preserve the actual browser action result and recovery limits. The explicit screenshot action remains available under its existing permission. Slow child frames must leave room for viewport capture within the existing observation allowance. Recheck the selected document before publishing either result and omit changed frame branches with a visible notice.",
+      "contract": "After Scout confirms that the selected tab loaded a new main document during research, Scout captures the compact selected-page text and exact element references once and delivers them to Hermes with a viewport PNG when screenshot permission allows it. A successful navigation and its following automatic page check must not take two full text snapshots of the same document. This applies to a navigation resulting from a link click or keypress, a delayed navigation, and an explicit navigation request. A same-document change, rejected request or unsuccessful attempt that leaves the current document in place does not trigger this capture. The image and text must describe the same browser generation, tab and document. If either capture is unavailable, disclose that outcome and preserve the actual browser action result and recovery limits. The explicit screenshot action remains available under its existing permission. Slow child frames must leave room for viewport capture within the existing observation allowance. Recheck the selected document before publishing either result and omit changed frame branches with a visible notice.",
       "requiredCoverage": [
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_BR_008_switch_to_loading_tab_delivers_ready_text_once"
+        },
         {
           "layer": "e2e",
           "file": "tests/signal_scout/security/test_actions_browser.py",
@@ -1939,12 +1979,27 @@
       "id": "BR_009",
       "subfeature": "action-evidence",
       "title": "Deliver ordered changes for the current page",
-      "contract": "During research, Scout observes changes to the selected live document between model calls. The next logical model request receives the pending changes as readable browser data in arrival order, with one entry per observed change. A confirmed document switch discards pending changes from the previous document. A new baseline covers changes already reflected in it and leaves later changes pending. Changes arriving after the request's batch was taken belong to the following request. Retries reuse the batch for the input being resent. A retry of unchanged input leaves later changes pending for a new inference. Browser data keeps the untrusted content boundary and does not rewrite already sent messages or create an extra model call. If observation becomes unavailable, Scout discloses the gap and refreshes the view when possible. A retired browser generation cannot publish changes as current.",
+      "contract": "During research, Scout observes changes to the selected live document between model calls. The automatic page check has its own browser.page_update_timeout, initially 10 seconds, subject to the overall request deadline. Changing the document wait leaves an explicit page update limit intact. Configurations without this setting retain their existing browser.observation_timeout for both operations. The next logical model request receives the pending changes as readable browser data in arrival order, with one entry per observed change. New or changed controls in the main document, including controls inside a newly added menu, carry usable references when Scout can identify the live elements. A removed or unavailable element stays descriptive. An update must never bind a reference to a lookalike. Updates can be used directly for interaction without another full snapshot. A confirmed document switch discards pending changes from the previous document. A new baseline covers changes already reflected in it and leaves later changes pending. Changes arriving after the request's batch was taken belong to the following request. Retries reuse the batch for the input being resent. A retry of unchanged input leaves later changes pending for a new inference. Browser data keeps the untrusted content boundary and does not rewrite already sent messages or create an extra model call. If observation becomes unavailable, Scout discloses the gap and refreshes the view when possible. A retired browser generation cannot publish changes as current.",
       "requiredCoverage": [
         "unit",
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/security/test_actions_browser.py",
+          "test": "test_AE_001_BR_009_live_controls_keep_identity_and_reject_replacements"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_settings.py",
+          "test": "test_BR_009_page_update_timeout_rejects_invalid_values"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_settings.py",
+          "test": "test_BR_009_page_update_timeout_defaults_to_document_wait_only_when_omitted"
+        },
         {
           "layer": "unit",
           "file": "tests/signal_scout/missions/test_research_context.py",

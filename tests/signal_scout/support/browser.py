@@ -155,10 +155,15 @@ def successful(gate,action,args=None):
     result=dispatch(gate,action,args)
     assert result['status']=='success',result['reason']
     assert result['reason'] is None and result['execution_started'] is True
-    if action in {'click','navigate','type','keypress','back','scroll','switch_tab'}:
-        assert {'snapshot','target_id'} <= result['data'].keys() and isinstance(result['data']['snapshot'],str)
-        assert result['data']['target_id']==gate._selected
-    return result['data']
+    data=result['data']
+    state=data.get('observation',{}).get('state')
+    if action in {'switch_tab','snapshot'} or state in {'ready','restored','download_denied'}:
+        assert data['target_id']==gate._selected and isinstance(data['snapshot'],str)
+    elif action in {'navigate','back','click','type','keypress','scroll'} or action.startswith('mouse_'):
+        assert data['target_id']==gate._selected and 'snapshot' not in data
+        if action in {'navigate','back'}:
+            assert state=='same_document'
+    return data
 '''
 
 

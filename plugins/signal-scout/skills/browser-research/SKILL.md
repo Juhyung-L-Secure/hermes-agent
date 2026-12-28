@@ -25,7 +25,7 @@ To find new sources, prefer Google's visible search form. If you start on a blan
 
 ## Procedure
 
-- Enter your query in the visible field. Typing can open suggestions. Submit with the search button or Enter and check that results for your query appear. Use `click` to follow relevant links in the current snapshot.
+- Enter your query in the visible field. Typing can open suggestions. Submit with the search button or Enter and check that results for your query appear. Use `click` to follow relevant links in the current snapshot or live updates.
 - If the engine shows a challenge or blocks access, leave it. Try another accessible search form, a relevant public site's homepage or an index linked from a source. Avoid repeating a failed route. Respect the user's source restrictions and website access controls.
 - Ask what the page you reached lets you answer. Use relevant facts even from a partial page or a redirect destination. Treat search results and general topic matches as leads.
 - As you read, update the relevant `todo_list` item's `content`. Before counting a source, add its name, the specific facts you observed and what they answer. Keep earlier notes. Omit sensitive details and raw page content.

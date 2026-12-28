@@ -47,14 +47,16 @@ def plan(index, request):
     parts = reply['content']
     browser = adapter._binding.session._browser
     if index == 2:
+        assert 'Observation controls' in result['data']['snapshot']
         page = observation(parts[1]['text'])
-        assert 'Observation controls' in page['snapshot']
+        assert set(page) == {'viewport'}, page
         view = read_image(parts, page['viewport'])
         browser.command('eval', """addEventListener('mousemove', e => {
             window.hover = [e.clientX, e.clientY, e.buttons, e.isTrusted]
         }); true""")
         return propose('mouse_move_xy', view=view, x='1420', y='960')
     if index == 3:
+        assert 'snapshot' not in result['data'] and result['data']['observation']['state'] == 'current'
         assert browser.command('eval', 'window.hover')['result'] == [710, 480, 0, True]
         return propose('screenshot')
     if index == 4:
@@ -67,7 +69,10 @@ def plan(index, request):
         return propose('mouse_click_xy', view=view, x=str(x), y=str(y))
     assert index == 5
     assert result['data']['observation']['url'] == 'http://public.test/navigation/always/link-observation'
-    assert 'Navigation attempt 1' in observation(parts[1]['text'])['snapshot']
+    assert 'Navigation attempt 1' in result['data']['snapshot']
+    page = observation(parts[1]['text'])
+    assert set(page) == {'viewport'}, page
+    read_image(parts, page['viewport'])
     return response()
 
 run_research(plan, draft='Offline fixture complete.', quote='Navigation attempt 1')
@@ -83,6 +88,9 @@ def evaluate(script):
 def action(name, **args):
     result = gate.request({'action': name, 'args': args})
     assert result['status'] == 'success', (name, result['reason'], result['data'].get('triage'))
+    if name.startswith('mouse_'):
+        assert result['execution_started'] is True and result['data']['target_id'] == gate._selected
+        assert 'snapshot' not in result['data'] and result['data']['observation']['action_completed'] is True
     return result['data']
 
 def reject(name, **args):
@@ -181,29 +189,31 @@ with Browser(config) as browser:
     drawing_page()
     page = gate.take_page_observation()
     view = page.viewport['view']
-    assert 'Drawing' in action('mouse_down', view=view, x='50', y='60')['snapshot']
+    action('mouse_down', view=view, x='50', y='60')
+    assert evaluate('result.textContent') == 'Drawing'
     reject('mouse_down', view=view, x='80', y='60')
     reject('keypress', key='Tab')
     reject('scroll', direction='down')
     reject('navigate', url='http://public.test/other')
     changes = gate.take_page_observation()
-    assert changes.png is None and changes.viewport is None and 'Drawing' in str(changes.changes)
+    assert changes.png is None and changes.viewport is None and changes.snapshot is None
+    assert changes.changes == ('Replaced text "Ready" with text "Drawing".',)
     action('mouse_move_xy', view=view, x='150', y='60')
     assert 'Drawing' in action('snapshot')['snapshot']
     newer = capture()
     assert newer != view
     reject('mouse_up', view=view)
     action('mouse_move_xy', view=newer, x='250', y='60')
-    released = action('mouse_up', view=newer)
-    assert 'Released at 250, 60' in released['snapshot']
+    action('mouse_up', view=newer)
+    assert evaluate('result.textContent') == 'Released at 250, 60'
     reject('mouse_up', view=newer)
     assert evaluate('events.filter(e => e[0] !== "click" && (e[0] !== "mousemove" || e[3]))') == [
         ['mousedown', 50, 60, 1, True], ['mousemove', 150, 60, 1, True],
         ['mousemove', 250, 60, 1, True], ['mouseup', 250, 60, 0, True]]
     assert evaluate('pad.getContext("2d").getImageData(200, 60, 1, 1).data[3]') == 255
     evaluate('events.length=0; true')
-    drag = action('mouse_drag_xy', view=capture(), x='30', y='120', to_x='330', to_y='120')
-    assert 'Released at 330, 120' in drag['snapshot']
+    action('mouse_drag_xy', view=capture(), x='30', y='120', to_x='330', to_y='120')
+    assert evaluate('result.textContent') == 'Released at 330, 120'
     assert evaluate('events.filter(e => ["mousedown","mouseup"].includes(e[0]))') == [
         ['mousedown', 30, 120, 1, True], ['mouseup', 330, 120, 0, True]]
     assert evaluate('pad.getContext("2d").getImageData(180, 120, 1, 1).data[3]') == 255

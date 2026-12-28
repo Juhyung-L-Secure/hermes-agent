@@ -21,6 +21,7 @@ from tests.signal_scout.browser_tools.test_fresh_tab import (
 )
 
 if TYPE_CHECKING:
+    from scout_runtime.browser._cdp import _Page
     from scout_runtime.browser.session import BrowserSession
     from scout_runtime.mission import MissionControl
 
@@ -127,7 +128,7 @@ def test_BR_003_AG_010_switch_destination_crashes_before_publication(
     chrome.pages['destination'] = 'https://public.test/next'
     with monitoring(gate, monkeypatch) as (state, stream, _):
         queued = threading.Event()
-        inspect = type(gate)._inspect_snapshot
+        read_page = type(gate)._page
         assert gate._requests is not None
         wait = gate._requests.settled.wait
 
@@ -135,15 +136,15 @@ def test_BR_003_AG_010_switch_destination_crashes_before_publication(
             queued.set()
             return wait(timeout)
 
-        def crash_after_snapshot(session: BrowserSession, target: str) -> str:
-            snapshot = inspect(session, target)
+        def crash_after_snapshot(session: BrowserSession, target: str, *, selected: bool) -> _Page:
+            page = read_page(session, target, selected=selected)
             chrome.missing = [(target, 'Page.getFrameTree', None)]
             stream.crash(target)
             assert queued.wait(5)
-            return snapshot
+            return page
 
         monkeypatch.setattr(gate._requests.settled, 'wait', waiting_for_action)
-        monkeypatch.setattr(type(gate), '_inspect_snapshot', crash_after_snapshot)
+        monkeypatch.setattr(type(gate), '_page', crash_after_snapshot)
         switch = gate.request({'action': 'switch_tab', 'args': {'target_id': 'destination'}})
         assert switch['status'] == 'success' and switch['data']['target_id'] == 'destination'
         stream.drain()

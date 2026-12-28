@@ -1,17 +1,19 @@
 from dataclasses import dataclass
+import logging
 from typing import TYPE_CHECKING, cast
 
-from ._cdp import EVIDENCE_WORLD, _DocumentKey
-from ._errors import BrowserFailure, OwnershipFailure, RequestRevoked
+from ._cdp import EVIDENCE_WORLD, _DocumentKey, _ProtocolError
+from ._errors import BrowserFailure, ControlUnavailable, OwnershipFailure, RequestRevoked
 from .facts import Intent
 
 
 if TYPE_CHECKING:
     from .mouse import View, Viewport
     from .results import BrowserResult
-    from .session import BrowserSession, _Frame
+    from .session import BrowserSession, _Binding, _Frame
 
 
+logger = logging.getLogger(__name__)
 PAGE_OBSERVATION = object()
 UNAVAILABLE = 'Selected page observation is unavailable. A later request may refresh the view.'
 _OBSERVER = r'''
@@ -21,6 +23,7 @@ _OBSERVER = r'''
     const id = `${Date.now()}:${Math.random()}`;
     let occurrence = 0;
     let sequence = 0;
+    let retained = 0;
     let viewportVersion = 0;
     const invalidate = () => ++viewportVersion;
     addEventListener('scroll', invalidate, true);
@@ -29,7 +32,13 @@ _OBSERVER = r'''
     visualViewport?.addEventListener('resize', invalidate);
     document.addEventListener('visibilitychange', invalidate);
     globalThis.__scoutView = () => [id, occurrence, viewportVersion];
+    const roles = ('button checkbox combobox link listbox menuitem menuitemcheckbox menuitemradio ' +
+        'option radio searchbox slider spinbutton switch tab textbox treeitem').split(' ');
+    const control = ['a', 'area[href]', 'button', 'input:not([type=hidden i])', 'select', 'option',
+        'textarea', 'summary', '[contenteditable]:not([contenteditable=false i])', '[onclick]',
+        '[tabindex]', ...roles.map(role => `[role~="${role}" i]`)].join(',');
     const compact = text => (text || '').trim().replace(/\s+/g, ' ').slice(0, 160);
+    const plain = text => text.replace(/@(?=s\d)/gi, '\\u0040');
     const describe = node => {
         if (node.nodeType === Node.TEXT_NODE) {
             if (node.parentElement?.closest('script, style')) return 'text';
@@ -37,9 +46,11 @@ _OBSERVER = r'''
             return text ? `text ${JSON.stringify(text)}` : 'text';
         }
         if (!(node instanceof Element)) return node.nodeName;
-        const tag = node.localName === 'a' ? 'link' : node.localName;
+        const role = node.getAttribute('role')?.toLowerCase();
+        const tag = roles.includes(role) ? role : node.localName === 'a' ? 'link' : node.localName;
         if (node.matches('script, style, template')) return tag;
-        const label = compact(node.getAttribute('aria-label') || node.getAttribute('alt') || node.textContent);
+        const label = compact(node.getAttribute('aria-label') || node.getAttribute('alt') ||
+            node.textContent || node.getAttribute('placeholder') || node.getAttribute('title'));
         return label ? `${tag} ${JSON.stringify(label)}` : tag;
     };
     const listText = nodes => {
@@ -60,10 +71,39 @@ _OBSERVER = r'''
         if (added && removed) return `Replaced ${removed} with ${added}.`;
         return added ? `Added ${added}.` : `Removed ${removed}.`;
     };
+    const affected = mutation => {
+        const target = mutation.target;
+        const parent = target instanceof Element ? target : target.parentElement;
+        const owner = parent?.closest(control);
+        const nodes = new Set(owner ? [owner] : []);
+        const restyled = (mutation.attributeName === 'class' || mutation.attributeName === 'style') &&
+            target !== document.documentElement && target !== document.body && target.childElementCount > 0;
+        const revealed = mutation.type === 'attributes' && (
+            (mutation.attributeName === 'hidden' && !target.hidden) ||
+            (mutation.attributeName === 'aria-hidden' && target.getAttribute('aria-hidden') !== 'true') ||
+            (mutation.attributeName === 'open' && target.open));
+        for (const added of revealed || restyled ? [target] : mutation.addedNodes) {
+            if (!(added instanceof Element)) continue;
+            if (added.matches(control)) nodes.add(added);
+            for (const child of added.querySelectorAll(control)) {
+                if (restyled && !child.checkVisibility({visibilityProperty: true, opacityProperty: true})) continue;
+                nodes.add(child);
+                if (nodes.size > 256) break;
+            }
+            if (nodes.size > 256) break;
+        }
+        return [...nodes];
+    };
     const collect = mutations => {
         for (const mutation of mutations) {
-            records.push([++sequence, mutationText(mutation).slice(0, 512)]);
-            if (records.length > 256) records.shift();
+            const nodes = affected(mutation);
+            const text = plain(mutationText(mutation));
+            const direct = text.length <= 512 && nodes.length === 1 && (
+                (mutation.type === 'attributes' && nodes[0] === mutation.target) ||
+                (mutation.addedNodes.length === 1 && nodes[0] === mutation.addedNodes[0]));
+            records.push([++sequence, text.slice(0, 512), nodes, direct]);
+            retained += nodes.length;
+            while (records.length > 256 || retained > 256) retained -= records.shift()[2].length;
         }
     };
     const observer = new MutationObserver(collect);
@@ -72,13 +112,22 @@ _OBSERVER = r'''
         if (event.isTrusted && event.persisted) {
             occurrence += 1;
             sequence = 0;
+            retained = 0;
             records.length = 0;
             observer.takeRecords();
         }
     });
-    globalThis.__scoutPageChanges = () => {
+    const live = node => node?.isConnected && node.ownerDocument === document &&
+        !(node instanceof HTMLLabelElement) && node.matches(control);
+    globalThis.__scoutChangedNode = (number, index) => {
+        const node = records[number - records[0]?.[0]]?.[2][index];
+        return live(node) ? node : null;
+    };
+    globalThis.__scoutPageChanges = (after = Infinity) => {
         collect(observer.takeRecords());
-        return {id: `${id}:${occurrence}`, sequence, records, blank: location.href === 'about:blank'};
+        const changes = records.filter(([number]) => number > after).map(([number, text, nodes, direct]) =>
+            [number, text, nodes.map(node => live(node) ? plain(describe(node)).slice(0, 512) : null), direct]);
+        return {id: `${id}:${occurrence}`, sequence, records: changes, blank: location.href === 'about:blank'};
     };
 })()
 '''
@@ -106,21 +155,38 @@ class _Document:
 class _Cursor:
     document: _Document
     sequence: int
+    pending_viewport: bool = False
 
 
-def _read(session: "BrowserSession", root: "_Frame") -> tuple[str, int, list[tuple[int, str]], bool]:
-    state = session._evaluate(root, 'globalThis.__scoutPageChanges?.()', intent=Intent.READ).get('value')
+@dataclass(frozen=True)
+class _Change:
+    number: int
+    text: str
+    controls: tuple[str | None, ...]
+    direct: bool
+
+
+def _change(record: object, number: int) -> _Change:
+    if (not isinstance(record, list) or len(record) != 4 or type(record[0]) is not int
+            or record[0] != number or not isinstance(record[1], str) or len(record[1]) > 512
+            or not isinstance(record[2], list) or len(record[2]) > 256 or type(record[3]) is not bool or any(
+                label is not None and (not isinstance(label, str) or len(label) > 512) for label in record[2])):
+        raise BrowserFailure('Invalid selected page observation.')
+    return _Change(number, record[1], tuple(record[2]), record[3])
+
+
+def _read(session: "BrowserSession", root: "_Frame", after: int | None = None) -> tuple[str, int, list[_Change], bool]:
+    expression = f'globalThis.__scoutPageChanges?.({after if after is not None else ""})'
+    state = session._evaluate(root, expression, intent=Intent.READ).get('value')
     if (not isinstance(state, dict) or not isinstance(state.get('id'), str) or not state['id']
             or type(state.get('blank')) is not bool):
         raise BrowserFailure('Selected page observer is unavailable.')
     sequence, records = state.get('sequence'), state.get('records')
-    if (type(sequence) is not int or sequence < 0 or not isinstance(records, list) or len(records) > 256
-            or len(records) > sequence or sequence and not records or any(
-                not isinstance(record, list) or len(record) != 2 or type(record[0]) is not int
-                or record[0] != position or not isinstance(record[1], str) or len(record[1]) > 512
-                for position, record in enumerate(records, sequence - len(records) + 1))):
+    if (type(sequence) is not int or sequence < 0 or not isinstance(records, list)
+            or len(records) > min(sequence, 256)):
         raise BrowserFailure('Invalid selected page observations.')
-    return state['id'], sequence, [(number, text) for number, text in records], state['blank']
+    changes = [_change(record, number) for number, record in enumerate(records, sequence - len(records) + 1)]
+    return state['id'], sequence, changes, state['blank']
 
 
 def _root(session: "BrowserSession", target: str) -> "tuple[_DocumentKey, _Frame]":
@@ -139,51 +205,128 @@ def enroll(session: "BrowserSession", root: "_Frame") -> None:
         scripts.add(root.session)
 
 
+def mark_baseline(session: "BrowserSession", root: "_Frame", key: _DocumentKey) -> _Cursor | None:
+    """Publish this cursor only if the action delivers its full text capture."""
+    try:
+        enroll(session, root)
+        identity, sequence, _, _ = _read(session, root)
+    except (OwnershipFailure, RequestRevoked, ControlUnavailable):
+        raise
+    except Exception:
+        logger.warning('Selected page change baseline unavailable', exc_info=True)
+        return None
+    document = _Document(session._browser.generation, session._target, key, identity)
+    cursor = session._page_cursor
+    if cursor is not None and cursor.document == document:
+        return cursor
+    return _Cursor(document, sequence, pending_viewport=True)
+
+
+def _control(session: "BrowserSession", root: "_Frame", key: _DocumentKey,
+             number: int, index: int) -> "_Binding | None":
+    expression = f'globalThis.__scoutChangedNode({number}, {index})'
+    obj = session._evaluate(root, expression, value=False, intent=Intent.READ).get('objectId')
+    if not obj:
+        return None
+    try:
+        node = session._command('DOM.describeNode', {'objectId': obj}, root.session)['node']['backendNodeId']
+    except _ProtocolError as error:
+        if error.stale:
+            return None
+        raise
+    finally:
+        session._command('Runtime.releaseObject', {'objectId': obj}, root.session)
+    if type(node) is not int or node <= 0:
+        raise BrowserFailure('Invalid selected page control.')
+    return session._binding(session._target, key.frame, root, node)
+
+
+def _describe(session: "BrowserSession", records: list[_Change], current: list[_Change],
+              bindings: "dict[tuple[int, int], _Binding]") -> tuple[str, ...]:
+    if not bindings:
+        return tuple(change.text for change in records)
+    refs = {binding: ref for ref, binding in session._refs.items()}
+    live = {(change.number, i) for change in current for i, label in enumerate(change.controls) if label is not None}
+    descriptions = []
+    for change in records:
+        text = change.text
+        for i, label in enumerate(change.controls):
+            slot = change.number, i
+            if slot not in live or slot not in bindings:
+                continue
+            ref = session._reference(bindings[slot], refs)
+            if change.direct:
+                text = f'{text[:-1]} [{ref}]'
+            else:
+                text += f'\n- {label} [{ref}]'
+        descriptions.append(text)
+    return tuple(descriptions)
+
+
+def _viewport(session: "BrowserSession", root: "_Frame", key: _DocumentKey) -> tuple[bytes | None, str | None]:
+    if session._permissions.get('screenshot') != 'allowed':
+        return None, 'Browser screenshot permission blocks viewport capture.'
+    try:
+        return session._capture(root, key), None
+    except (OwnershipFailure, RequestRevoked):
+        raise
+    except Exception:
+        return None, 'The current page viewport could not be captured.'
+
+
 def collect_page(session: "BrowserSession") -> PageObservation | None:
     target = session._target
     key, root = _root(session, target)
     enroll(session, root)
-    identity, sequence, records, blank = _read(session, root)
-    document = _Document(session._browser.generation, target, key, identity)
     cursor = session._page_cursor
+    after = cursor.sequence if cursor is not None and cursor.document.key == key else None
+    identity, sequence, records, blank = _read(session, root, after)
+    document = _Document(session._browser.generation, target, key, identity)
     unchanged = cursor is not None and cursor.document == document
-    missed = unchanged and bool(records) and cursor.sequence < records[0][0] - 1
-    note = 'Some page changes expired before delivery. The view has been refreshed.' if missed else None
+    if unchanged and sequence < cursor.sequence:
+        raise BrowserFailure('Selected page observation moved backwards.')
+    missed = unchanged and cursor.sequence < sequence - len(records)
+    notes = []
+    if missed:
+        notes.append('Some page changes expired before delivery. The view has been refreshed.')
     if (cursor is not None and cursor.document.generation == document.generation
             and cursor.document.target == document.target and cursor.document.key.session != key.session):
-        note = 'The browser connection changed between observations. The view has been refreshed.'
+        notes.append('The browser connection changed between observations. The view has been refreshed.')
 
     snapshot = None
     png = None
-    changes = ()
-    if (cursor is None and not blank) or (cursor is not None and (not unchanged or missed)):
+    new_page = not unchanged and (cursor is not None or not blank)
+    viewport = new_page or (unchanged and cursor.pending_viewport)
+    if viewport or missed:
         if session._evaluate(root, 'document.readyState', intent=Intent.READ)['value'] not in ('interactive', 'complete'):
             raise BrowserFailure('Selected page is changing.')
-        if not unchanged and session._permissions.get('screenshot') == 'allowed':
-            try:
-                png = session._capture(root, key)
-            except (OwnershipFailure, RequestRevoked):
-                raise
-            except Exception:
-                note = 'The current page viewport could not be captured.'
-        elif not unchanged:
-            note = note or 'Browser screenshot permission blocks viewport capture.'
-        page = session._page(target, observed_root=root)
-        if page.key != key or page.ready_state == 'loading':
-            raise BrowserFailure('Selected page is changing.')
-        snapshot = page.snapshot
+        if viewport:
+            png, warning = _viewport(session, root, key)
+            if warning:
+                notes.append(warning)
+        if new_page or missed:
+            page = session._page(target, observed_root=root)
+            if page.key != key or page.ready_state == 'loading':
+                raise BrowserFailure('Selected page is changing.')
+            snapshot = page.snapshot
         session._browser.verify_control()
-    elif unchanged:
-        if sequence < cursor.sequence:
-            raise BrowserFailure('Selected page observation moved backwards.')
-        changes = tuple(description for number, description in records if number > cursor.sequence)
+
+    pending = records if unchanged and not missed else []
+    bindings: dict[tuple[int, int], _Binding] = {}
+    for change in pending:
+        for index, label in enumerate(change.controls):
+            if label is not None and (binding := _control(session, root, key, change.number, index)):
+                bindings[change.number, index] = binding
 
     final_key, final_root = _root(session, target)
-    if final_key != key or _read(session, final_root)[0] != identity:
+    final_identity, _, current, _ = _read(session, final_root, after if bindings else None)
+    if final_key != key or final_identity != identity:
         raise BrowserFailure('Selected page changed during observation.')
     if session._view is not None and session._view.held is not None:
         session._view.verify(session, current=(final_key, final_root))
+    changes = _describe(session, pending, current, bindings)
     session._page_cursor = _Cursor(document, sequence)
-    if snapshot is not None or changes or note:
+    if snapshot is not None or png or changes or notes:
+        note = ' '.join(notes) or None
         return PageObservation(snapshot, png, changes, note, viewport=cast("View", session._view).public() if png else None)
     return None
