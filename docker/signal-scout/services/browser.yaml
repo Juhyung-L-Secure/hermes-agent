@@ -18,7 +18,9 @@ services:
     mem_limit: 3000000000
     memswap_limit: 3000000000
     # No cpus/cpu_quota/cpuset: browser has no CPU ceiling.
-    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=1g,mode=1777"]
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,nodev,size=1g,mode=1777"
+      - "/opt/scout/ubol/_metadata:rw,noexec,nosuid,nodev,size=32m,uid=10000,gid=10000,mode=0700"
     restart: "no"
     logging:
       driver: local

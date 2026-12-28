@@ -195,11 +195,16 @@ Raw Compose `status`, `login`, `chat`, and helper commands receive the default f
 | `browser.page_update_timeout` | 10 seconds to check the selected page for changes before a research model call |
 | `browser.navigation_retries` | 1 additional explicit-navigation attempt after ordinary loading error |
 | `browser.mode` | `headless` in production, `headed` for local WSLg debugging |
+| `browser.ad_blocking` | `true` enables uBlock Origin Lite in Basic mode |
 | `browser.viewport.width/height/device_scale_factor` | 1280×720 main-window CSS contents / browser-wide scale 1 |
 | `scout_lifecycle.startup_timeout/control_connect_timeout` | 20 / 2 seconds |
 | `scout_lifecycle.shutdown_timeout/smoke_timeout` | 5 / 120 seconds |
 | `scout_proxy.dns_timeout/connect_timeout/idle_timeout` | 5 / 10 / 60 seconds |
 | `scout_network` | Restricted subnet/.2/.3/.4, proxy3128/control9222/relay9223 |
+
+Scout filters advertising requests in both browser modes, including when the operating file omits `browser.ad_blocking`. Basic mode can leave empty ad spaces on the page. If a site breaks or you need to inspect its ads, set `browser.ad_blocking` to `false` before the next run. A replacement browser keeps the original run's setting.
+
+The browser image includes a fixed [uBlock Origin Lite release](https://github.com/uBlockOrigin/uBOL-home/releases). To update the filter lists, update the Chromium archive and its SHA-256 digest in the Dockerfile, rebuild the images, and rerun the `SR_025` tests. Changing the setting alone needs no rebuild.
 
 Command timeouts are integers from 1 through 120 seconds. Proxy/lifecycle timeouts range from 1 through 300 seconds. Log size ranges from 1 through 1024 MiB, backup count from 1 through 20, and level is DEBUG, INFO, WARNING, or ERROR.
 

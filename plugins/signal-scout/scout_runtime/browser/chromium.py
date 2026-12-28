@@ -11,16 +11,17 @@ import sys
 import tempfile
 import time
 import traceback
-from typing import IO, Literal, TypedDict, cast
+from typing import IO, TypedDict, cast
 
 from websockets.asyncio.client import ClientConnection, connect
 
 from .control import discover
-from ..settings import NetworkSettings, ScoutSettings, ViewportSettings, load_settings
+from ..settings import BrowserSettings, NetworkSettings, ScoutSettings, load_settings
 from .wayland import child_environment
 from ..process_output import Lines, ProcessOutput
 
 CHROME = "/opt/scout/chrome-linux64/chrome"
+UBOL = "/opt/scout/ubol"
 READY = Path("/tmp/browser-ready.json")
 
 
@@ -39,14 +40,18 @@ class _WindowReply(TypedDict, total=False):
     windowId: int
 
 
-def launch_args(profile: str | Path, network: NetworkSettings, viewport: ViewportSettings,
-                mode: Literal["headless", "headed"]) -> list[str]:
+def launch_args(profile: str | Path, network: NetworkSettings, browser: BrowserSettings) -> list[str]:
     """Build a sandboxed launch with anonymous storage and mandatory proxy policy."""
-    return [CHROME, f"--user-data-dir={profile}", *(["--headless=new"] if mode == "headless" else ["--ozone-platform=wayland", "--window-position=0,0"]), "--no-first-run",
+    viewport = browser["viewport"]
+    display = (["--headless=new"] if browser["mode"] == "headless"
+               else ["--ozone-platform=wayland", "--window-position=0,0"])
+    extensions = ([f"--disable-extensions-except={UBOL}", f"--load-extension={UBOL}"]
+                  if browser["ad_blocking"] else ["--disable-extensions"])
+    return [CHROME, f"--user-data-dir={profile}", *display, "--no-first-run",
             "--no-default-browser-check", "--disable-background-networking",
             "--disable-component-update", "--disable-default-apps", "--disable-sync",
             "--disable-popup-blocking", "--metrics-recording-only", "--password-store=basic",
-            "--use-mock-keychain", "--disable-dev-shm-usage", "--disable-extensions",
+            "--use-mock-keychain", "--disable-dev-shm-usage", *extensions,
             f"--window-size={viewport['width']},{viewport['height']}",
             f"--force-device-scale-factor={viewport['device_scale_factor']}",
             "--remote-debugging-address=127.0.0.1", f"--remote-debugging-port={network['control_port']}",
@@ -152,7 +157,7 @@ async def run_child(config: ScoutSettings) -> int:
                            "XDG_CONFIG_HOME": profile + "/config", "XDG_CACHE_HOME": profile + "/cache"}
             if config["browser"]["mode"] == "headed":
                 environment.update(child_environment(profile))
-            child = subprocess.Popen(launch_args(profile, network, config["browser"]["viewport"], config["browser"]["mode"]), env=environment,
+            child = subprocess.Popen(launch_args(profile, network, config["browser"]), env=environment,
                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             loop = asyncio.get_running_loop()
             output.emit('chromium', 'child_start', pid=child.pid)

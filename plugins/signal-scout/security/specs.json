@@ -250,7 +250,7 @@
         {
           "layer": "unit",
           "file": "tests/signal_scout/security/test_policy.py",
-          "test": "test_SR_001_launch_adapter_configures_anonymous_sandboxed_browser"
+          "test": "test_SR_001_SR_025_launch_adapter_configures_anonymous_sandboxed_browser"
         },
         {
           "layer": "e2e",
@@ -939,6 +939,40 @@
           "layer": "e2e",
           "file": "tests/signal_scout/missions/test_cli_integration.py",
           "test": "test_MI_035_actual_sigint_and_rejected_second_cli_preserve_active_owner"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "SR_025",
+      "subfeature": "browser-security",
+      "title": "Filter advertising requests in Scout's browser",
+      "contract": "Scout enables Basic network filtering by default. The operator can set browser.ad_blocking to false for the next run. Reject non-boolean values. In both browser modes, the initial browser and its replacements use the same choice. With filtering on, Chrome blocks requests that match the bundled advertising rules and leaves unmatched resources available. Scout loads only the bundled blocker as an external extension. With filtering off, Scout loads no external extensions. Scout starts with one blank tab in a fresh profile and retains its sandbox, proxy and download restrictions in either case.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_settings.py",
+          "test": "test_SR_025_ad_blocking_defaults_on_and_accepts_opt_out"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_settings.py",
+          "test": "test_SR_025_ad_blocking_rejects_non_booleans"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_policy.py",
+          "test": "test_SR_001_SR_025_launch_adapter_configures_anonymous_sandboxed_browser"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/security/test_browser_boundary.py",
+          "test": "test_SR_025_first_page_filters_only_matching_requests"
         }
       ],
       "otherCoverage": [],
