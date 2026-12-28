@@ -2,6 +2,7 @@ import ipaddress
 import math
 from pathlib import Path
 import stat
+import sys
 from typing import Literal, NotRequired, TypedDict
 
 import yaml
@@ -52,6 +53,15 @@ class MissionSettings(TypedDict):
     research_seconds: float
     finalization_model_requests: int
     finalization_seconds: float
+
+
+class ReviewSettings(TypedDict):
+    max_observation_chars: int
+    max_records: int
+    max_evidence_chars: int
+
+
+DEFAULT_REVIEW = ReviewSettings(max_observation_chars=65_536, max_records=256, max_evidence_chars=96_000)
 
 
 class ReportingSettings(TypedDict):
@@ -124,6 +134,7 @@ class ScoutSettings(TypedDict):
     scout_lifecycle: LifecycleSettings
     scout_recovery: RecoverySettings
     scout_reporting: ReportingSettings
+    scout_review: ReviewSettings
     scout_mission: MissionSettings
 
 
@@ -142,6 +153,15 @@ def parse_settings(contents: bytes | str) -> ScoutSettings:
     try:
         config = yaml.safe_load(contents)
         if not isinstance(config, dict):
+            raise ValueError
+        review = config.setdefault('scout_review', {})
+        if not isinstance(review, dict) or review.keys() - DEFAULT_REVIEW.keys():
+            raise ValueError
+        for key, default in DEFAULT_REVIEW.items():
+            value = review.setdefault(key, default)
+            if type(value) is not int or not 1 <= value <= sys.maxsize:
+                raise ValueError
+        if review['max_evidence_chars'] < 256:
             raise ValueError
         reporting = config.setdefault('scout_reporting', {})
         reporting_defaults = {'interval_seconds': 900, 'page_timeout_seconds': 2, 'shutdown_timeout_seconds': 5}

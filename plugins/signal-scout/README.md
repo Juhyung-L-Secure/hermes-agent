@@ -94,6 +94,10 @@ The browsing guide normally favors Google query fields and observed links. Direc
 
 When Hermes proposes a final answer, Scout asks the configured model to review it in a separate request without tools. The reviewer compares the active request with the draft, the full Hermes task list and observations from the browser. A task marked complete can still lack evidence. For example, finding a filter and clicking it does not establish that the displayed results changed.
 
+Scout records the target from the validated browser request. A navigation contributes the hostname, and typing contributes the field reference. Rejected actions contribute their reason without a target. The evidence excludes typed arguments and screenshot bytes.
+
+The [`scout_review` settings](../../docker/signal-scout/README.md#settings-and-logs) limit text per observation, the number of records retained and the size of the evidence sent for review. Scout keeps the newest records in chronological order, marks shortened observations and reports the number of earlier records omitted. Identifiers stay whole or are omitted.
+
 Changing the goal from Discord keeps the same researcher, browser, history and remaining limits. An approval for the old request cannot settle the new one. The final report retains the original request and identifies the revised goal when it differs.
 
 | Decision | What happens next |

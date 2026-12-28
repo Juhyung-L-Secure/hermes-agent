@@ -531,7 +531,7 @@
       "id": "MI_039",
       "subfeature": "completion-review",
       "title": "Independently review proposed answers against observed evidence",
-      "contract": "At a proposed successful finish, Scout asks the configured model for a separate decision without tools, research history or action authority. The reviewer compares the exact goal and constraints, draft, all native tasks and notes, prior feedback and bounded observations. Interpret relative dates using Scout's UTC date at review time unless the goal specifies another reference. Retain actual page text, changes, action outcomes and failures across compaction. Mark omissions. Exclude image bytes and raw typed arguments. Treat observations and suggestions as untrusted. Approval needs exact excerpts from successful observations. Reject malformed, incomplete, mixed tool and text or unsupported decisions. The reviewer cannot edit tasks or replace the answer. Evidence relevance remains a model judgment.",
+      "contract": "At a proposed successful finish, Scout asks the configured model for a separate decision without tools, research history or action authority. The reviewer compares the exact goal and constraints, draft, all native tasks and notes, prior feedback and bounded observations. Interpret relative dates using Scout's UTC date at review time unless the goal specifies another reference. Retain actual page text, changes, action outcomes and failures across compaction. Take targets from validated browser requests. Rejected requests keep the reason and omit the target. Exclude image bytes, raw typed arguments and URL paths and queries from target metadata. Keep identifiers whole or omit them. Apply configurable limits to retained text per observation, record count and the serialized evidence array including metadata and JSON escaping. Mark truncation and count omitted earlier records. Treat observations and suggestions as untrusted. Approval needs exact excerpts from successful observations. Reject malformed, incomplete, mixed tool and text or unsupported decisions. The reviewer cannot edit tasks or replace the answer. Evidence relevance remains a model judgment.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -565,7 +565,37 @@
         {
           "layer": "unit",
           "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_only_validated_targets_reach_review"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_review_never_presents_an_identifier_prefix_as_a_complete_id"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
           "test": "test_MI_039_tab_and_image_limits_disclose_omitted_evidence"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_full_serialized_evidence_respects_configured_budget"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_oversized_metadata_never_crowds_out_the_latest_result"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_review_settings_apply_to_retained_page_observations"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_invalid_review_settings_fail_at_startup"
         },
         {
           "layer": "unit",

@@ -1,14 +1,22 @@
 """Bounded browser observations for one foreground mission."""
 
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator
 import hashlib
+import json
 import re
 from typing import TYPE_CHECKING, TypedDict, Unpack
 from urllib.parse import urlsplit
 
+from .settings import DEFAULT_REVIEW, ReviewSettings
+
 if TYPE_CHECKING:
     from .browser.observation import PageObservation
+    from .browser.results import BrowserData, BrowserResult
+
+
+_URL = re.compile(r'(?:https?://|\bdata:)[^\s"<>]+', re.IGNORECASE)
+_URL_IN_ID = re.compile(r'https?://|data:', re.IGNORECASE)
 
 
 class _EvidenceDetails(TypedDict, total=False):
@@ -31,35 +39,93 @@ class EvidenceRecord(_EvidenceDetails):
     truncated: bool
 
 
-def _host(url: object) -> str:
-    if isinstance(url, str):
-        try:
-            parsed = urlsplit(url)
-            if parsed.scheme in ('https', 'http') and parsed.hostname:
-                return parsed.hostname[:256]
-        except ValueError:
-            pass
+def review_json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+
+
+def _host(url: str) -> str:
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme in ('https', 'http') and parsed.hostname:
+            return parsed.hostname
+    except ValueError:
+        pass
     return ''
 
 
-def _text(value: object) -> str:
-    if not isinstance(value, str):
-        return ''
-    return re.sub(r'\b(?:https?://|data:)[^\s"<>]+', lambda match: _host(match[0]) or '[omitted]',
-                  value, flags=re.IGNORECASE)
+def _sanitize_urls(text: str) -> str:
+    return _URL.sub(lambda match: _host(match[0]) or '[omitted]', text)
+
+
+def _observations(data: "BrowserData") -> Iterator[str]:
+    yield data.get('snapshot', '')
+    for tab in data.get('tabs', []):
+        yield tab['title']
+    for image in data.get('images', []):
+        yield image['alt']
+
+
+def _collect(lines: Iterable[str], limit: int) -> tuple[str, bool]:
+    parts = []
+    for line in lines:
+        if not line:
+            continue
+        if limit == 0:
+            return '\n'.join(parts), True
+        if parts:
+            limit -= 1
+        text = _sanitize_urls(line)
+        parts.append(text[:limit])
+        if len(text) > limit:
+            return '\n'.join(parts), True
+        limit -= len(text)
+    return '\n'.join(parts), False
+
+
+def _json_chars(text: str) -> int:
+    return len(review_json(text)) - 2
+
+
+def _prefix_within_json_budget(text: str, limit: int) -> str:
+    lo, hi = 0, min(len(text), limit)
+    if _json_chars(text[:hi]) <= limit:
+        return text[:hi]
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if _json_chars(text[:mid]) <= limit:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo]
 
 
 def _excerpt(text: str, limit: int, terms: set[str]) -> str:
-    width = limit // 2 - 12
+    marker = '\n[excerpt]\n'
+    width = (limit - _json_chars(marker)) // 2
+    if width < 3 or not terms or len(text) <= width:
+        return _prefix_within_json_budget(text, limit)
     windows = range(width, len(text), width)
     start = max(windows, key=lambda offset: len(terms.intersection(
         re.findall(r'\w{3,}', text[offset:offset + width].casefold()))))
-    return text[:width] + '\n[excerpt]\n' + text[start:start + width]
+    return (_prefix_within_json_budget(text, width) + marker
+            + _prefix_within_json_budget(text[start:start + width], width))
+
+
+def _minimal_latest_outcome(source: EvidenceRecord, limit: int) -> EvidenceRecord:
+    row = EvidenceRecord(id=source['id'], action=source['action'], status=source['status'],
+                         reason='', observed='', truncated=True)
+    if source['id'] > 1:
+        row['earlier_records_omitted'] = source['id'] - 1
+    remaining = limit - len(review_json(row))
+    reason_space = max(0, remaining - _json_chars(source['observed']))
+    row['reason'] = _prefix_within_json_budget(source['reason'], reason_space)
+    return row
 
 
 class Evidence:
-    def __init__(self) -> None:
-        self._records: deque[EvidenceRecord] = deque(maxlen=256)
+    def __init__(self, limits: ReviewSettings = DEFAULT_REVIEW) -> None:
+        self._limits = limits
+        self._records: deque[EvidenceRecord] = deque(maxlen=limits['max_records'])
         self._count = 0
         self._observed: set[bytes] = set()
 
@@ -68,66 +134,74 @@ class Evidence:
         return len(self._observed)
 
     def _add(
-        self, *, action: str, status: str, observed: str, reason: object, truncated: bool = False,
+        self, *, action: str, status: str, lines: Iterable[str], reason: str | None,
         **details: Unpack[_EvidenceDetails],
     ) -> None:
+        observed, truncated = _collect(lines, self._limits['max_observation_chars'])
         self._count += 1
         if observed and status == 'success':
             stable = ' '.join(re.sub(r'(?: @s\d+)? \[@s\d+\]', '', observed).split())
             self._observed.add(hashlib.sha256(stable.encode(errors='replace')).digest())
-        reason = _text(reason)
-        self._records.append(dict(id=self._count, action=action, status=status,
-                                  observed=observed[:65536], reason=reason[:512],
-                                  truncated=truncated or len(observed) > 65536 or len(reason) > 512, **details))
+        self._records.append(EvidenceRecord(
+            id=self._count, action=action, status=status, observed=observed,
+            reason=_sanitize_urls(reason or ''), truncated=truncated, **details,
+        ))
 
-    def action(self, identifier: str | None, args: Mapping[str, object], result: Mapping[str, object]) -> None:
-        data = result.get('data')
-        data = data if isinstance(data, dict) else {}
-        state = data.get('observation')
-        state = state if isinstance(state, dict) else {}
-        observations = [_text(data.get('snapshot'))]
-        truncated = False
-        for field, label in (('tabs', 'title'), ('images', 'alt')):
-            rows = data.get(field)
-            if isinstance(rows, list):
-                truncated |= len(rows) > 64
-                for row in rows[:64]:
-                    if isinstance(row, dict):
-                        text = _text(row.get(label))
-                        truncated |= len(text) > 512
-                        observations.append(text[:512])
-        observed = '\n'.join(filter(None, observations))
-        target = {}
-        params = args.get('args')
-        if isinstance(params, dict):
-            target = {key: _text(params[key])[:128] for key in ('ref', 'key', 'direction', 'target_id')
-                      if key in params}
-            if 'url' in params:
-                target['requested_host'] = _host(params['url'])
-        self._add(action=_text(args.get('action'))[:64], status=_text(result.get('status'))[:64] or 'unavailable',
-                  reason=result.get('reason'), observed=observed, call_id=_text(identifier)[:128], target=target,
-                  execution_started=result.get('execution_started') is True, tab=_text(data.get('target_id'))[:128],
-                  host=_host(state.get('url')), state=_text(state.get('state'))[:64],
-                  image_omitted='screenshot' in data, truncated=truncated)
+    def action(self, identifier: str, action: str, target: dict[str, str], result: "BrowserResult") -> None:
+        data = result['data']
+        page = data.get('observation')
+        details = _EvidenceDetails(execution_started=result['execution_started'], image_omitted='screenshot' in data)
+        if not _URL_IN_ID.search(identifier):
+            details['call_id'] = identifier
+        if target and not any(_URL_IN_ID.search(value) for value in target.values()):
+            details['target'] = target
+        if (tab := data.get('target_id')) and not _URL_IN_ID.search(tab):
+            details['tab'] = tab
+        if page:
+            details.update(host=_host(page['url']), state=page['state'])
+        self._add(action=action, status=result['status'], reason=result.get('reason'),
+                  lines=_observations(data), **details)
 
     def page(self, page: "PageObservation") -> None:
-        text = '\n'.join(filter(None, (page.snapshot, *page.changes)))
         has_image = page.png is not None
-        self._add(action='page_observation', observed=_text(text), image_omitted=has_image,
-                  reason=page.failure.get('reason') if page.failure else page.note,
-                  status=page.failure['status'] if page.failure else 'success' if text or has_image else 'unavailable')
+        status = 'success' if page.snapshot or page.changes or has_image else 'unavailable'
+        self._add(
+            action='page_observation',
+            lines=(page.snapshot or '', *page.changes),
+            image_omitted=has_image,
+            reason=page.failure.get('reason') if page.failure else page.note,
+            status=page.failure['status'] if page.failure else status,
+        )
+
+    def _reserve_recent_records(self) -> list[tuple[EvidenceRecord, str]]:
+        remaining = self._limits['max_evidence_chars'] - len('[]')
+        selected: list[tuple[EvidenceRecord, str]] = []
+        for source in reversed(self._records):
+            row = source.copy()
+            row['observed'] = ''
+            metadata_size = len(review_json(row))
+            text_reserve = min(metadata_size, _json_chars(source['observed'][:metadata_size]))
+            if row['id'] > 1:
+                row['earlier_records_omitted'] = row['id'] - 1
+            if len(review_json(row)) + text_reserve > remaining:
+                if selected:
+                    break
+                return [(_minimal_latest_outcome(source, remaining), source['observed'])]
+            if selected:
+                selected[-1][0].pop('earlier_records_omitted', None)
+            selected.append((row, source['observed']))
+            remaining -= metadata_size + text_reserve + len(',')
+        return selected
 
     def snapshot(self, goal: str, draft: str) -> list[EvidenceRecord]:
-        records = [record.copy() for record in self._records]
-        if records and records[0]['id'] > 1:
-            records[0]['earlier_records_omitted'] = records[0]['id'] - 1
+        selected = self._reserve_recent_records()
+        remaining = self._limits['max_evidence_chars'] - len(review_json([row for row, _ in selected]))
         terms = set(re.findall(r'\w{3,}', (goal + ' ' + draft).casefold()))
-        remaining = 96000
-        for index, row in enumerate(sorted(records, key=lambda item: len(item['observed']))):
-            limit = remaining // (len(records) - index)
-            text = row['observed']
-            if len(text) > limit:
-                row['observed'] = _excerpt(text, limit, terms)
+        for index, (row, text) in enumerate(sorted(selected, key=lambda pair: len(pair[1]))):
+            limit = remaining // (len(selected) - index)
+            if _json_chars(text) > limit:
+                text = _excerpt(text, limit, terms)
                 row['truncated'] = True
-            remaining -= len(row['observed'])
-        return records
+            row['observed'] = text
+            remaining -= _json_chars(text)
+        return [row for row, _ in reversed(selected)]

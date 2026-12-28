@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
 from .model_requests import ReviewFailure, review_response
+from .review_evidence import review_json
 
 if TYPE_CHECKING:
     from openai.types.chat import ChatCompletion
@@ -106,7 +107,7 @@ def messages(case: ReviewCase) -> "list[Message]":
     instructions = (_INSTRUCTIONS + f'\n\nToday is {today} UTC. Use this date for relative time windows '
                     'unless the active goal specifies a different reference date.')
     return [{'role': 'system', 'content': instructions},
-            {'role': 'user', 'content': json.dumps(vars(case), ensure_ascii=False, separators=(',', ':'))}]
+            {'role': 'user', 'content': review_json(vars(case))}]
 
 
 def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:

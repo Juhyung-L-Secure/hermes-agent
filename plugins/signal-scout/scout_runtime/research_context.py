@@ -14,6 +14,7 @@ from . import model_requests, review
 from .goals import Goal, GoalChanges
 from .mission import MissionControl, completed_answer
 from .review_evidence import Evidence
+from .settings import DEFAULT_REVIEW, ReviewSettings
 from .. import browser_tools, reporting
 
 if TYPE_CHECKING:
@@ -239,7 +240,7 @@ class ResearchContext:
         self._history: list[Message] | None = None
         self._incoming: str
         self._advice: str | None = None
-        self._evidence = Evidence()
+        self.evidence: Evidence
         self._binding: _Binding | None = None
         self._pending: int | None = None
         self._notice_count = -1
@@ -267,9 +268,11 @@ class ResearchContext:
     def bind(
         self, agent: "NativeAgent", *, max_attempts: int, control: MissionControl,
         reports: reporting.MissionReports | None = None, observe_page: "PageReader | None" = None,
+        review_settings: ReviewSettings = DEFAULT_REVIEW,
     ) -> Generator[Self, None, None]:
         if self._binding is not None:
             raise RuntimeError('Scout research context is already bound.')
+        self.evidence = Evidence(review_settings)
         self._binding = _Binding(agent, control, reports, max_attempts)
         previous_callback = getattr(agent, 'event_callback', None)
         previous_complete = getattr(agent, 'tool_complete_callback', None)
@@ -277,8 +280,6 @@ class ResearchContext:
         def complete(identifier: str, tool_name: str, args: "ToolArgs", result: object) -> None:
             if self._binding is None or self._binding.agent is not agent:
                 return
-            if tool_name == 'browser_scout':
-                self._evidence.action(identifier, args, reporting.tool_result(result))
             if previous_complete is not None:
                 previous_complete(identifier, tool_name, args, result)
 
@@ -369,9 +370,9 @@ class ResearchContext:
                 continue
             goal = history.goal.text
             case = review.ReviewCase(goal, draft, bound.agent._todo_store.snapshot(),
-                                     self._evidence.snapshot(goal, draft), tuple(history.feedback))
+                                     self.evidence.snapshot(goal, draft), tuple(history.feedback))
             decision = review.review(bound.agent, control, bound.reports, case, max_attempts=bound.max_attempts)
-            progress = self._evidence.progress
+            progress = self.evidence.progress
             reason = history.stop_reason(decision, case, progress, rounds, control)
             continuation = decision if not reason and isinstance(decision, review.Continue) else None
             if not goals.transition('running' if continuation else 'closed'):
@@ -459,7 +460,7 @@ class ResearchContext:
                 if collect is not None:
                     page = collect()
                     if page is not None:
-                        self._evidence.page(page)
+                        self.evidence.page(page)
                         if page.failure is not None:
                             self._bound.control.accept(page.failure)
                         self._observations[fresh] = page

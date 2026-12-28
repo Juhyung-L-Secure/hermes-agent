@@ -107,6 +107,11 @@ scout_mission:
   finalization_model_requests: 2
   finalization_seconds: 60
 
+scout_review:
+  max_observation_chars: 65536
+  max_records: 256
+  max_evidence_chars: 96000
+
 scout_reporting:
   interval_seconds: 900
   page_timeout_seconds: 2
