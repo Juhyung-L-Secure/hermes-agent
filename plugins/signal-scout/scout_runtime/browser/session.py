@@ -452,6 +452,11 @@ class BrowserSession:
             session = self._session(tab)
             return self._observe_effect(action, session,
                 lambda: self._command("Page.navigate", {"url": args["url"]}, session), invoke)
+        if action == "screenshot":
+            key, root = observation._root(self, tab)
+            screenshot = invoke(lambda: self._capture(root, key))
+            return {"screenshot": {"bytes": screenshot, "mime_type": "image/png"}, "target_id": tab,
+                    "viewport": cast(mouse.View, self._view).public()}
         scan = self._frames(tab)
         frames = scan.frames
         root = next(frame for frame in frames.values() if frame.parent is None)
@@ -522,11 +527,6 @@ class BrowserSession:
             return invoke(self._selected_page, phase_name="observation")
         elif action == "snapshot":
             return {"snapshot": invoke(lambda: self._run(lambda: self._snapshot(tab, scan))), "target_id": tab}
-        elif action == "screenshot":
-            screenshot = invoke(lambda: self._capture(root, self._document_key(frames)))
-            return {"screenshot": {"bytes": screenshot, "mime_type": "image/png"}, "target_id": tab,
-                    "viewport": cast(mouse.View, self._view).public(),
-                    **({"inspection": scan.summary()} if scan.omitted else {})}
         elif action == "get_images":
             images = invoke(lambda: self._evaluate(root, """[...document.images].map(img => ({
                 src:img.src, alt:img.alt, width:img.naturalWidth, height:img.naturalHeight

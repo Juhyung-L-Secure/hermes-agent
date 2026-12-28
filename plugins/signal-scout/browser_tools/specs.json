@@ -734,12 +734,17 @@
       "id": "AE_007",
       "subfeature": "action-evidence",
       "title": "Partial frame inspection and unavailable-target recovery",
-      "contract": "Known missing/detached iframe responses omit only unavailable branches and disclose incomplete inspection. Required original target/frame/focus/identity failure rejects without proposed effect or substitution and permits healthy continuation. Scan omissions cannot contaminate later actions. Unknown/protocol/control failures use deterministic triage rather than location-dependent fatal classification. Capture ownership/protection faults restrict persistent browser permission even if other snapshot content is available. Frame inspection never invokes an action approval model. BR_008 owns the automatic image for a newly observed selected document.",
+      "contract": "When inspecting embedded pages, Scout skips missing or detached branches and reports incomplete inspection. An explicit screenshot captures the visible viewport, including visible embedded content, without inspecting child documents or reporting their inspection status. Required original target/frame/focus/identity failure rejects without proposed effect or substitution and permits healthy continuation. Scan omissions cannot contaminate later actions. Unknown/protocol/control failures use deterministic triage rather than location-dependent fatal classification. Capture ownership/protection faults restrict persistent browser permission even if other snapshot content is available. Frame inspection never invokes an action approval model. BR_008 owns the automatic image for a newly observed selected document.",
       "requiredCoverage": [
         "unit",
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_interactions_integration.py",
+          "test": "test_AG_005_AE_007_screenshot_skips_embedded_frames"
+        },
         {
           "layer": "unit",
           "file": "tests/signal_scout/security/test_partial_frames.py",
@@ -783,7 +788,7 @@
         {
           "layer": "unit",
           "file": "tests/signal_scout/security/test_partial_frames.py",
-          "test": "test_AE_007_nontext_observations_disclose_partial_inspection"
+          "test": "test_AE_007_screenshot_skips_child_frames_while_get_images_reports_omissions"
         },
         {
           "layer": "unit",
@@ -1010,6 +1015,11 @@
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_interactions_integration.py",
+          "test": "test_AG_005_AE_007_screenshot_skips_embedded_frames"
+        },
         {
           "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_native_integration.py",

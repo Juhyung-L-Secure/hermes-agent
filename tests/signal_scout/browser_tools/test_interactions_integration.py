@@ -147,6 +147,35 @@ with Browser(config) as browser:
 ''', timeout=120)
 
 
+def test_AG_005_AE_007_screenshot_skips_embedded_frames(fixture_web: WebFixture) -> None:
+    stack, _, _, _ = fixture_web
+    stack.browser_probe(SETUP + r'''
+from unittest.mock import patch
+with Browser(config) as browser:
+    open_fixture(browser)
+    gate = browser.session()
+    snapshot = successful(gate, 'snapshot')['snapshot']
+    assert snapshot.count('- button "Frame button" [@s') == 2, snapshot
+    root = gate._refs[reference(snapshot, 'Controlled click')].frame
+    original = type(gate)._command
+    child_reads = []
+    def record(self, method, params=None, *args, **kwargs):
+        reply = original(self, method, params, *args, **kwargs)
+        if (params and params.get('frameId', root) != root
+                or method == 'Target.attachToTarget' and params['targetId'] != self._selected
+                or method == 'Page.getFrameTree' and reply['frameTree']['frame']['id'] != root):
+            child_reads.append(method)
+        return reply
+    with patch.object(type(gate), '_command', record):
+        data = successful(gate, 'screenshot')
+    png = data['screenshot']['bytes']
+    viewport = data['viewport']
+    assert png.startswith(b'\x89PNG\r\n\x1a\n') and viewport['view']
+    assert struct.unpack('>II', png[16:24]) == (viewport['width'], viewport['height'])
+    assert not child_reads, child_reads
+''', timeout=120)
+
+
 def test_BR_007_close_and_abort_release_paused_receivers(fixture_web: WebFixture) -> None:
     stack, _, _, _ = fixture_web
     stack.browser_probe(SETUP + r'''
