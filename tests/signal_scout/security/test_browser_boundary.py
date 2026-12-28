@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+import yaml
 
 from tests.signal_scout.support.browser import (
     IMPORT,
@@ -12,6 +13,7 @@ from tests.signal_scout.support.browser import (
     assert_SR_019_public_http_https_tls_and_forbidden_main_redirects,
     docker,
 )
+from tests.signal_scout.support.browser_policy import OBSERVE, settings
 
 if TYPE_CHECKING:
     from tests.signal_scout.support.browser import WebFixture
@@ -20,6 +22,52 @@ if TYPE_CHECKING:
 
 def test_SR_001_native_chromium_sandbox_and_anonymous_identity(fixture_web: WebFixture) -> None:
     assert_SR_001_native_chromium_sandbox_and_anonymous_identity(fixture_web)
+
+
+@pytest.mark.parametrize('enabled', [True, False])
+def test_SR_025_first_page_filters_only_matching_requests(
+    fixture_web: WebFixture, tmp_path: Path, enabled: bool
+) -> None:
+    stack, _, _, _ = fixture_web
+    config = settings.load_settings(stack.browser_config_path)
+    config['browser']['ad_blocking'] = enabled
+    path = tmp_path / 'config.yaml'
+    path.write_text(yaml.safe_dump(config))
+    with stack.browser_run(config_path=path) as run:
+        stack.browser_probe(OBSERVE + f'\nenabled = {enabled!r}\n' + r'''
+with Browser(config) as browser, connect(browser.endpoint, proxy=None, open_timeout=2) as observer:
+    main, = pages()
+    assert main['url'] == 'about:blank'
+    session = attach(main)
+    cdp('Network.enable', session=session)
+    browser.navigate('http://public.test/')
+    result = cdp('Runtime.evaluate', {'expression': """Promise.all(
+        ['/ad-shield/e/probe', '/neutral/probe'].map(path => fetch(path).then(
+            async response => [response.status, (await response.text()).includes('public fixture survives')],
+            () => null
+        )))""", 'awaitPromise': True, 'returnByValue': True}, session)
+    assert result['result']['value'] == [None if enabled else [200, True], [200, True]], result
+    assert [(p['targetId'], p['url']) for p in pages()] == [(main['targetId'], 'http://public.test/')]
+    request_id, = [e['params']['requestId'] for e in events if e.get('method') == 'Network.requestWillBeSent'
+                   and e['params']['request']['url'] == 'http://public.test/ad-shield/e/probe']
+    failures = [e['params']['errorText'] for e in events if e.get('method') == 'Network.loadingFailed'
+                and e['params']['requestId'] == request_id]
+    assert failures == (['net::ERR_BLOCKED_BY_CLIENT'] if enabled else []), failures
+    ubol_worker_url = 'chrome-extension://nhbnghefgdecpidogmfegedgccnfnjkm/js/background.js'
+    workers = [t for t in cdp('Target.getTargets')['targetInfos']
+               if t['type'] == 'service_worker' and t['url'] == ubol_worker_url]
+    if enabled:
+        worker, = workers
+        policy = cdp('Runtime.evaluate', {'expression': """Promise.all([
+            chrome.storage.managed.get(['defaultFiltering', 'disableFirstRunPage']),
+            chrome.storage.session.get('filteringModeDetails')
+        ])""", 'awaitPromise': True, 'returnByValue': True}, attach(worker))
+        managed, session_data = policy['result']['value']
+        assert managed == {'defaultFiltering': 'basic', 'disableFirstRunPage': True}, managed
+        assert 'all-urls' in session_data['filteringModeDetails']['basic'], session_data
+    else:
+        assert not workers, workers
+''', run=run)
 
 
 def test_SR_001_SR_005_owned_start_without_native_browser_driver(scout_stack: ScoutStack) -> None:

@@ -23,6 +23,7 @@ class BrowserSettings(TypedDict):
     use_real_profile: Literal[False]
     auto_local_for_private_urls: Literal[False]
     mode: Literal["headless", "headed"]
+    ad_blocking: bool
     command_timeout: int
     request_timeout: float
     capture_timeout: float
@@ -166,6 +167,7 @@ def parse_settings(contents: bytes | str) -> ScoutSettings:
         browser = config["browser"]
         if not isinstance(browser, dict):
             raise ValueError
+        browser.setdefault('ad_blocking', True)
         browser.setdefault('request_timeout', 400)
         browser.setdefault('capture_timeout', 3)
         browser.setdefault('page_update_timeout', browser['observation_timeout'])
@@ -242,12 +244,13 @@ def parse_settings(contents: bytes | str) -> ScoutSettings:
             raise ValueError
         if set(proxy) != {"dns_timeout", "connect_timeout", "idle_timeout"}:
             raise ValueError
-        if (set(browser) != {"cloud_provider", "engine", "use_real_profile", "mode",
+        if (set(browser) != {"cloud_provider", "engine", "use_real_profile", "mode", "ad_blocking",
                             "auto_local_for_private_urls", "command_timeout", "navigation_retries",
                             "request_timeout", "capture_timeout", "observation_timeout",
                             "interaction_observation_timeout", "page_update_timeout",
                             "viewport", "action_permissions", "scroll_pixels"}
                 or browser["cloud_provider"] != "local" or browser["engine"] != "chrome"
+                or type(browser["ad_blocking"]) is not bool
                 or browser["use_real_profile"] is not False
                 or browser["auto_local_for_private_urls"] is not False):
             raise ValueError

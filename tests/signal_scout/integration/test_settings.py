@@ -18,6 +18,23 @@ ROOT = Path(__file__).resolve().parents[3]
 CONFIG = ROOT / 'docker/signal-scout/config.yaml'
 
 
+def test_SR_025_ad_blocking_defaults_on_and_accepts_opt_out() -> None:
+    config = settings.load_settings(CONFIG)
+    assert config['browser']['ad_blocking'] is True
+    del config['browser']['ad_blocking']
+    assert settings.parse_settings(yaml.safe_dump(config))['browser']['ad_blocking'] is True
+    config['browser']['ad_blocking'] = False
+    assert settings.parse_settings(yaml.safe_dump(config))['browser']['ad_blocking'] is False
+
+
+@pytest.mark.parametrize('value', [None, 0, 1, 'false', [], {}])
+def test_SR_025_ad_blocking_rejects_non_booleans(value: object) -> None:
+    config = yaml.safe_load(CONFIG.read_text())
+    config['browser']['ad_blocking'] = value
+    with pytest.raises(ValueError, match=r'^Invalid Scout operating settings\.$'):
+        settings.parse_settings(yaml.safe_dump(config))
+
+
 def test_BT_004_supplied_file_settings_round_trip(tmp_path: Path) -> None:
     config = settings.load_settings(CONFIG)
     config['model'] = {'provider':'openrouter', 'default':'fixture/model'}

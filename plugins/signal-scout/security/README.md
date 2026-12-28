@@ -9,6 +9,7 @@
 | SR_006 through SR_010, native download policy and configured sizing | `../../../docker/signal-scout/chrome-policy.json` and `../scout_runtime/browser/chromium.py` |
 | SR_011 through SR_013, explicit modes and narrow native display access | `../scout_runtime/browser/wayland.py`, `chromium.py`, settings and host run ownership |
 | SR_019, browser-only public-web filtering | `../scout_runtime/network/proxy.py`, `firewall.py`, and `urls.py` |
+| SR_025, optional ad blocking | `../../../docker/signal-scout/Dockerfile` and `../scout_runtime/browser/chromium.py` |
 | SR_003 and SR_022 through SR_024, persistent best-effort diagnostics | `../scout_runtime/runtime_logging.py`, `process_output.py`, browser runtime, and host `browser_diagnostics.py` |
 | Parsed operating settings and read-only delivery | `../scout_runtime/settings.py` and host run ownership, paired with BT_004 and BT_006 |
 
@@ -21,6 +22,10 @@ Trusted host locks one run, refuses existing or stopped Scout/browser containers
 Actual `chrome://sandbox` must attest PID/network namespaces and seccomp-BPF before browsing. Failure stops startup without disabling sandbox. Healthy HTTP discovery cannot override observed action-driver CDP loss. Source-IP checks are not cryptographic authentication. Authorized trusted code can reach control. Compromised Chromium, kernel, Docker, or host remains trust risk.
 
 ## Download, sizing, and headed safeguards
+
+With `browser.ad_blocking` enabled, Scout loads one external extension. The image build verifies uBlock Origin Lite and uses its [path-based ID](https://chromium.googlesource.com/chromium/src/+/main/components/crx_file/id_util.cc) for the [Basic filtering policy](https://github.com/uBlockOrigin/uBOL-home/wiki/Managed-settings). When you upgrade, check that the release still uses a path-based ID and opens no extra tabs. Turning off ad blocking disables external extensions. Chrome's built-in components remain available. The firewall, proxy, and download restrictions apply in both cases.
+
+Chrome writes its [index of network rules](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/extensions/browser/api/declarative_net_request/README.md) under `/opt/scout/ubol/_metadata`. Only that part of the extension directory is writable. Its private, non-executable tmpfs can use up to 32 MiB within the existing browser memory limit. Removing the browser discards the index.
 
 Chrome for Testing loads root-owned `0444` policy at `/etc/opt/chrome_for_testing/policies/managed/scout.json` with `DownloadRestrictions: 3`. Startup trusts the installed policy. Its temporary sizing connection closes before readiness. Controlled download tests prove actual cancellation. Policy persists for fresh default-context tabs and popups without another context or filter. HTML, images, audio, and video still load. Save Page and print-to-PDF remain outside policy. Native canceled download leaves browser healthy.
 

@@ -77,6 +77,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     unzip -q /tmp/websockets.whl 'websockets/*' -d /opt/scout && rm /tmp/websockets.whl && \
     useradd --uid 10000 --no-create-home scout && \
     install -d -o root -g root -m 0755 /etc/opt/chrome_for_testing/policies/managed
+# Chromium derives the unpacked extension ID from its absolute path on Linux.
+RUN ubol=/opt/scout/ubol && policy=/etc/opt/chrome_for_testing/policies/managed/ubol.json && \
+    curl -fsSL https://github.com/uBlockOrigin/uBOL-home/releases/download/2026.1223.54/uBOLite_2026.1223.54.chromium.zip -o /tmp/ubol.zip && \
+    echo '23786d6edc047dbb0705bfa23b1abaea564e0569baa8868599f858c35450ebb5  /tmp/ubol.zip' | sha256sum -c - && \
+    unzip -q /tmp/ubol.zip -d "$ubol" && rm /tmp/ubol.zip && chmod -R a=rX "$ubol" && \
+    extension_id=$(printf '%s' "$ubol" | sha256sum | cut -c1-32 | tr '0-9a-f' 'a-p') && \
+    printf '{"3rdparty":{"extensions":{"%s":{"defaultFiltering":"basic","disableFirstRunPage":true}}}}\n' "$extension_id" > "$policy" && \
+    chmod 0444 "$policy"
 COPY plugins/signal-scout/scout_runtime/__init__.py plugins/signal-scout/scout_runtime/actions.py plugins/signal-scout/scout_runtime/settings.py plugins/signal-scout/scout_runtime/process_output.py /opt/scout/scout_runtime/
 COPY plugins/signal-scout/scout_runtime/browser/__init__.py plugins/signal-scout/scout_runtime/browser/chromium.py plugins/signal-scout/scout_runtime/browser/control.py plugins/signal-scout/scout_runtime/browser/_errors.py plugins/signal-scout/scout_runtime/browser/wayland.py /opt/scout/scout_runtime/browser/
 COPY --chown=0:0 --chmod=0444 docker/signal-scout/chrome-policy.json /etc/opt/chrome_for_testing/policies/managed/scout.json

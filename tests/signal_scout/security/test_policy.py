@@ -73,19 +73,28 @@ def test_SR_019_dns_failure_and_mixed_answers_connect_nowhere(monkeypatch: pytes
     asyncio.run(scenario())
 
 
-def test_SR_001_launch_adapter_configures_anonymous_sandboxed_browser() -> None:
+@pytest.mark.parametrize('ad_blocking,extensions', [
+    (True, ['--disable-extensions-except=/opt/scout/ubol', '--load-extension=/opt/scout/ubol']),
+    (False, ['--disable-extensions']),
+])
+def test_SR_001_SR_025_launch_adapter_configures_anonymous_sandboxed_browser(
+    ad_blocking: bool, extensions: list[str]
+) -> None:
     chromium = importlib.import_module('plugins.signal-scout.scout_runtime.browser.chromium')
     settings = importlib.import_module('plugins.signal-scout.scout_runtime.settings')
     config = settings.load_settings(Path(__file__).resolve().parents[3] / 'docker/signal-scout/config.yaml')
     network = config['scout_network']
+    config['browser']['ad_blocking'] = ad_blocking
     with tempfile.TemporaryDirectory(prefix='scout-chrome-', dir='/tmp') as profile:
-        command = chromium.launch_args(profile, network, config['browser']['viewport'], config['browser']['mode'])
+        command = chromium.launch_args(profile, network, config['browser'])
+        assert [flag for flag in command if 'extension' in flag.split('=', 1)[0]] == extensions
+        assert f'--user-data-dir={profile}' in command
         assert '--no-sandbox' not in command
         assert '--remote-debugging-port=9222' in command
         assert command.count('--proxy-server=http://172.30.242.2:3128') == 1
         assert '--proxy-bypass-list=<-loopback>' in command
         assert '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 172.30.242.2' in command
-        assert not any(value.startswith(('--ignore-certificate', '--load-extension', '--disable-seccomp',
+        assert not any(value.startswith(('--ignore-certificate', '--disable-seccomp',
                                         '--disable-namespace')) for value in command)
 
 

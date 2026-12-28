@@ -36,6 +36,7 @@ scout_diagnostics:
   max_pending_bytes: 1048576
 browser:
   mode: headless
+  ad_blocking: true
   cloud_provider: local
   engine: chrome
   use_real_profile: false
