@@ -90,9 +90,10 @@ def research(
                 session = browser.session()
                 reports.watch_page(browser.observe_selected_page)
                 with research.bind(agent, max_attempts=config["agent"]["api_max_retries"], control=control, reports=reports,
-                                   observe_page=session.take_page_observation), \
+                                   observe_page=session.take_page_observation, review_settings=config['scout_review']), \
                      adapter.bind_browser(session, on_fatal=partial(agent.interrupt, hard_cancel=True),
-                                          action_reference=lambda: research.action_reference, control=control):
+                                          action_reference=lambda: research.action_reference, control=control,
+                                          evidence=research.evidence):
                     result = research.resolve(request.text, stream=stream)
         except KeyboardInterrupt:
             if agent is not None:

@@ -126,3 +126,4 @@ class BrowserResult(TypedDict):
     execution_started: bool
     data: BrowserData
     error: NotRequired[str | None]
+    review_target: NotRequired[dict[str, str]]

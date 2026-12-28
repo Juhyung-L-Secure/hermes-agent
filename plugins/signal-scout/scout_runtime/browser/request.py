@@ -3,6 +3,7 @@ from copy import deepcopy
 from enum import Enum
 import re
 from typing import NotRequired, TypedDict, cast
+from urllib.parse import urlsplit
 
 from ..actions import ACTION_FIELDS, VISION_ACTIONS, VISION_REQUIREMENTS
 from ..network.urls import validate_url
@@ -13,6 +14,21 @@ class BrowserRequest(TypedDict):
     action: str
     args: dict[str, str]
     activity: NotRequired[str]
+
+
+def validated_request_target(action: str, args: dict[str, str]) -> dict[str, str]:
+    match action:
+        case "navigate":
+            return {"requested_host": urlsplit(args["url"]).hostname or ""}
+        case "click" | "type":
+            return {"ref": args["ref"]}
+        case "keypress":
+            return {"key": args["key"]}
+        case "switch_tab":
+            return {"target_id": args["target_id"]}
+        case "scroll":
+            return {"direction": args["direction"]}
+    return {}
 
 
 class _FormatRule(Enum):

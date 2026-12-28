@@ -15,6 +15,7 @@ from ._errors import ActionRejected, BrowserFailure, ControlUnavailable, Request
 from .crashes import Crash, CrashMonitor, CrashNotice
 from .facts import CommandTicket, EffectFacts, Intent, RendererCheck, RendererState
 from .observation import PAGE_OBSERVATION, UNAVAILABLE, PageObservation, collect_page
+from .request import validated_request_target
 from .sandbox import verify_sandbox
 from .triage import BrowserUse, RequestFacts, decide
 
@@ -601,6 +602,8 @@ class BrowserRequests:
                                 result = self._recover_page(private, authority, result, issue)
                             elif failure.get('kind') in {'unknown', 'control_lost'} and not effects.unresolved_input:
                                 result = self._repair(private, authority, result)
+                    if result['status'] != 'rejected' and isinstance(prepared['args'], dict):
+                        result['review_target'] = validated_request_target(action, prepared['args'])
                 authority.check()
                 hard_terminal = result['status'] == 'fatal' or not authority.snapshot().contained
                 if result['data'].get('closed') or hard_terminal:

@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from ..scout_runtime.browser.session import BrowserSession
     from ..scout_runtime.hermes import MultimodalResult, PluginContext
     from ..scout_runtime.mission import MissionControl
+    from ..scout_runtime.review_evidence import Evidence
 
 
 _Args = TypeVar("_Args")
@@ -86,6 +87,7 @@ class _Binding:
     stopped: bool = False
     sequence: int = 0
     control: "MissionControl | None" = None
+    evidence: "Evidence | None" = None
 
 
 _binding: _Binding | None = None
@@ -153,7 +155,7 @@ def load_action_reference() -> str:
 @contextmanager
 def bind_browser(
     session: "BrowserSession", *, on_fatal: Callable[[], object], action_reference: str | Callable[[], str],
-    control: "MissionControl | None" = None,
+    control: "MissionControl | None" = None, evidence: "Evidence | None" = None,
 ) -> Generator[None, None, None]:
     """Bind one trusted session and mandatory stop callback for a scoped run.
 
@@ -167,7 +169,7 @@ def bind_browser(
     """
     global _binding
     reference = (lambda: action_reference) if isinstance(action_reference, str) else action_reference
-    binding = _Binding(session, on_fatal, reference, control=control)
+    binding = _Binding(session, on_fatal, reference, control=control, evidence=evidence)
     with _binding_lock:
         if _binding is not None:
             raise RuntimeError("A Scout browser run is already bound.")
@@ -252,7 +254,8 @@ def _handle(args: object, **_context: object) -> "str | MultimodalResult":
         if result['status'] == 'fatal':
             _stop(binding, sequence, invocation)
         return _format_result(result, None)
-    result = binding.session.request(args, call_id=invocation.key[-1] if invocation is not None else '',
+    call_id = invocation.key[-1] if invocation is not None else ''
+    result = binding.session.request(args, call_id=call_id,
         on_terminal=lambda authority: _stop(binding, sequence, invocation, authority))
     with _binding_lock:
         if not binding.active or binding.sequence != sequence or invocation is not None and invocation.revoked:
@@ -265,10 +268,15 @@ def _handle(args: object, **_context: object) -> "str | MultimodalResult":
         }
     if binding.control is not None:
         result = binding.control.accept(result)
+    target = result.pop('review_target', {})
+    action = args.get('action') if isinstance(args, dict) else None
+    if binding.evidence is not None:
+        name = action if isinstance(action, str) and action in ACTION_FIELDS else 'unknown'
+        binding.evidence.action(call_id, name, target, result)
     if result["status"] == "fatal":
         _stop(binding, sequence, invocation)
 
-    return _format_result(result, args.get("action") if isinstance(args, dict) else None)
+    return _format_result(result, action)
 
 
 def register(ctx: "PluginContext") -> None:

@@ -190,6 +190,9 @@ Raw Compose `status`, `login`, `chat`, and helper commands receive the default f
 | `scout_mission.max_consecutive_failures` | 5 operational failures; ordinary format/stale/page rejections excluded |
 | `scout_mission.research_model_requests/research_seconds` | 100 logical model requests / 3600 seconds |
 | `scout_mission.finalization_model_requests/finalization_seconds` | 2 logical model requests / 60 seconds |
+| `scout_review.max_observation_chars` | 65,536 characters of text per browser observation, including separators between labels |
+| `scout_review.max_records` | 256 most recent browser records |
+| `scout_review.max_evidence_chars` | 96,000 characters for the entire JSON evidence array, including metadata and escapes |
 | `browser.observation_timeout` | 30 seconds for `DOMContentLoaded` after the browser acknowledges navigation |
 | `browser.interaction_observation_timeout` | 0.25 seconds to detect navigation after a click, keypress, or screenshot-based mouse action |
 | `browser.page_update_timeout` | 10 seconds to check the selected page for changes before a research model call |
@@ -201,6 +204,8 @@ Raw Compose `status`, `login`, `chat`, and helper commands receive the default f
 | `scout_lifecycle.shutdown_timeout/smoke_timeout` | 5 / 120 seconds |
 | `scout_proxy.dns_timeout/connect_timeout/idle_timeout` | 5 / 10 / 60 seconds |
 | `scout_network` | Restricted subnet/.2/.3/.4, proxy3128/control9222/relay9223 |
+
+Use positive integers for the three `scout_review` settings. Set `max_evidence_chars` to at least 256 so the reviewer can receive the latest outcome and an omission count. The goal, draft, task list and previous review feedback are outside that limit.
 
 Scout filters advertising requests in both browser modes, including when the operating file omits `browser.ad_blocking`. Basic mode can leave empty ad spaces on the page. If a site breaks or you need to inspect its ads, set `browser.ad_blocking` to `false` before the next run. A replacement browser keeps the original run's setting.
 

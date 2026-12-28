@@ -45,6 +45,7 @@ def native_research(
     native_compaction: bool = False, database_fault: bool | None = None,
     observe_page: Callable[[], PageObservation | None] | None = None, vision: bool = False,
     reports: MissionReports | None = None, threshold_tokens: int = 60000,
+    review_limits: dict[str, int] | None = None,
 ) -> Generator[ResearchRun, None, None]:
     config = yaml.safe_load((Path(__file__).resolve().parents[3] / 'docker/signal-scout/config.yaml').read_text())
     config['model']['context_length'] = 64000
@@ -55,6 +56,8 @@ def native_research(
     config['compression'].update(threshold_tokens=threshold_tokens, threshold=0.95, protect_first_n=1,
                                  protect_last_n=2, in_place=in_place, codex_responses_native=native_compaction)
     config['scout_mission'].update(research_model_requests=60, max_review_rounds=2)
+    if review_limits:
+        config['scout_review'].update(review_limits)
     home = tmp_path / 'native-home'
     home.mkdir()
     (home / 'config.yaml').write_text(yaml.safe_dump(config))
@@ -160,8 +163,8 @@ def native_research(
             tool_complete_callback=reports.callback('tool_complete') if reports else None,
             event_callback=event, persistence=db)
         mission = plugin.research_context.__package__ + '.mission'
-        control = importlib.import_module(mission).MissionControl(
-            runner.load_settings(home / 'config.yaml')['scout_mission'])
+        settings = runner.load_settings(home / 'config.yaml')
+        control = importlib.import_module(mission).MissionControl(settings['scout_mission'])
 
         class Browser(FakeSession):
             def request(self, proposal: JsonObject, **_: object) -> JsonObject | BrowserResult:
@@ -173,9 +176,11 @@ def native_research(
 
         browser = Browser()
         try:
-            with research.bind(agent, max_attempts=6, control=control, observe_page=observe_page, reports=reports), \
+            with research.bind(agent, max_attempts=6, control=control, observe_page=observe_page, reports=reports,
+                               review_settings=settings['scout_review']), \
                  plugin.browser_tools.bind_browser(browser, on_fatal=lambda: agent.interrupt(hard_cancel=True),
-                                                   action_reference=lambda: research.action_reference, control=control):
+                                                   action_reference=lambda: research.action_reference, control=control,
+                                                   evidence=research.evidence):
                 yield research, agent, wires, events, summaries, control
         finally:
             agent.close()
