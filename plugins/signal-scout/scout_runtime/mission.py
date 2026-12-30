@@ -56,8 +56,14 @@ class MissionControl:
         self.requests: dict[str, MissionMode] = {}
         self.failures = 0
         self.browser: BrowserSession | None = None
+        self.on_idle_crash: Callable[[str], None] | None = None
         self.hard_stopped = False
         self.goals: GoalChanges | None = None
+
+    @property
+    def native_iterations(self) -> int:
+        # Hermes checks for interruption on the next iteration. At its own limit it asks for a summary.
+        return self.policy['research_model_requests'] + self.policy['finalization_model_requests'] + 1
 
     def require_report(self, reason: str) -> None:
         if self.mode == 'research':
@@ -95,11 +101,18 @@ class MissionControl:
             return self.mode == 'research' or (not research_only and self.mode == 'report_only')
         if not self.can_research() and research_only:
             return False
-        count = sum(mode == 'report_only' for mode in self.requests.values())
-        if self.mode == 'stopped' or (self.mode == 'report_only' and count >= self.policy['finalization_model_requests']):
-            self.mode = 'stopped'
+        if self.mode == 'stopped' or self.stop_if_report_exhausted():
             return False
         self.requests[request_id] = self.mode
+        return True
+
+    def stop_if_report_exhausted(self) -> bool:
+        if self.mode != 'report_only':
+            return False
+        count = sum(mode == 'report_only' for mode in self.requests.values())
+        if count < self.policy['finalization_model_requests']:
+            return False
+        self.mode = 'stopped'
         return True
 
     def remaining_report_seconds(self) -> float:

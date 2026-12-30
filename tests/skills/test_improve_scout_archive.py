@@ -139,6 +139,20 @@ def test_IM_005_range_joins_delivered_evidence_actions_and_retries(root: Path) -
     assert run("review", MISSION, script=SCRIPT.with_name("trial.py"))["step_count"] == 3
 
 
+def test_IM_005_idle_recovery_is_visible_outside_tool_steps(root: Path) -> None:
+    crash = {"kind": "idle_crash", "goal_revision": 1, "failure": "renderer_crash", "recovery": "fresh_tab"}
+    compression = {"kind": "dispatch", "phase": "compression", "goal_revision": 1, "request_id": 3, "attempt": 1}
+    response = {"kind": "response", "goal_revision": 1, "request_id": 3, "attempt": 1, "total_tokens": 37}
+    export(root, events=[*EVENTS[:-1], compression, crash, response, EVENTS[-1]])
+    result = run(MISSION, "--steps", "4", "4")
+    assert result["state"] == "complete" and result["step_count"] == 4
+    step, = result["steps"]
+    assert step["dispatch"]["phase"] == "compression" and step["usage"]["total_tokens"] == 37
+    assert result["event_counts"]["idle_crash"] == 1
+    incident, = result["idle_crashes"]
+    assert (incident["failure"], incident["recovery"]) == ("renderer_crash", "fresh_tab")
+
+
 def test_IM_005_navigation_matches_are_optional_and_validated(root: Path) -> None:
     direct = {**EVENTS[10], "action": "navigate", "status": "success"}
     labels = ("active_request", "prior_visit", "observed_link", "unknown")

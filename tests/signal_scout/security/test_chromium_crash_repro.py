@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
@@ -9,16 +8,14 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, TypedDict
+from typing import TypedDict
 
 import pytest
 import yaml
 
 from tests.signal_scout.support.browser import SETUP
-from tests.signal_scout.support.stack import ScoutEnvironment, lifecycle
-
-if TYPE_CHECKING:
-    pass
+from tests.signal_scout.support.stack import ScoutEnvironment, helper_changes, lifecycle
+from environment import locked
 
 
 class ReproCase(TypedDict):
@@ -76,7 +73,7 @@ print(json.dumps(record))
 
 
 def command(directory: Path, args: list[str], *, timeout: float = 90) -> str:
-    completed = subprocess.run(args, text=True, capture_output=True, timeout=timeout)
+    completed = subprocess.run(args, text=True, capture_output=True, timeout=timeout, check=False)
     with (directory / 'commands.jsonl').open('a') as handle:
         handle.write(json.dumps({'command':args,'exit':completed.returncode,
             'stdout':completed.stdout,'stderr':completed.stderr})+'\n')
@@ -128,9 +125,9 @@ def test_headed_google_baseline(request: pytest.FixtureRequest) -> None:
     run = lifecycle.BrowserRun((*environment.compose_files,override),path,restore_helpers=True,verbose=True)
     child = None
     identity = None
-    with environment.test_lock.open('a') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        running = set(command(directory,original.compose+['ps','--services','--status','running']).splitlines())
+    with locked(environment.test_lock, blocking=False):
+        with helper_changes(environment):
+            running = set(command(directory,original.compose+['ps','--services','--status','running']).splitlines())
         try:
             with run:
                 identity = run.container
@@ -186,11 +183,12 @@ with Browser(config) as browser:
             if child is not None and child.poll() is None:
                 child.terminate()
                 child.wait(timeout=20)
-            command(directory,original.compose+['up','-d','--wait','--no-build','--pull','never','--force-recreate','proxy','firewall'])
-            for service in ('firewall','proxy'):
-                helper = original.inspect_helper(service)
-                if service not in running and helper['State']['Running']:
-                    command(directory,['docker','stop','-t',str(config['scout_lifecycle']['shutdown_timeout']),helper['Id']])
+            with helper_changes(environment):
+                command(directory,original.compose+['up','-d','--wait','--no-build','--pull','never','--force-recreate','proxy','firewall'])
+                for service in ('firewall','proxy'):
+                    helper = original.inspect_helper(service)
+                    if service not in running and helper['State']['Running']:
+                        command(directory,['docker','stop','-t',str(config['scout_lifecycle']['shutdown_timeout']),helper['Id']])
             volume = original.project+'_'+logs
             if command(directory,['docker','volume','ls','-q','--filter','name=^'+volume+'$']):
                 info = json.loads(command(directory,['docker','volume','inspect',volume]))[0]

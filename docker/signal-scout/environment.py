@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tempfile
 from typing import Literal, NotRequired, Self, TypedDict, overload
@@ -20,8 +21,32 @@ LABEL = 'io.signal-scout.worker'
 ENGINE_LABEL = 'io.signal-scout.engine'
 
 
+def state_directory(*parts: str, use_xdg: bool = True) -> Path:
+    state_home = os.environ.get('XDG_STATE_HOME') if use_xdg else None
+    directory = Path(state_home) if state_home else Path.home().resolve()
+    if not directory.is_absolute():
+        raise ValueError('Scout state directory must be absolute.')
+    if state_home:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    parents = () if state_home else ('.local', 'state')
+    for index, part in enumerate((*parents, 'signal-scout', *parts)):
+        directory /= part
+        directory.mkdir(mode=0o700, exist_ok=True)
+        metadata = directory.lstat()
+        if (not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.getuid()
+                or index >= len(parents) and metadata.st_mode & 0o077):
+            raise ValueError('Unsafe Scout state directory.')
+    return directory
+
+
+def project_lock(project: str, kind: Literal['browser', 'tests']) -> Path:
+    if not re.fullmatch('[a-z0-9][a-z0-9_-]*', project):
+        raise ValueError('Invalid Scout project identity.')
+    return state_directory('locks', use_xdg=False) / f'{project}.{kind}.lock'
+
+
 def command(argv: Sequence[str], *, cwd: str | Path | None = None, timeout: float = 60) -> str:
-    result = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    result = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
     if result.returncode:
         raise RuntimeError('Environment command failed: ' + ' '.join(argv[:3]) + '\n' + result.stderr[-2000:])
     return result.stdout.strip()
@@ -75,7 +100,7 @@ class WorkerDescriptor:
 
     @classmethod
     def read(cls, path: str | Path) -> Self:
-        value = json.loads(Path(path).read_text())
+        value = json.loads(Path(path).read_text(encoding='utf-8'))
         fields = {'schema_version', *cls.__dataclass_fields__}
         if not isinstance(value, dict) or set(value) != fields or type(value['schema_version']) is not int or value['schema_version'] != 1:
             raise ValueError('Unsupported worker descriptor.')
@@ -108,7 +133,7 @@ class ScoutEnvironment:
     compose_files: tuple[Path, ...]
     config_path: Path
     project: str
-    restricted_subnet: str
+    restricted_subnet: str | None
     outbound_subnet: str | None
     public_subnet: str
     public6_subnet: str
@@ -122,8 +147,11 @@ class ScoutEnvironment:
 
     @property
     def network(self) -> dict[str, str]:
-        subnet = ipaddress.ip_network(self.restricted_subnet)
-        return {'subnet': self.restricted_subnet, 'gateway': str(subnet[1]),
+        address = self.restricted_subnet
+        if address is None:
+            address = yaml.safe_load(self.config_path.read_text())['scout_network']['subnet']
+        subnet = ipaddress.ip_network(address)
+        return {'subnet': str(subnet), 'gateway': str(subnet[1]),
                 'proxy_address': str(subnet[2]), 'scout_address': str(subnet[3]), 'browser_address': str(subnet[4])}
 
     @property
@@ -140,8 +168,11 @@ class ScoutEnvironment:
 
     @property
     def test_lock(self) -> Path:
-        name = self.project + '.tests.lock' if self.worker_id else 'signal-scout-tests.lock'
-        return Path(tempfile.gettempdir()) / name
+        return project_lock(self.project, 'tests')
+
+    @property
+    def browser_lock(self) -> Path:
+        return project_lock(self.project, 'browser')
 
     def volume(self, name: str) -> str:
         return self.project + '_' + name
@@ -153,9 +184,8 @@ class ScoutEnvironment:
     ) -> Self:
         source_root = Path(source_root).resolve()
         config_path = Path(config_path or source_root / 'docker/signal-scout/config.yaml').absolute()
-        config = yaml.safe_load(config_path.read_text())
         return cls(source_root, tuple(Path(p).absolute() for p in (compose_files or (source_root / 'docker/signal-scout/compose.yaml',))),
-                   config_path, 'signal-scout-bootstrap', config['scout_network']['subnet'], None,
+                   config_path, 'signal-scout-bootstrap', None, None,
                    '11.203.247.0/29', '2606:4700:ffff:fffe::/64')
 
     @overload
@@ -187,7 +217,7 @@ class ScoutEnvironment:
 
     @classmethod
     def read(cls, path: str | Path) -> Self:
-        value = json.loads(Path(path).read_text())
+        value = json.loads(Path(path).read_text(encoding='utf-8'))
         expected = {'schema_version', 'source_root', 'compose_files', 'config_path', 'project', 'restricted_subnet',
                     'outbound_subnet', 'public_subnet', 'public6_subnet', 'worker_id', 'engine_id', 'path'}
         if (not isinstance(value, dict) or set(value) != expected
@@ -279,8 +309,13 @@ def prepare(descriptor: str | Path, *, state_root: str | Path | None = None) -> 
     worker = WorkerDescriptor.read(descriptor)
     engine = command(['docker', 'info', '--format', '{{.ID}}'])
     engine_key = hashlib.sha256(engine.encode()).hexdigest()[:24]
-    state_root = Path(state_root or Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'signal-scout/worker-environments')
-    root = state_root / engine_key
+    if state_root is None:
+        state_root = state_directory() / 'worker-environments'
+        state_root.mkdir(mode=0o700, exist_ok=True)
+        info = state_root.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise ValueError('Unsafe Scout worker directory.')
+    root = Path(state_root) / engine_key
     directory = root / worker.worker_id
     path = directory / 'environment.json'
     with locked(root / 'allocation.lock'):
@@ -313,9 +348,9 @@ def prepare(descriptor: str | Path, *, state_root: str | Path | None = None) -> 
         config = yaml.safe_load((source / 'docker/signal-scout/config.yaml').read_text())
         config['scout_network'].update({key: value for key, value in env.network.items() if key != 'gateway'})
         config_contents = yaml.safe_dump(config)
-        with locked(env.test_lock, blocking=False), locked(Path(tempfile.gettempdir()) / (env.project + '.browser.lock'), blocking=False):
+        with locked(env.test_lock, blocking=False), locked(env.browser_lock, blocking=False):
             config_path = env.config_path
-            with tempfile.NamedTemporaryFile(mode='w', dir=directory, delete=False) as handle:
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=directory, delete=False) as handle:
                 temporary = Path(handle.name)
                 handle.write(config_contents)
                 os.fchmod(handle.fileno(), 0o444)

@@ -839,6 +839,11 @@
           "layer": "unit",
           "file": "tests/signal_scout/security/test_triage_policy.py",
           "test": "test_AG_005_AE_006_AE_007_phase_does_not_hide_failure_kind"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse.py",
+          "test": "test_AG_004_AE_007_snapshot_omits_detached_children_without_rescan"
         }
       ],
       "otherCoverage": [],
@@ -1025,6 +1030,16 @@
           "layer": "unit",
           "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
           "test": "test_AG_004_AG_010_renderer_lost_during_activation_is_not_published"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_004_AG_010_native_batch_respects_recovery_selection"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse.py",
+          "test": "test_AG_004_AE_007_snapshot_omits_detached_children_without_rescan"
         }
       ],
       "otherCoverage": [],
@@ -1129,6 +1144,16 @@
           "layer": "unit",
           "file": "tests/signal_scout/security/test_actions.py",
           "test": "test_BR_003_AG_005_AG_006_private_dispatch_defers_owned_cleanup"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_005_AG_010_MI_032_failed_owner_checks_reach_partial_report"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_triage_policy.py",
+          "test": "test_AE_006_AG_005_type_focus_clear_and_insert_preserve_prior_mutations"
         }
       ],
       "otherCoverage": [],
@@ -1571,6 +1596,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_native_integration.py",
           "test": "test_AG_008_BR_002_native_incomplete_navigation_continues_same_browser_and_prompt"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_navigation_recovery.py",
+          "test": "test_AG_008_history_changes_use_the_selected_documents_readiness"
         }
       ],
       "otherCoverage": [],
@@ -1844,6 +1874,21 @@
           "layer": "unit",
           "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
           "test": "test_AG_010_SR_005_last_admission_allows_one_verification_retry"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_004_AG_010_native_batch_respects_recovery_selection"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_005_AG_010_MI_032_failed_owner_checks_reach_partial_report"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_010_SR_005_restart_verifies_only_a_new_generation"
         }
       ],
       "otherCoverage": [],
@@ -1908,6 +1953,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_research_context_delivery.py",
           "test": "test_AG_011_stripped_screenshot_retry_withholds_view"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_AG_011_BR_009_RP_043_automatic_image_retry_keeps_text_and_omits_rejected_views"
         }
       ],
       "otherCoverage": [],
@@ -2014,7 +2064,7 @@
       "id": "BR_009",
       "subfeature": "action-evidence",
       "title": "Deliver ordered changes for the current page",
-      "contract": "During research, Scout observes changes to the selected live document between model calls. The automatic page check has its own browser.page_update_timeout, initially 10 seconds, subject to the overall request deadline. Changing the document wait leaves an explicit page update limit intact. Configurations without this setting retain their existing browser.observation_timeout for both operations. The next logical model request receives the pending changes as readable browser data in arrival order, with one entry per observed change. New or changed controls in the main document, including controls inside a newly added menu, carry usable references when Scout can identify the live elements. A removed or unavailable element stays descriptive. An update must never bind a reference to a lookalike. Updates can be used directly for interaction without another full snapshot. A confirmed document switch discards pending changes from the previous document. A new baseline covers changes already reflected in it and leaves later changes pending. Changes arriving after the request's batch was taken belong to the following request. Retries reuse the batch for the input being resent. A retry of unchanged input leaves later changes pending for a new inference. Browser data keeps the untrusted content boundary and does not rewrite already sent messages or create an extra model call. If observation becomes unavailable, Scout discloses the gap and refreshes the view when possible. A retired browser generation cannot publish changes as current. Repeated mentions of one live control in a single update must preserve each change without repeating the full browser lookup for every mention. Distinct controls remain independently actionable even when their descriptions match.",
+      "contract": "During research, Scout observes changes to the selected live document between model calls. The automatic page check has its own browser.page_update_timeout, initially 10 seconds, subject to the overall request deadline. Changing the document wait leaves an explicit page update limit intact. Configurations without this setting retain their existing browser.observation_timeout for both operations. The next logical model request receives the pending changes as readable browser data in arrival order, with one entry per observed change. New or changed controls in the main document, including controls inside a newly added menu, carry usable references when Scout can identify the live elements. A removed or unavailable element stays descriptive. An update must never bind a reference to a lookalike. Updates can be used directly for interaction without another full snapshot. A confirmed document switch discards pending changes from the previous document. A new baseline covers changes already reflected in it and leaves later changes pending. Changes arriving after the request's batch was taken belong to the following request. Retries reuse the batch for the input being resent. When the provider rejects an attached image or its size, a permitted retry can deliver the existing text without the rejected image or its view ID. It cannot repeat the browser action or exceed the request and retry limits. Leave later changes pending for a new inference. Browser data keeps the untrusted content boundary and does not rewrite already sent messages or create an extra model call. If observation becomes unavailable, Scout discloses the gap and refreshes the view when possible. A retired browser generation cannot publish changes as current. Repeated mentions of one live control in a single update must preserve each change without repeating the full browser lookup for every mention. Distinct controls remain independently actionable even when their descriptions match.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -2079,6 +2129,16 @@
           "layer": "e2e",
           "file": "tests/signal_scout/security/test_actions_browser.py",
           "test": "test_BR_009_page_changes_resolve_each_live_control_once"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_AG_011_BR_009_RP_043_automatic_image_retry_keeps_text_and_omits_rejected_views"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_MI_036_BR_009_image_fallback_stops_at_one_retry_and_respects_the_attempt_budget"
         }
       ],
       "otherCoverage": [],

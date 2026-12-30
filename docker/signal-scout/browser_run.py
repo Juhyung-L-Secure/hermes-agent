@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "plugins/signal-scout"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from browser_diagnostics import BrowserDiagnostics
+from environment import project_lock, state_directory
 from repair_server import OwnershipError, RepairStopped
 
 if TYPE_CHECKING:
@@ -123,10 +124,18 @@ class _PendingCreate:
 
 def checked(command: Sequence[str], timeout: float = DOCKER_COMMAND_TIMEOUT) -> str:
     """Run a bounded host command without disclosing raw container output on failure."""
-    result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False)
     if result.returncode:
         raise RuntimeError("Scout container operation failed.")
     return result.stdout.strip()
+
+
+def require_idle(project: str) -> None:
+    for service, resource in (('browser', 'browser'), ('scout', 'mission')):
+        existing = checked(["docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=" + project,
+                            "--filter", "label=com.docker.compose.service=" + service])
+        if existing:
+            raise RuntimeError(f"Existing Scout {resource} requires operator inspection.")
 
 
 class BrowserRun:
@@ -170,7 +179,7 @@ class BrowserRun:
     def _slot_path(self) -> Path:
         if not re.fullmatch('[a-z0-9][a-z0-9_-]*', self.project):
             raise ValueError('Invalid Scout project identity.')
-        return Path.home().resolve() / '.local' / 'state' / 'signal-scout' / self.project / 'config.yaml'
+        return state_directory(self.project, use_xdg=False) / 'config.yaml'
 
     def _capture_configuration(self) -> None:
         with os.fdopen(os.open(self.config_path, os.O_RDONLY | os.O_NONBLOCK), 'rb') as handle:
@@ -185,14 +194,6 @@ class BrowserRun:
         config = settings.parse_settings(contents)
         display = wayland.resolve_wayland() if config['browser']['mode'] == 'headed' else None
         slot = self._slot_path()
-        directory = Path.home().resolve()
-        for index, part in enumerate(('.local', 'state', 'signal-scout', self.project)):
-            directory /= part
-            directory.mkdir(mode=0o700, exist_ok=True)
-            metadata = directory.lstat()
-            if (not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.getuid()
-                    or index >= 2 and metadata.st_mode & 0o077):
-                raise ValueError('Unsafe Scout configuration directory.')
         with tempfile.NamedTemporaryFile(dir=slot.parent, prefix='.config-', delete=False) as handle:
             temporary = Path(handle.name)
             try:
@@ -204,7 +205,8 @@ class BrowserRun:
             finally:
                 temporary.unlink(missing_ok=True)
         self.config = config
-        with tempfile.NamedTemporaryFile(mode='w', dir=slot.parent, prefix='.compose-', suffix='.json', delete=False) as handle:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=slot.parent, prefix='.compose-',
+                                         suffix='.json', delete=False) as handle:
             self._config_override = Path(handle.name)
             override: dict[str, object] = {'configs': {'scout-operating': {'file': str(slot)}}}
             if display is not None:
@@ -429,7 +431,7 @@ class BrowserRun:
                 if not info['State']['Running']:
                     raise RuntimeError('Browser replacement exited.')
                 result = subprocess.run(['docker', 'exec', candidate, 'python3', '-m',
-                    'scout_runtime.browser.chromium', '--status'], capture_output=True, text=True,
+                    'scout_runtime.browser.chromium', '--status'], capture_output=True, text=True, check=False,
                     timeout=min(self._remaining(deadline, cancelled),
                                 self.config['scout_lifecycle']['control_connect_timeout'] + 1))
                 if result.returncode == 0:
@@ -469,7 +471,7 @@ class BrowserRun:
                 previous_diagnostics.close()
 
     def __enter__(self) -> Self:
-        path = Path(tempfile.gettempdir()) / (self.project + ".browser.lock")
+        path = project_lock(self.project, 'browser')
         self.lock = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -478,14 +480,7 @@ class BrowserRun:
             self.lock = None
             raise RuntimeError("Another Scout browser run is active.") from None
         try:
-            existing = checked(["docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=" + self.project,
-                                "--filter", "label=com.docker.compose.service=browser"])
-            if existing:
-                raise RuntimeError("Existing Scout browser requires operator inspection.")
-            existing = checked(["docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=" + self.project,
-                                "--filter", "label=com.docker.compose.service=scout"])
-            if existing:
-                raise RuntimeError("Existing Scout mission requires operator inspection.")
+            require_idle(self.project)
             self._capture_configuration()
             if self.restore_helpers:
                 snapshot = {}
@@ -514,7 +509,7 @@ class BrowserRun:
                 if not info["State"]["Running"]:
                     raise RuntimeError("Browser startup failed.")
                 result = subprocess.run(["docker", "exec", identifier, "python3", "-m", "scout_runtime.browser.chromium", "--status"],
-                                        capture_output=True, text=True,
+                                        capture_output=True, text=True, check=False,
                                         timeout=self.config["scout_lifecycle"]["control_connect_timeout"] + 1)
                 if result.returncode == 0:
                     record = json.loads(result.stdout)

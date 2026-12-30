@@ -207,6 +207,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_settings.py",
           "test": "test_BT_004_BT_006_runtime_input_parsing_rejects_missing_and_malformed_settings"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_runtime_config_unit.py",
+          "test": "test_BT_006_default_and_explicit_files_reject_invalid_input_at_capture"
         }
       ],
       "otherCoverage": [],
@@ -259,7 +264,7 @@
       "id": "BT_007",
       "subfeature": "worker-environments",
       "title": "Independent reusable development worker environments",
-      "contract": "Explicit named development workers receive distinct image tags, Compose projects, nonoverlapping network addresses, auth/log/config state, locks and controlled-web test resources through a project-owned setup interface. Launcher, smoke, verification and selected tests consume consistent worker Compose and operating settings. Two worker environments can build and run independently; stopping or cleaning one cannot alter the other or existing default-project resources. Worker identity and namespace remain reusable across feature assignments. Default main-checkout behavior, browser/network/download protections, exact resource ownership, read-only run configuration and one active mission per environment remain intact. Generic pstack instructions contain no project-specific policy.",
+      "contract": "Explicit named development workers receive distinct image tags, Compose projects, nonoverlapping network addresses, auth/log/config state, locks and controlled-web test resources through a project-owned setup interface. Launcher, smoke, verification and selected tests consume consistent worker Compose and operating settings. Two worker environments can build and run independently; stopping or cleaning one cannot alter the other or existing default-project resources. Worker identity and namespace remain reusable across feature assignments and launches with different temporary directories. A new worker can start and archive missions under a private state directory. A status check leaves running services alone. Verification may restore only services it started under its own exclusive use. Default main-checkout behavior, browser/network/download protections, exact resource ownership, read-only run configuration and one active mission per environment remain intact. Generic pstack instructions contain no project-specific policy.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -319,6 +324,31 @@
           "layer": "unit",
           "file": "tests/signal_scout/integration/test_worker_environment.py",
           "test": "test_BT_007_mission_helpers_use_selected_project"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_worker_environment.py",
+          "test": "test_BT_007_clean_home_supports_worker_capture_and_archive"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_worker_environment.py",
+          "test": "test_BT_007_existing_public_state_is_refused"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_host_ownership.py",
+          "test": "test_BT_007_project_locks_span_temporary_directories"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_host_ownership.py",
+          "test": "test_BT_007_verification_never_stops_another_runs_helpers"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_worker_environment.py",
+          "test": "test_BT_007_retained_worker_parent_under_private_root"
         }
       ],
       "otherCoverage": [],

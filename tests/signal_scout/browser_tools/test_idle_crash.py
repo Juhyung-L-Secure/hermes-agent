@@ -16,17 +16,20 @@ from tests.signal_scout.browser_tools.test_fresh_tab import (
     FRESH_ROOT,
     ROOT,
     mission,
-    owned as owned,
-    renderer as renderer,
+    owned,
+    renderer,
 )
 
 if TYPE_CHECKING:
     from scout_runtime.browser._cdp import _Page
     from scout_runtime.browser.session import BrowserSession
     from scout_runtime.mission import MissionControl
+    from scout_runtime.review_evidence import Evidence
 
     from tests.signal_scout.browser_tools.test_fresh_tab import OwnedRenderer
     from tests.signal_scout.support.model import JsonObject
+
+__all__ = ['owned', 'renderer']
 
 adapter = importlib.import_module('plugins.signal-scout.browser_tools')
 crashes = importlib.import_module('plugins.signal-scout.scout_runtime.browser.crashes')
@@ -70,7 +73,7 @@ class Subscription:
 
 @contextmanager
 def monitoring(
-    gate: BrowserSession, monkeypatch: pytest.MonkeyPatch, *, drop_first_ack: bool = False
+    gate: BrowserSession, monkeypatch: pytest.MonkeyPatch, *, drop_first_ack: bool = False, evidence: Evidence | None = None
 ) -> Generator[tuple[MissionControl, Subscription, Queue[Subscription]], None, None]:
     opened = Queue()
 
@@ -86,7 +89,7 @@ def monitoring(
 
     monkeypatch.setattr(crashes, 'connect', connect)
     state = mission.MissionControl(gate._browser.settings['scout_mission'])
-    with adapter.bind_browser(gate, action_reference='test', on_fatal=gate.close, control=state):
+    with adapter.bind_browser(gate, action_reference='test', on_fatal=gate.close, control=state, evidence=evidence):
         first = opened.get(timeout=5)
         yield state, first, opened
     assert first.closed.wait(5)
@@ -98,6 +101,8 @@ def test_BR_003_AG_010_idle_alerts_only_recover_the_current_failed_page(
     gate, chrome, host = owned
     chrome.pages['sibling'] = 'https://public.test/kept'
     with monitoring(gate, monkeypatch) as (state, stream, _):
+        recoveries: list[str] = []
+        state.on_idle_crash = recoveries.append
         stream.crash()
         stream.drain()
         assert gate._selected == 'owned-page' and chrome.effects() == [] and state.failures == 0
@@ -109,6 +114,7 @@ def test_BR_003_AG_010_idle_alerts_only_recover_the_current_failed_page(
         stream.crash()
         stream.drain()
         assert gate._selected == 'fresh' and chrome.effects() == [CREATE, ACTIVATE]
+        assert recoveries == ['fresh_tab']
         for action in ('reload', 'back'):
             blocked = gate.request({'action': action, 'args': {}})
             assert blocked['status'] == 'rejected' and blocked['execution_started'] is False
@@ -117,6 +123,7 @@ def test_BR_003_AG_010_idle_alerts_only_recover_the_current_failed_page(
         assert page.note is not None
         assert 'crash' in page.note.lower() and page.failure is None
         assert gate.take_page_observation() is None and state.failures == 1
+        assert recoveries == ['fresh_tab']
         assert gate.request({'action': 'snapshot', 'args': {}})['data']['target_id'] == 'fresh'
         assert chrome.effects() == [CREATE, ACTIVATE] and host.restarts == []
 

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import importlib
 import json
-import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -11,7 +10,8 @@ from typing import TYPE_CHECKING
 import pytest
 import yaml
 
-from tests.signal_scout.support.stack import lifecycle
+from tests.signal_scout.support.stack import helper_changes, lifecycle
+from tests.waiting import wait_until
 
 if TYPE_CHECKING:
     from browser_run import BrowserRun, ContainerInfo
@@ -34,7 +34,7 @@ def runtime_logs(scout_stack: ScoutStack, tmp_path: Path) -> Iterator[Path]:
     try:
         yield override
     finally:
-        scout_stack.compose('up', '-d', '--wait', '--no-build', '--pull', 'never', '--force-recreate', 'proxy', 'firewall')
+        scout_stack.recreate_helpers()
         identifier = scout_stack.environment.volume(volume)
         existing = lifecycle.checked(['docker', 'volume', 'ls', '-q', '--filter', 'name=^' + identifier + '$'])
         if existing:
@@ -159,13 +159,12 @@ def test_BT_006_selected_file_reaches_real_browser_without_build(
         override = run._config_override
     assert override is not None
     assert backing.is_file() and not override.exists()
-    for service, identifier in first_helpers.items():
-        lifecycle.checked(['docker', 'restart', identifier])
-        deadline = time.monotonic() + 30
-        while helper(run, service)['State']['Health']['Status'] != 'healthy':
-            assert time.monotonic() < deadline
-            time.sleep(.1)
-        assert helper(run, service)['State']['Health']['Status'] == 'healthy'
+    with helper_changes(scout_stack.environment):
+        for service, identifier in first_helpers.items():
+            lifecycle.checked(['docker', 'restart', identifier])
+            wait_until(lambda: helper(run, service)['State']['Health']['Status'] == 'healthy',
+                       timeout=30, interval=.1, what=service + ' health after restart')
+            assert helper(run, service)['State']['Health']['Status'] == 'healthy'
     with scout_stack.browser_run(compose_files=files, config_path=path, restore_helpers=True) as second:
         assert second.config == later
         next_helpers = consumers(scout_stack, second, later)
@@ -179,10 +178,11 @@ def test_BT_006_selected_file_reaches_real_browser_without_build(
 def test_BT_006_actual_mixed_or_absent_helper_state_restores(scout_stack: ScoutStack, state: str) -> None:
     service = state.split('-')[0]
     original = scout_stack.browser_run()
-    info = helper(original, service)
-    lifecycle.checked(['docker', 'stop', '-t', '5', info['Id']])
-    if state.endswith('absent'):
-        lifecycle.checked(['docker', 'rm', info['Id']])
+    with helper_changes(scout_stack.environment):
+        info = helper(original, service)
+        lifecycle.checked(['docker', 'stop', '-t', '5', info['Id']])
+        if state.endswith('absent'):
+            lifecycle.checked(['docker', 'rm', info['Id']])
     try:
         with scout_stack.browser_run(restore_helpers=True) as run:
             assert all(helper(run, name)['State']['Running'] for name in ('proxy', 'firewall'))
@@ -190,7 +190,7 @@ def test_BT_006_actual_mixed_or_absent_helper_state_restores(scout_stack: ScoutS
         other = 'firewall' if service == 'proxy' else 'proxy'
         assert helper(original, other)['State']['Running'] is True
     finally:
-        scout_stack.compose('up', '-d', '--wait', '--no-build', '--pull', 'never', '--force-recreate', 'proxy', 'firewall')
+        scout_stack.recreate_helpers()
 
 
 def test_BT_006_SR_012_headed_display_and_configuration_are_fixed(

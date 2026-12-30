@@ -22,6 +22,9 @@ if TYPE_CHECKING:
     from ..scout_runtime.hermes import AgentFactory, AgentOptions, ConversationResult, NativeAgent
 
 
+_NATIVE_SKILL_INSTRUCTIONS = r'(?m)(^## Skills\n)(?:[^\n]+\n)+\n(?=<available_skills>\n)'
+
+
 class _ToolFunction(TypedDict):
     name: str
 
@@ -37,6 +40,10 @@ def research_agent(**kwargs: "Unpack[AgentOptions]") -> "NativeAgent":
 
     class ResearchAgent(AIAgent):
         """Hermes republishes both fields on compaction and snapshots them in vars(agent) for rollback."""
+
+        def _build_system_prompt(self, system_message: str | None = None) -> str:
+            prompt = super()._build_system_prompt(system_message)
+            return re.sub(_NATIVE_SKILL_INSTRUCTIONS, r'\1', prompt, count=1)
 
         def __setattr__(self, name: str, value: object) -> None:
             if name == "tools":
@@ -80,7 +87,7 @@ def research(
                 api_mode=runtime["api_mode"], base_url=runtime["base_url"], api_key=runtime["api_key"],
                 credential_pool=runtime.get("credential_pool"),
                 reasoning_config={"effort": config["agent"]["reasoning_effort"]},
-                max_iterations=config["scout_mission"]["research_model_requests"] + config["scout_mission"]["finalization_model_requests"],
+                max_iterations=control.native_iterations,
                 run_budget_seconds=0, fallback_model=[], quiet_mode=True, save_trajectories=False,
                 skip_context_files=True, skip_memory=True, skip_background_review=True,
                 step_callback=console.step, status_callback=console.status,

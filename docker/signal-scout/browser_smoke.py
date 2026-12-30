@@ -9,6 +9,7 @@ from typing import Literal, Never, TypedDict
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from browser_run import BrowserRun, checked
+from environment import ScoutEnvironment
 
 
 class SmokeResult(TypedDict):
@@ -35,15 +36,15 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = Parser()
     parser.add_argument("url")
     parser.add_argument("--environment", type=Path, help="Prepared Scout environment file.")
+    parser.add_argument("--restore-helpers", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    from environment import ScoutEnvironment
     try:
         environment = ScoutEnvironment.resolve(args.environment)
     except (ValueError, OSError) as error:
         parser.error(str(error))
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
-    with BrowserRun(environment=environment) as run:
+    with BrowserRun(environment=environment, restore_helpers=args.restore_helpers) as run:
         result = smoke(run, args.url)
     print(json.dumps(result))
 

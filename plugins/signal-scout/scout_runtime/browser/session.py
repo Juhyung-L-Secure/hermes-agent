@@ -1,6 +1,7 @@
 import base64
 from collections import deque
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 import hashlib
 import itertools
@@ -342,6 +343,31 @@ class BrowserSession:
                     raise RuntimeError("Browser gate cleanup failed.") from None
 
 
+    @contextmanager
+    def _using_object(self, frame: _Frame, obj: str, *, observe: str | None = None) -> Generator[None, None, None]:
+        try:
+            yield
+        except RequestRevoked:
+            raise
+        except Exception:
+            authority = self._authority
+            if authority is not None:
+                authority.failure()
+            try:
+                self._command("Runtime.releaseObject", {"objectId": obj}, frame.session)
+            except RequestRevoked:
+                raise
+            except Exception as error:
+                if authority is not None:
+                    authority.note('ownership' if isinstance(error, OwnershipFailure) else 'cleanup_unavailable')
+                with suppress(Exception):
+                    logger.exception('Browser object release failed after an earlier command failed')
+            raise
+        else:
+            with self._transport.observe_frames(observe) if observe is not None else nullcontext():
+                self._command("Runtime.releaseObject", {"objectId": obj}, frame.session)
+
+
     def _type_target(self, binding: _Binding, frames: Mapping[str, _Frame]) -> tuple[_Frame, str]:
         frame, obj = self._resolve(binding, frames)
         editable = self._call(frame, obj, """function() {
@@ -507,7 +533,7 @@ class BrowserSession:
             return self._observe_effect(action, self._document_key(frames), click, invoke)
         elif action == "type":
             frame, obj = self._type_target(cast(_Binding, binding), frames)
-            try:
+            with self._using_object(frame, obj, observe=root.session):
                 invoke(lambda: self._call(frame, obj, "function() { this.focus(); }", intent=Intent.MUTATE))
                 if self._focus(tab, frames)[0] != binding:
                     raise BrowserFailure("Exact browser typing focus changed.")
@@ -520,9 +546,6 @@ class BrowserSession:
                     raise BrowserFailure("Exact browser typing focus changed.")
                 command("Input.insertText", {"text": args["text"]})
                 self._active_authority.action_acknowledged = True
-            finally:
-                with self._transport.observe_frames(root.session):
-                    self._command("Runtime.releaseObject", {"objectId": obj}, frame.session)
         elif action == "keypress":
             params = _key_params(args["key"])
             def keypress() -> None:
@@ -1112,10 +1135,8 @@ class BrowserSession:
                         "executionContextId": frame.context}, frame.session)["object"].get("objectId")
                     if not root_obj:
                         raise ActionRejected("Exact keyboard focus is unavailable.")
-                    try:
+                    with self._using_object(frame, root_obj):
                         obj = self._call(frame, root_obj, "function() { return this.activeElement; }", value=False, intent=Intent.READ)
-                    finally:
-                        self._command("Runtime.releaseObject", {"objectId": root_obj}, frame.session)
                     if obj.get("objectId"):
                         continue
                 if node.get("frameId"):
@@ -1143,24 +1164,20 @@ class BrowserSession:
     def _owners_visible(self, binding: _Binding, frames: Mapping[str, _Frame]) -> None:
         # Child visibility alone cannot see a hidden containing iframe.
         chain = self._owner_chain(binding.frame, frames)
-        for current, parent_id in zip(chain, chain[1:]):
+        for current, parent_id in itertools.pairwise(chain):
             parent = frames[parent_id]
             owner = self._command("DOM.getFrameOwner", {"frameId": current}, parent.session)["backendNodeId"]
             frame, obj = self._resolve(self._binding(binding.tab, parent_id, parent, owner), frames)
-            try:
+            with self._using_object(frame, obj):
                 self._require_visible(frame, obj)
-            finally:
-                self._command("Runtime.releaseObject", {"objectId": obj}, frame.session)
 
 
     def _scroll(self, binding: _Binding, frames: Mapping[str, _Frame]) -> None:
         self._owners_visible(binding, frames)
         frame, obj = self._resolve(binding, frames)
-        try:
+        with self._using_object(frame, obj):
             self._require_visible(frame, obj)
             self._command("DOM.scrollIntoViewIfNeeded", {"objectId": obj}, frame.session)
-        finally:
-            self._command("Runtime.releaseObject", {"objectId": obj}, frame.session)
         current = binding.frame
         while parent_id := frames[current].parent:
             parent = frames[parent_id]
@@ -1188,7 +1205,7 @@ class BrowserSession:
                               [{"objectId": hit}], intent=Intent.READ)
         node, kind = binding.label_for
         _, control = self._resolve(replace(binding, node=node, label_for=None), frames)
-        try:
+        with self._using_object(frame, control):
             return self._call(frame, obj, """function(hit, control, kind) {
                 if (!(this instanceof HTMLLabelElement) || this.control !== control ||
                     !(control instanceof HTMLInputElement) || control.type !== kind ||
@@ -1202,14 +1219,12 @@ class BrowserSession:
                 }
                 return hit === this;
             }""", [{"objectId": hit}, {"objectId": control}, {"value": kind}], intent=Intent.READ)
-        finally:
-            self._command("Runtime.releaseObject", {"objectId": control}, frame.session)
 
 
     def _point(self, binding: _Binding, frames: Mapping[str, _Frame]) -> Point:
         self._owners_visible(binding, frames)
         frame, obj = self._resolve(binding, frames)
-        try:
+        with self._using_object(frame, obj):
             self._require_visible(frame, obj)
             quads = self._command("DOM.getContentQuads", {"objectId": obj}, frame.session)["quads"]
             root = next(key for key, value in frames.items() if value.parent is None)
@@ -1258,14 +1273,10 @@ class BrowserSession:
                 hit_obj = self._command("DOM.resolveNode", {"backendNodeId": hit["backendNodeId"],
                     "executionContextId": frame.context}, frame.session)["object"].get("objectId")
                 if hit_obj:
-                    try:
+                    with self._using_object(frame, hit_obj):
                         if self._matches_hit(binding, frames, frame, obj, hit_obj):
                             return point
-                    finally:
-                        self._command("Runtime.releaseObject", {"objectId": hit_obj}, frame.session)
             raise _HiddenPoint("Target interaction point is hidden or covered.")
-        finally:
-            self._command("Runtime.releaseObject", {"objectId": obj}, frame.session)
 
 
     @staticmethod
@@ -1339,7 +1350,12 @@ class BrowserSession:
 
 
     def _snapshot(self, target_id: str, scan: _FrameScan) -> str:
-        chunks = self._accessibility(scan)
+        with self._transport.observe_frames(self._document_key(scan.frames).session) as reads:
+            chunks = self._accessibility(scan)
+        if reads.detached:
+            for name, frame in list(scan.frames.items()):
+                if name in scan.frames and frame.session in reads.detached:
+                    scan.exclude(name, frame.target, frame.parent)
         return self._snapshot_text(target_id, scan, chunks)
 
 

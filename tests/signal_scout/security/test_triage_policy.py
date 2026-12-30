@@ -218,9 +218,9 @@ def test_BR_003_AE_006_AG_005_capture_ownership_fault_persists_after_acknowledge
     assert denied['status'] == 'rejected' and checks == ['verify', 'verify']
 
 
-@pytest.mark.parametrize('failed_step', [1, 2, 3])
+@pytest.mark.parametrize('failed_step,release_error', [(1, False), (2, False), (3, False), (3, True), (None, True)])
 def test_AE_006_AG_005_type_focus_clear_and_insert_preserve_prior_mutations(
-    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, failed_step: int
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, failed_step: int | None, release_error: bool
 ) -> None:
     import json
 
@@ -237,9 +237,14 @@ def test_AE_006_AG_005_type_focus_clear_and_insert_preserve_prior_mutations(
     monkeypatch.setattr(gate, '_inspect_snapshot', lambda _: '- heading "Current state"')
     cdp, sent = transport()
     gate._cdp = cdp
+    authority = lifetime.RequestAuthority('typing')
+    gate._authority = authority
     stage = [0]
     def receive(**kwargs: object) -> str:
         command = sent[-1]
+        if command['method'] == 'Runtime.releaseObject' and release_error:
+            return json.dumps({'id': command['id'], 'sessionId': 'owned',
+                               'error': {'code': -32000, 'message': 'Release failed'}})
         if command['method'] in {'Runtime.callFunctionOn', 'Input.insertText'}:
             stage[0] += 1
             if stage[0] == failed_step:
@@ -248,7 +253,15 @@ def test_AE_006_AG_005_type_focus_clear_and_insert_preserve_prior_mutations(
     monkeypatch.setattr(cdp.connection, 'recv', receive)
     result = gate.dispatch({'action': 'type', 'args': {'ref': '@s1', 'text': 'x'}})
     assert is_action_failure(result['data']['failure'])
-    mutations = result['data']['failure']['commands']
+    failure = result['data']['failure']
+    assert sent[-1]['method'] == 'Runtime.releaseObject'
+    if failed_step is None:
+        assert failure['kind'] == 'unknown' and failure['action_acknowledged']
+        assert dict(failure['command'])['method'] == 'Runtime.releaseObject'
+        return
+    mutations = failure['commands']
+    assert failure['kind'] == 'command_timeout' and failure['command'] == mutations[-1]
+    assert authority.secondary_facts() == (('cleanup_unavailable',) if release_error else ())
     expected = ['DOM.scrollIntoViewIfNeeded', 'Runtime.callFunctionOn', 'Runtime.callFunctionOn', 'Input.insertText']
     assert [command['method'] for command in mutations] == expected[:failed_step + 1]
     assert all(command['intent'] == 'mutate' for command in mutations)
@@ -589,7 +602,7 @@ def test_BR_004_AG_006_AG_010_MI_035_late_child_gates_all_admission(
             parked.set()
             assert release.wait(10)
         token.attach(resource)
-        setattr(self, '_cdp', resource)
+        monkeypatch.setattr(self, '_cdp', resource)
     first = [True]
     def execute(
         self: BrowserSession, action: str, args: dict[str, str], invoke: InvokeEffect

@@ -124,6 +124,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/reporting/test_reporting_integration.py",
           "test": "test_RP_033_live_page_observer_redirect_tab_and_independent_action_socket"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_RP_033_RP_039_RP_043_invalid_browser_action_preserves_report_and_delivery"
         }
       ],
       "otherCoverage": [],
@@ -168,6 +173,31 @@
           "layer": "e2e",
           "file": "tests/signal_scout/reporting/test_reporting_integration.py",
           "test": "test_RP_034_native_retry_metrics_match_actual_cli_attempts"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_MI_032_MI_035_RP_034_last_report_tool_request_ends_without_native_summary"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_034_RP_043_provider_counters_survive_native_normalization"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_idle_crash_reports.py",
+          "test": "test_RP_034_RP_043_idle_recovery_survives_without_another_request"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_034_RP_043_auxiliary_compression_is_bound_to_the_mission"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_034_RP_043_compression_ignores_synthetic_zeroes"
         }
       ],
       "otherCoverage": [],
@@ -324,6 +354,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_completion_review.py",
           "test": "test_MI_039_MI_041_native_review_inspects_only_the_selected_capture"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_039_rejects_mixed_tool_and_review"
         }
       ],
       "otherCoverage": [],
@@ -383,6 +418,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/reporting/test_discord_control_integration.py",
           "test": "test_MI_042_MI_043_MI_044_RP_030_RP_039_RP_040_RP_041_RP_042_change_then_stop"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_RP_033_RP_039_RP_043_invalid_browser_action_preserves_report_and_delivery"
         }
       ],
       "otherCoverage": [],
@@ -560,6 +600,11 @@
           "layer": "unit",
           "file": "tests/signal_scout/reporting/test_discord_control.py",
           "test": "test_MI_043_RP_042_shutdown_finishes_the_board_or_leaves_a_stalled_upload"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_MI_042_MI_043_RP_042_finishing_board_allows_only_status"
         }
       ],
       "otherCoverage": [],
@@ -569,7 +614,7 @@
       "id": "RP_043",
       "subfeature": "mission-review",
       "title": "Follow the steps of a saved mission",
-      "contract": "A reviewer can follow a mission in order and relate active goals and tasks, tool actions and their results, page evidence offered to the model, retries, available usage and completion decisions. Identify the observation IDs of screenshots sent to the reviewer on each request. Refused actions, unknown effects and missing evidence remain distinguishable from success. The record excludes secrets, typed input, unrestricted page content, screenshots and model conversations. Recording does not add model or browser work. Recording failures leave the mission and its usual reports usable and gaps visible. For direct navigation, distinguish an exact destination match in the active request, a prior visit or an earlier observed link when evidence permits. Leave the origin unknown otherwise. Expose only the match category, never the address or an inference about intent.",
+      "contract": "A reviewer can follow a mission in order and relate active goals and tasks, tool actions and their results, page evidence offered to the model, retries, available usage and completion decisions. Identify the observation IDs of screenshots sent to the reviewer on each request. Report an idle browser crash and its recovery even when no further action occurs. Refused actions, unknown effects, shortened results and missing evidence remain distinguishable from successful delivery of a full observation. The record excludes secrets, typed input, unrestricted page content, screenshots and model conversations. Recording does not add model or browser work. Recording failures leave the mission and its usual reports usable and gaps visible. For direct navigation, distinguish an exact destination match in the active request, a prior visit or an earlier observed link when evidence permits. Leave the origin unknown otherwise. Expose only the match category, never the address or an inference about intent.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -659,6 +704,46 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_completion_review.py",
           "test": "test_MI_039_MI_041_native_review_inspects_only_the_selected_capture"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_RP_033_RP_039_RP_043_invalid_browser_action_preserves_report_and_delivery"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_039_rejects_mixed_tool_and_review"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_034_RP_043_provider_counters_survive_native_normalization"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_idle_crash_reports.py",
+          "test": "test_RP_034_RP_043_idle_recovery_survives_without_another_request"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_AG_011_BR_009_RP_043_automatic_image_retry_keeps_text_and_omits_rejected_views"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_034_RP_043_auxiliary_compression_is_bound_to_the_mission"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_034_RP_043_compression_ignores_synthetic_zeroes"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_RP_043_pruned_tool_result_keeps_its_call_id_without_claiming_full_evidence"
         }
       ],
       "otherCoverage": [],

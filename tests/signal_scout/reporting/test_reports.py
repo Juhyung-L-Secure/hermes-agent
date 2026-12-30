@@ -111,6 +111,114 @@ def test_RP_034_native_attempt_hooks_count_retry_once_and_ignore_unadmitted(repo
     assert value['dashboard']['token_usage']['mission'] == {'reported_tokens': 17, 'status': 'partial'}
 
 
+@pytest.mark.parametrize(('usage', 'counters', 'tokens', 'status'), [
+    ({'total_tokens': 37}, {'total_tokens': 37}, 37, 'reported'),
+    ({'input_tokens': 23}, {'input_tokens': 23}, 23, 'partial'),
+    ({'output_tokens': 14}, {'output_tokens': 14}, 14, 'partial'),
+    ({'input_tokens': 23, 'output_tokens': 14, 'input_tokens_details': {'cached_tokens': 7}},
+     {'input_tokens': 23, 'output_tokens': 14, 'cached_input_tokens': 7, 'total_tokens': 37}, 37, 'reported'),
+    ({'total_tokens': 0}, {'total_tokens': 0}, 0, 'reported'),
+    ({'total_tokens': -1, 'input_tokens': True}, {}, None, 'unavailable'),
+])
+def test_RP_034_RP_043_provider_counters_survive_native_normalization(
+    reporting: ModuleType, usage: JsonObject, counters: dict[str, int], tokens: int | None, status: str,
+) -> None:
+    from agent.api_request_hooks import ApiRequestHooksMixin
+    from hermes_cli.lifecycle import invoke_hook
+    from hermes_cli.middleware import run_llm_execution_middleware
+    from hermes_cli.plugins import get_plugin_manager
+
+    plugin = get_plugin_manager()._plugins['signal-scout'].module
+    assert plugin is not None
+
+    class Agent(ApiRequestHooksMixin):
+        session_id = 'report-native'
+        provider = 'openai-codex'
+        api_mode = 'codex_responses'
+
+    agent = Agent()
+    response = SimpleNamespace(usage={**usage, 'debug': 'private-usage'})
+    identity = {'session_id': agent.session_id, 'api_request_id': 'request'}
+    with reporting.MissionReports('Research rice.', settings(interval_seconds=30), Console()) as reports:
+        with plugin.model_requests.bind_model_requests(agent, max_attempts=3, reports=reports):
+            received = run_llm_execution_middleware({'messages': []}, lambda _: response, **identity)
+            normalized = agent._usage_summary_for_api_request_hook(received)
+            invoke_hook('post_api_request', **identity, usage=normalized)
+        assert reports.finish('completed', answer='Rice grows in wet fields.')
+    saved = (reports.directory / 'report.json').read_text()
+    measured = json.loads(saved)['dashboard']['token_usage']
+    assert measured['mission'] == measured['interval'] == {'reported_tokens': tokens, 'status': status}
+    row, = [item for item in timeline(reports.directory) if item['kind'] == 'response']
+    assert {key: value for key, value in row.items() if key.endswith('_tokens')} == counters
+    assert 'private-usage' not in saved + json.dumps(row)
+
+
+def test_RP_034_RP_043_auxiliary_compression_is_bound_to_the_mission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agent import context_compressor
+    from agent.auxiliary_hooks import run_with_aux_hooks
+    from hermes_cli.lifecycle import invoke_hook
+    from hermes_cli.plugins import get_plugin_manager
+    from tests.signal_scout.integration.test_research_context_delivery import native_research
+
+    def plan(index: int, _: JsonObject) -> JsonObject | str:
+        if summaries or index > 10:
+            return 'Finished.'
+        return {'action': 'snapshot', 'args': {}}
+
+    with native_research(tmp_path, monkeypatch, plan, threshold_tokens=24000) as (
+            research, agent, _, _, summaries, _):
+        plugin = get_plugin_manager()._plugins['signal-scout'].module
+        assert plugin is not None
+        summarize = context_compressor.call_llm
+
+        def compress(**kwargs: object) -> object:
+            response = summarize(**kwargs)
+            if len(summaries) != 1:
+                return response
+            response.usage = {'prompt_tokens': 23, 'completion_tokens': 14, 'private': 'private-counter'}
+            return run_with_aux_hooks(
+                lambda: response, aux_task=str(kwargs['task']), metadata={'api_request_id': 'aux-summary'},
+                client=None, kwargs={}, provider=agent.provider, model=agent.model, api_mode=agent.api_mode)
+
+        monkeypatch.setattr(context_compressor, 'call_llm', compress)
+        with plugin.reporting.MissionReports('Rice.', settings(interval_seconds=900), Console()) as reports, reports.bind(agent):
+            result = research.turn('Rice.')
+            assert result['completed'] and summaries
+            for session, task in [('foreign', 'compression'), ('', 'compression'), (agent.session_id, 'title_generation')]:
+                identity = dict(session_id=session, aux_task=task, api_request_id='foreign', retry_count=0)
+                invoke_hook('pre_auxiliary_call', **identity)
+                invoke_hook('post_auxiliary_call', **identity, outcome='success', usage={'prompt_tokens': 999, 'output_tokens': 1})
+            assert reports.finish('completed', answer=result['final_response'])
+    events = timeline(reports.directory)
+    rows = [row for row in events if row['kind'] == 'response']
+    assert [row['total_tokens'] for row in rows if row['phase'] == 'compression'] == [37]
+    saved = (reports.directory / 'report.json').read_text()
+    dashboard = json.loads(saved)['dashboard']
+    assert dashboard['operational_health']['model_calls'] == 1
+    assert dashboard['token_usage']['mission'] == {'reported_tokens': 37, 'status': 'reported'}
+    assert 'private-counter' not in saved + json.dumps(events)
+
+
+def test_RP_034_RP_043_compression_ignores_synthetic_zeroes(reporting: ModuleType) -> None:
+    from hermes_cli.lifecycle import invoke_hook
+
+    agent = SimpleNamespace(session_id='report-native')
+    with reporting.MissionReports('Rice.', settings(interval_seconds=900), Console()) as reports, reports.bind(agent):
+        for index, tokens in enumerate([0, 23]):
+            identity = dict(session_id=agent.session_id, aux_task='compression',
+                            api_request_id=f'aux-summary-{index}', retry_count=0)
+            invoke_hook('pre_auxiliary_call', **identity)
+            invoke_hook('post_auxiliary_call', **identity, outcome='success',
+                        usage={'prompt_tokens': tokens, 'output_tokens': 0, 'cache_read_tokens': 0, 'total_tokens': tokens})
+        assert reports.finish('completed')
+    rows = [row for row in timeline(reports.directory) if row['kind'] == 'response']
+    assert [{k: v for k, v in row.items() if k.endswith('_tokens')} for row in rows] == [{}, {'input_tokens': 23}]
+    usage = json.loads((reports.directory / 'report.json').read_text())['dashboard']['token_usage']
+    assert usage['mission'] == usage['interval'] == {'reported_tokens': 23, 'status': 'partial'}
+
+
 def test_RP_033_RP_034_periodic_intervals_pending_usage_and_terminal_order(reporting: ModuleType) -> None:
     console = Console()
     with reporting.MissionReports('Rice research.', settings(), console) as reports:

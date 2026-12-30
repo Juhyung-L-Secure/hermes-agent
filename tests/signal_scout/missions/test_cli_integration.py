@@ -11,7 +11,7 @@ import pytest
 
 from tests.signal_scout.support.diagnostics import assert_writer_stopped, saved_run, writer_identity
 from tests.signal_scout.support.mission import assert_clean, browser_runs, helper_state, receipt, wait_pending
-from tests.signal_scout.support.stack import lifecycle
+from tests.signal_scout.support.stack import helper_changes, lifecycle
 
 if TYPE_CHECKING:
     from tests.signal_scout.support.mission import CliStack
@@ -27,15 +27,17 @@ def test_MI_035_actual_failed_cli_restores_both_stopped_helpers(
     run = scout_stack.browser_run()
     helpers = {"proxy", "firewall"}
     status = run.compose + ["ps", "--services", "--status", "running"]
-    initially_running = set(lifecycle.checked(status).splitlines()) & helpers
+    initially_running = None
     try:
-        lifecycle.checked(run.compose + ["stop", "-t", "2", "proxy", "firewall"])
-        before = set(lifecycle.checked(status).splitlines())
-        assert not before & helpers, "Proof requires initially stopped helpers"
+        with helper_changes(scout_stack.environment):
+            initially_running = set(lifecycle.checked(status).splitlines()) & helpers
+            lifecycle.checked(run.compose + ["stop", "-t", "2", "proxy", "firewall"])
+            before = set(lifecycle.checked(status).splitlines())
+            assert not before & helpers, "Proof requires initially stopped helpers"
         command = [sys.executable, str(CLI), "--config", str(scout_stack.browser_config_path)]
         for path in (*scout_stack.browser_compose_files, cli_images):
             command += ["--compose-file", str(path)]
-        result = subprocess.run([*command, "CLI fixture startupfail"], capture_output=True, text=True, timeout=120)
+        result = subprocess.run([*command, "CLI fixture startupfail"], capture_output=True, text=True, timeout=120, check=False)
         receipt(tmp_path, result)
         assert result.returncode == 1 and "Partial research report" in result.stdout, result.stderr
         assert "Offline fixture authentication failure" in result.stderr
@@ -43,13 +45,15 @@ def test_MI_035_actual_failed_cli_restores_both_stopped_helpers(
         assert not after & helpers
         assert_clean(scout_stack)
     finally:
-        stopped = helpers - initially_running
-        if stopped:
-            lifecycle.checked(run.compose + ["stop", "-t", "2", *sorted(stopped)])
-        if initially_running:
-            lifecycle.checked(run.compose + ["up", "-d", "--wait", "--no-build", "--pull", "never",
-                "--no-deps", *sorted(initially_running)])
-        assert set(lifecycle.checked(status).splitlines()) & helpers == initially_running
+        if initially_running is not None:
+            with helper_changes(scout_stack.environment):
+                stopped = helpers - initially_running
+                if stopped:
+                    lifecycle.checked(run.compose + ["stop", "-t", "2", *sorted(stopped)])
+                if initially_running:
+                    lifecycle.checked(run.compose + ["up", "-d", "--wait", "--no-build", "--pull", "never",
+                        "--no-deps", *sorted(initially_running)])
+                assert set(lifecycle.checked(status).splitlines()) & helpers == initially_running
 
 
 def test_MI_032_actual_bootstrap_status_retains_bounded_alarm(
@@ -67,7 +71,7 @@ print('bounded-bootstrap-alarm-verified')
 """
     result = subprocess.run([*scout_stack.compose_command, "-f", str(cli_images),
         "run", "--rm", "--no-deps", "-T", "--entrypoint", "python", "scout", "-c", code],
-        text=True, capture_output=True, timeout=60)
+        text=True, capture_output=True, timeout=60, check=False)
     receipt(tmp_path, result)
     assert result.returncode == 0, result.stderr
     assert result.stdout.rstrip().endswith("bounded-bootstrap-alarm-verified")
@@ -77,11 +81,11 @@ def test_MI_032_MI_033_MI_034_MI_035_actual_cli_native_success_retry_and_verbose
     cli_stack: CliStack, tmp_path: Path
 ) -> None:
     """SR_023 SR_024 MI_039 MI_045"""
-    stack, command, counts, baseline = cli_stack
+    stack, command, counts, _ = cli_stack
     before = helper_state(stack)
     effects = counts().get("cli-effects", 0)
     stack.exec_proxy("from pathlib import Path; p=Path('/var/log/scout/browser.log'); f=p.open('a'); f.write('run=" + '0' * 32 + " origin=host previous-browser-run-marker\\n'); f.close()")
-    result = subprocess.run([*command, "--verbose", "CLI fixture success"], text=True, capture_output=True, timeout=180)
+    result = subprocess.run([*command, "--verbose", "CLI fixture success"], text=True, capture_output=True, timeout=180, check=False)
     receipt(tmp_path, result)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "Controlled research complete. One navigation and one click retained across native retry."
@@ -119,7 +123,7 @@ def test_MI_033_MI_035_actual_cli_failed_native_outcome_and_blocked_action(
     before = helper_state(stack)
     effects = counts().get("cli-effects", 0)
     prior = browser_runs(stack)
-    result = subprocess.run([*command, "CLI fixture " + scenario], text=True, capture_output=True, timeout=180)
+    result = subprocess.run([*command, "CLI fixture " + scenario], text=True, capture_output=True, timeout=180, check=False)
     receipt(tmp_path, result)
     assert result.returncode == 1, result.stderr
     assert result.stdout.startswith('Partial research report')
@@ -157,7 +161,7 @@ def test_MI_036_actual_cli_mixed_invalid_response_uses_six_native_attempts(
     before = helper_state(stack)
     effects = counts().get('cli-effects', 0)
     result = subprocess.run([*command, '--verbose', 'CLI fixture ' + scenario], text=True,
-                            capture_output=True, timeout=180)
+                            capture_output=True, timeout=180, check=False)
     receipt(tmp_path, result)
     assert result.returncode == expected, result.stderr
     admissions = re.findall(r'fixture application_attempt=(\d+) total=(\d+)', result.stderr)
@@ -180,7 +184,8 @@ def test_MI_035_actual_sigint_and_rejected_second_cli_preserve_active_owner(
 ) -> None:
     """SR_023 SR_024 MI_034"""
     stack, command, _, _ = cli_stack
-    stack.compose("stop", "-t", "2", "firewall")
+    with helper_changes(stack.environment):
+        stack.compose("stop", "-t", "2", "firewall")
     before = helper_state(stack)
     child = subprocess.Popen([*command, "--verbose", "CLI fixture cancel"], text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
@@ -195,7 +200,7 @@ def test_MI_035_actual_sigint_and_rejected_second_cli_preserve_active_owner(
             stack.exec_proxy(f"import os,signal; os.kill({writer['pid']},signal.SIGKILL)")
         active = lifecycle.checked(["docker", "ps", "-q", "--no-trunc",
             "--filter", "label=com.docker.compose.project=" + stack.project])
-        second = subprocess.run([*command, "CLI fixture success"], text=True, capture_output=True, timeout=30)
+        second = subprocess.run([*command, "CLI fixture success"], text=True, capture_output=True, timeout=30, check=False)
         assert second.returncode == 1 and second.stdout == ""
         assert lifecycle.checked(["docker", "ps", "-q", "--no-trunc",
             "--filter", "label=com.docker.compose.project=" + stack.project]) == active
@@ -219,4 +224,4 @@ def test_MI_035_actual_sigint_and_rejected_second_cli_preserve_active_owner(
             child.communicate(timeout=30)
     assert helper_state(stack) == before
     assert_clean(stack)
-    stack.compose('up', '-d', '--wait', '--no-build', '--pull', 'never', '--force-recreate', 'proxy', 'firewall')
+    stack.recreate_helpers()

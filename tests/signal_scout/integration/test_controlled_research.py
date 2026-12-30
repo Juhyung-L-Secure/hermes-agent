@@ -35,6 +35,7 @@ from tests.signal_scout.reporting.test_reports import Console, settings, timelin
 from tests.signal_scout.support.model import FakeSession
 
 if TYPE_CHECKING:
+    from scout_runtime.review_evidence import EvidenceRecord
     from tests.signal_scout.integration.test_research_context_delivery import PlanReply
     from tests.signal_scout.support.model import JsonObject
 
@@ -160,6 +161,32 @@ def test_MI_039_MI_043_MI_044_RP_030_RP_038_change_during_review_discards_old_ap
             for row in events if row['kind'] == 'review'] == [(1, 0, 'complete', False), (2, 1, 'complete', True)]
     replacement, = [row for row in events if row.get('proposed_revision') == 1]
     assert replacement['phase'] == 'research' and replacement['goal_revision'] == 0
+
+
+def test_MI_041_MI_044_change_during_evidence_collection_spends_only_dispatched_reviews(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stream = Stream()
+
+    def plan(index: int, _: JsonObject) -> PlanReply:
+        return [navigate('details'), ('todo_list', {'todos': TASKS}), ANSWER, OPENING, approve(1, 1)][index - 1]
+
+    with native_research(tmp_path, monkeypatch, plan, browser_result=lambda _: observed(ANSWER)) as (
+            research, _, wires, _, _, control):
+        control.policy['research_model_requests'] = 5
+        snapshot = research.evidence.snapshot
+
+        def collect(goal: str, draft: str) -> list[EvidenceRecord]:
+            if goal == GOAL:
+                stream.change(1, REVISED)
+            return snapshot(goal, draft)
+
+        monkeypatch.setattr(research.evidence, 'snapshot', collect)
+        result = research.resolve(GOAL, stream=stream)
+        assert result['completed'] and result['final_response'] == OPENING
+        assert len(wires) == len(control.requests) == 5
+        review, = [wire for wire in wires if not wire.get('tools')]
+        assert review_case(review, 'codex_responses')['goal'] == REVISED
 
 
 @pytest.mark.parametrize('mode', MODES)

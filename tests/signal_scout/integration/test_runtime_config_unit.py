@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
-from tests.signal_scout.support.stack import lifecycle
+from tests.signal_scout.support.stack import ScoutEnvironment, lifecycle
 
 
 def source(tmp_path: Path) -> Path:
@@ -24,6 +24,26 @@ def test_BT_006_constructor_and_close_allocate_nothing(monkeypatch: pytest.Monke
     assert sorted(item.name for item in tmp_path.iterdir()) == before
     with pytest.raises(RuntimeError, match='requires run ownership'):
         run.start_helpers()
+
+
+@pytest.mark.parametrize('explicit', [False, True])
+@pytest.mark.parametrize('contents', ['secret-poison: [', 'browser: {}'])
+def test_BT_006_default_and_explicit_files_reject_invalid_input_at_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contents: str, explicit: bool,
+) -> None:
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.delenv('PSTACK_WORKER_DESCRIPTOR', raising=False)
+    path = tmp_path / 'docker/signal-scout/config.yaml'
+    path.parent.mkdir(parents=True)
+    path.write_text(contents)
+    environment = ScoutEnvironment.resolve(source_root=tmp_path, explicit_files=explicit)
+    monkeypatch.setattr(lifecycle, 'checked', lambda args, **kw:
+        '{"name":"scout-config-test"}' if args[-3:] == ['config', '--format', 'json'] else '')
+    run = lifecycle.BrowserRun(environment=environment, config_path=path if explicit else None)
+    monkeypatch.setattr(run, 'start_helpers', lambda: pytest.fail('Invalid file started helpers'))
+    with pytest.raises(ValueError, match='Invalid Scout operating settings'):
+        run.__enter__()
+    assert not run._slot_path().exists() and run.lock is None
 
 
 def test_BT_006_entry_capture_binds_diagnostics_and_retains_only_fixed_slot(
@@ -120,6 +140,6 @@ assert mission['MissionRequest']('  Research rice.  ').text == '  Research rice.
 assert not any(name == 'plugins.signal-scout' or name.startswith(('hermes_cli', 'run_agent', 'tools.')) for name in sys.modules)
 print('host-entry-imports-verified')
 ''', str(lifecycle.ROOT)], text=True, capture_output=True, timeout=20, cwd=tmp_path,
-        env={'HOME': str(tmp_path), 'HERMES_HOME': str(tmp_path)})
+        env={'HOME': str(tmp_path), 'HERMES_HOME': str(tmp_path)}, check=False)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == 'host-entry-imports-verified'

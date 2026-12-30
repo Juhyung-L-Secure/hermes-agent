@@ -13,9 +13,9 @@ import signal
 import subprocess
 import sys
 import time
-from typing import IO, TYPE_CHECKING, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
-from browser_run import BrowserRun, COMPOSE as COMPOSE, CONFIG as CONFIG, DOCKER_COMMAND_TIMEOUT, ROOT, checked
+from browser_run import BrowserRun, DOCKER_COMMAND_TIMEOUT, ROOT, checked
 from mission_archive import LauncherResult
 from repair_server import RecoveryServer
 
@@ -98,28 +98,29 @@ def cleanup_signals() -> Generator[None, None, None]:
             signal.signal(sig, handler)
 
 
-class _TrialExpired(TimeoutError):
+class _DeadlineExpired(TimeoutError):
     pass
 
 
-def _check_trial(deadline: float | None) -> None:
-    if deadline is not None and time.monotonic() >= deadline:
-        raise _TrialExpired
+def _remaining(deadline: float, limit: float = math.inf) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise _DeadlineExpired
+    return min(remaining, limit)
 
 
 @contextmanager
-def defer_creation_cancellation(trial_deadline: float | None = None) -> Generator[None, None, None]:
-    _check_trial(trial_deadline)
+def defer_creation_cancellation(deadline: float) -> Generator[None, None, None]:
     pending = []
     previous = {sig: signal.signal(sig, lambda *_: pending.append(True)) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
+        _remaining(deadline)
         yield
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
         if pending:
             raise KeyboardInterrupt
-    _check_trial(trial_deadline)
 
 
 class MissionRun:
@@ -129,23 +130,26 @@ class MissionRun:
         self, request: MissionRequest, *, verbose: bool = False, compose_files: Sequence[str | Path] | None = None,
         config_path: str | Path | None = None, environment: "ScoutEnvironment | None" = None,
     ) -> None:
+        self.started = time.monotonic()
         self.request, self.verbose = request, verbose
         self.browser = BrowserRun(compose_files, config_path, environment=environment, restore_helpers=True, verbose=verbose)
         self.child: subprocess.Popen[str] | None = None
         self.recovery: RecoveryServer | None = None
         self.name = self.browser.project + "-mission-" + self.browser.run
 
-    def _scout(self) -> "ContainerInfo | None":
+    def _scout(self, deadline: float = math.inf) -> "ContainerInfo | None":
         identifiers = checked(["docker", "ps", "-aq", "--no-trunc",
             "--filter", "name=^/" + re.escape(self.name) + "$",
             "--filter", "label=com.docker.compose.project=" + self.browser.project,
             "--filter", "label=com.docker.compose.service=scout",
-            "--filter", "label=" + MISSION_LABEL + "=" + self.browser.run])
+            "--filter", "label=" + MISSION_LABEL + "=" + self.browser.run],
+            timeout=_remaining(deadline, DOCKER_COMMAND_TIMEOUT))
         if not identifiers:
             return None
         if not re.fullmatch("[0-9a-f]{64}", identifiers):
             raise RuntimeError("Mission ownership verification failed.")
-        info = json.loads(checked(["docker", "inspect", identifiers]))[0]
+        info = json.loads(checked(["docker", "inspect", identifiers],
+                                  timeout=_remaining(deadline, DOCKER_COMMAND_TIMEOUT)))[0]
         labels = info["Config"]["Labels"]
         if (info["Id"] != identifiers or info["Name"] != "/" + self.name
                 or labels.get("com.docker.compose.project") != self.browser.project
@@ -154,24 +158,18 @@ class MissionRun:
             raise RuntimeError("Mission ownership verification failed.")
         return info
 
-    def _attach(self, identifier: str, payload: _MissionPayload, deadline: float, trial_deadline: float | None) -> int:
+    def _attach(self, identifier: str, payload: _MissionPayload, deadline: float) -> int:
         data = json.dumps(payload)
-        _check_trial(trial_deadline)
-        self.child = subprocess.Popen(["docker", "attach", "--sig-proxy=false", identifier],
-            stdin=subprocess.PIPE, text=True, start_new_session=True)
-        stream = cast(IO[str], self.child.stdin)
-        if trial_deadline is None:
-            stream.write(data)
-            stream.close()
-            return self.child.wait(timeout=max(0, deadline - time.monotonic()))
-        with stream:
-            _check_trial(trial_deadline)
-            try:
-                self.child.communicate(input=data, timeout=max(0, deadline - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                if deadline == trial_deadline:
-                    raise _TrialExpired from None
-                raise
+        try:
+            with defer_creation_cancellation(deadline):
+                self.child = subprocess.Popen(["docker", "attach", "--sig-proxy=false", identifier],
+                    stdin=subprocess.PIPE, text=True, start_new_session=True)
+            self.child.communicate(input=data, timeout=_remaining(deadline))
+        except subprocess.TimeoutExpired:
+            raise _DeadlineExpired from None
+        finally:
+            if self.child is not None and self.child.stdin is not None:
+                self.child.stdin.close()
         return self.child.returncode
 
     def run(
@@ -180,19 +178,19 @@ class MissionRun:
     ) -> int:
         code = 1
         launched = None
-        started = time.monotonic()
+        deadline = trial_deadline if trial_deadline is not None else math.inf
         try:
             print("Scout starting browser.", file=sys.stderr, flush=True)
-            with defer_creation_cancellation(trial_deadline):
+            with defer_creation_cancellation(deadline):
                 self.browser.__enter__()
             policy = self.browser.config["scout_mission"]
-            deadline = started + policy["research_seconds"] + policy["finalization_seconds"]
-            if trial_deadline is not None:
-                deadline = min(deadline, trial_deadline)
+            deadline = min(deadline, self.started + policy["research_seconds"] + policy["finalization_seconds"])
+            _remaining(deadline)
             print("Scout browser ready (" + self.browser.config["browser"]["mode"] + ").", file=sys.stderr, flush=True)
-            with defer_creation_cancellation(trial_deadline):
+            with defer_creation_cancellation(deadline):
                 self.recovery = RecoveryServer(self.browser)
                 self.recovery.start()
+            _remaining(deadline)
             environment = [part for key, value in self.browser.scout_environment().items()
                            for part in ("-e", key + "=" + value)]
             command = self.browser.compose + ["run", "--no-deps", "-d", "-T", "--name", self.name,
@@ -202,9 +200,11 @@ class MissionRun:
             command.extend(["--entrypoint", "python", "scout", "-m", "plugins.signal-scout.missions"])
             if self.verbose:
                 command.append("--verbose")
-            with defer_creation_cancellation(trial_deadline):
+            with defer_creation_cancellation(deadline):
+                # Cutting Compose short can leave Docker creating the container after cleanup runs.
                 checked(command)
-            info = self._scout()
+            info = self._scout(deadline)
+            _remaining(deadline)
             if info is None or not info["State"]["Running"]:
                 raise RuntimeError("Scout mission startup failed.")
             launched = info
@@ -217,16 +217,17 @@ class MissionRun:
                 destination = discord.destination(deadline)
                 if destination is not None:
                     payload["discord"] = asdict(destination)
-            attached = self._attach(info["Id"], payload, deadline, trial_deadline)
-            info = self._scout()
+            attached = self._attach(info["Id"], payload, deadline)
+            info = self._scout(deadline)
+            _remaining(deadline)
             code = 0 if (attached == 0 and info is not None and not info["State"]["Running"]
                          and info["State"]["ExitCode"] == 0) else 1
-        except _TrialExpired:
-            print("Scout trial deadline reached.", file=sys.stderr, flush=True)
-            code = 124
-        except subprocess.TimeoutExpired:
-            print("Partial research report\n\nResearch incomplete. Absolute mission deadline reached.", flush=True)
-            code = 1
+        except (_DeadlineExpired, subprocess.TimeoutExpired) as error:
+            if deadline == trial_deadline and (isinstance(error, _DeadlineExpired) or time.monotonic() >= deadline):
+                print("Scout trial deadline reached.", file=sys.stderr, flush=True)
+                code = 124
+            else:
+                print("Partial research report\n\nResearch incomplete. Absolute mission deadline reached.", flush=True)
         except KeyboardInterrupt:
             print("Scout cancellation requested.", file=sys.stderr, flush=True)
             code = 130

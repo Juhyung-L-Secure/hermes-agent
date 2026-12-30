@@ -327,6 +327,36 @@ async def test_RP_044_unwritable_storage_does_not_disable_commands(
 
 
 @pytest.mark.asyncio
+async def test_MI_042_MI_043_RP_042_finishing_board_allows_only_status(
+    gateway: OfflineDiscord, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    finishing, release = threading.Event(), threading.Event()
+
+    def cleanup(_: Path) -> mission_archive.LauncherResult:
+        finishing.set()
+        assert release.wait(timeout=15)
+        return mission_archive.LauncherResult()
+
+    monkeypatch.setattr(mission_archive.LauncherResult, "read", cleanup)
+    assert await gateway.command("start", GOAL) == "Starting Scout."
+    await gateway.running()
+    gateway.send(phase="completed")
+    try:
+        await async_wait_until(finishing.is_set)
+        assert "Finishing" in await gateway.command("status")
+        payload, _ = await gateway.board()
+        assert payload["attachments"][0]["description"].startswith("Finishing")
+        assert {item["label"]: item["disabled"] for item in payload["components"][0]["components"]} == {
+            "Start": True, "Change": True, "Stop": True, "Status": False}
+    finally:
+        release.set()
+    payload, _ = await gateway.board()
+    assert payload["attachments"][0]["description"].startswith("Completed")
+    assert {item["label"]: item["disabled"] for item in payload["components"][0]["components"]} == {
+        "Start": False, "Change": True, "Stop": True, "Status": False}
+
+
+@pytest.mark.asyncio
 async def test_RP_044_stalled_export_does_not_block_the_next_launch(
     gateway: OfflineDiscord, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

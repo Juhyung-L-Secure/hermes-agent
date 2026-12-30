@@ -9,12 +9,11 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import subprocess
 import sys
 from typing import TYPE_CHECKING, Self
 
-from environment import ROOT, publish, publish_bytes
+from environment import ROOT, publish, publish_bytes, state_directory
 from reporting.events import MAX_BYTES, valid_event
 
 if TYPE_CHECKING:
@@ -150,17 +149,7 @@ class Checkout:
 def _directory(project: str, identifier: str) -> Path:
     if not re.fullmatch("[a-z0-9][a-z0-9_-]*", project) or not re.fullmatch("[0-9a-f]{32}", identifier):
         raise ValueError("Unsafe Scout archive identity.")
-    root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
-    if not root.is_absolute():
-        raise ValueError("Scout state directory must be absolute.")
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for name in ("signal-scout", "mission-reviews", project):
-        root /= name
-        root.mkdir(mode=0o700, exist_ok=True)
-        info = root.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise ValueError("Unsafe Scout review directory.")
-    directory = root / identifier
+    directory = state_directory("mission-reviews", project) / identifier
     directory.mkdir(mode=0o700)
     return directory
 

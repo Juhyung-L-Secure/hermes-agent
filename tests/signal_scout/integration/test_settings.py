@@ -75,7 +75,7 @@ def test_BT_004_supplied_file_settings_round_trip(tmp_path: Path) -> None:
     ('scout_network','relay_port','duplicate_control_port'), ('scout_network','subnet','0.0.0.0/0'),
 ])
 def test_BT_004_invalid_or_security_relaxing_configuration_fails(
-    tmp_path: Path, section: str, key: str, value: bool | float | int | str
+    tmp_path: Path, section: str, key: str, value: bool | float | str
 ) -> None:
     config = settings.load_settings(CONFIG)
     if value == 'duplicate_scout_address':
@@ -251,7 +251,7 @@ def test_BT_004_SR_005_lifecycle_consumes_supplied_bounds(
 
     ticks = iter((0, 0, 8))
     monkeypatch.setattr(lifecycle, 'time', SimpleNamespace(monotonic=lambda: next(ticks), sleep=lambda _: None))
-    monkeypatch.setattr(lifecycle, 'tempfile', SimpleNamespace(gettempdir=lambda: str(tmp_path)))
+    monkeypatch.setenv('HOME', str(tmp_path))
     monkeypatch.setattr(run, 'start_helpers', lambda: None)
     attempts = []
     def status(command: list[str], **kwargs: object) -> SimpleNamespace:
@@ -293,7 +293,7 @@ def test_AG_007_BT_004_required_action_policy_and_scroll_configuration_fail_expl
 @pytest.mark.parametrize('key', ['observation_timeout','interaction_observation_timeout'])
 @pytest.mark.parametrize('value', [None,True,False,0,-1,121,float('inf'),float('nan'),'5'])
 def test_AG_008_required_observation_settings_reject_invalid_values(
-    tmp_path: Path, key: str, value: bool | float | int | str | None
+    tmp_path: Path, key: str, value: bool | float | str | None
 ) -> None:
     config=yaml.safe_load(CONFIG.read_text())
     if value is None:
@@ -306,7 +306,7 @@ def test_AG_008_required_observation_settings_reject_invalid_values(
 
 
 @pytest.mark.parametrize('value', [None, True, False, 0, -1, 121, float('inf'), float('nan'), '5'])
-def test_BR_009_page_update_timeout_rejects_invalid_values(value: bool | float | int | str | None) -> None:
+def test_BR_009_page_update_timeout_rejects_invalid_values(value: bool | float | str | None) -> None:
     config = yaml.safe_load(CONFIG.read_text())
     config['browser']['page_update_timeout'] = value
     with pytest.raises(ValueError, match=r'^Invalid Scout operating settings\.$'):
@@ -356,7 +356,7 @@ def test_BT_004_BT_006_runtime_input_parsing_rejects_missing_and_malformed_setti
         options += ['-v', str(path) + ':/opt/scout/config.yaml:ro']
     code = "import importlib; s=importlib.import_module('plugins.signal-scout.scout_runtime.settings'); print('PARSED:'+str(s.load_settings()['browser']['command_timeout']))"
     result = subprocess.run(command + options + ['--entrypoint', 'python', 'scout', '-c', code],
-                            text=True, capture_output=True, timeout=30)
+                            text=True, capture_output=True, timeout=30, check=False)
     if source == 'valid':
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == 'PARSED:19'

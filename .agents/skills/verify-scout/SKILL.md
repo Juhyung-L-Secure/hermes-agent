@@ -71,7 +71,7 @@ There is no persistent mission server to launch for the primary smoke. `verify.p
 
 An empty Docker auth volume is initialized by the image's existing entrypoint, including its canonical operating-file symlink. Anonymous smoke needs neither login nor seeded application data. `https://example.com` is its public page. Readiness is the successful JSON result plus verified teardown, not an assumed delay. Mapped integration tests create their own controlled pages and data through existing fixtures.
 
-The helper records initially running/stopped helpers and stops only exact helpers it started on completion. It retains Docker images, named volumes, existing logs, and proof. New named helper containers may remain stopped for reuse; it does not delete the shared stack.
+Status records the running services before and after the check. If another run starts between those readings, the verifier reports the change and leaves its services alone. During smoke verification the browser owner restores the previous helper state while it still holds the project lock. Docker images, named volumes, logs and evidence remain available. Newly created helper containers can remain stopped for reuse.
 
 ### Doctor
 
@@ -98,7 +98,7 @@ For pytest recipes, always use `scripts/run_tests.sh`, an explicit file and `-k`
 
 ### Evidence
 
-Default helper receipts live in a newly created `/tmp/scout-verification-*` directory. An explicit fresh `--evidence-dir` may select another durable location. The helper prints the absolute path. Temporary storage survives this cleanup, not indefinite OS retention; copy receipts elsewhere if long-term retention is needed.
+By default the verifier creates a `scout-verification-*` folder in the system temporary directory and prints its absolute path. Use `--evidence-dir` with a fresh directory to keep receipts beyond the operating system's temporary file cleanup.
 
 `receipt.json` records the command, exit code, elapsed time, feature/entry point, host source hashes, Git HEAD/diff hash, Docker image IDs, before/after container inventories, and cleanup checks. `command.stdout.txt` and `command.stderr.txt` preserve actual operator output; `doctor.json` records preflight. Image IDs and host hashes are separate provenance, not a claim that the image was rebuilt from those hashes.
 

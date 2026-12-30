@@ -1,6 +1,8 @@
 # Signal Scout
 
-Scout provides native Hermes status bootstrap and separate trusted browser-only foreground research. Bootstrap tool `signal_scout` accepts exactly `{"action": "status"}` and returns discovered manifest version with explicit readiness. Status is ready. `research` and `research_security` readiness remain `not_implemented`. Separate `signal_scout_browser` toolset registers `browser_scout`; bootstrap does not select it.
+Scout runs browser research through the [mission launcher](../../docker/signal-scout/README.md#run-a-foreground-research-mission). The launcher selects the `signal_scout_browser` toolset and binds `browser_scout` to the mission's browser.
+
+The bootstrap tool `signal_scout` accepts only `{"action": "status"}`. It reports the plugin version and the capabilities of that status-only session. Its `research` and `research_security` fields stay `not_implemented` because the bootstrap session has no mission browser.
 
 ## Source and behavioral ownership
 

@@ -136,7 +136,7 @@ After a tab crashes or stops responding, Scout may select a working blank tab. R
 
 `restart` takes `args: {}`. Restarting loses all tabs, session state and old references. Failed or uncertain restarts count against the mission allowance. An interrupted mouse or key gesture requires an explicit restart before further input. Follow `triage.allowed_operations` on each result.
 
-Research has finite logical model-request, time, operational-failure and recovery limits. Native retries within one request remain separately bounded. When code says `report_only`, stop browser work and answer from available findings. Clearly label incomplete coverage, action uncertainty and unavailable evidence. Two logical finalization requests and a time reserve bound reporting; failure to answer yields a deterministic incomplete summary. Do not claim success after forced partial finalization.
+When Scout switches to `report_only`, stop browsing and answer from the findings you already have. Reporting has its own time and request limits. State what remains incomplete, which actions have uncertain outcomes and what evidence is missing.
 
 ```json
 {"action":"restart","args":{}}

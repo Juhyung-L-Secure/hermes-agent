@@ -2,7 +2,7 @@
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 import json
 import logging
@@ -127,7 +127,7 @@ class _Observation:
     executing: bool = True
     sent: bool = False
     navigation: bool = True
-    same_document: bool = False
+    history_changed: bool = False
     acknowledged: float | None = None
 
     def navigation_reply(self, session: str | None, params: Mapping[str, object] | None,
@@ -193,7 +193,11 @@ class _Observation:
             elif method in {"Page.frameRequestedNavigation", "Page.frameStartedLoading"}:
                 self.navigation = True
             elif method == "Page.navigatedWithinDocument":
-                self.same_document = True
+                self.history_changed = True
+
+    @property
+    def same_document(self) -> bool:
+        return self.history_changed and self.baseline is not None and self.commits <= {self.baseline.loader}
 
     def ready_loaders(self) -> set[str]:
         anchored = self.starts & self.commits
@@ -351,7 +355,7 @@ class _CDP:
     def _log(self, level: int, message: str, *args: object, exc_info: bool | None = None) -> None:
         try:
             logger.log(level, "utc=%s local=%s remote=%s " + message,
-                datetime.now(timezone.utc).isoformat(),
+                datetime.now(UTC).isoformat(),
                 getattr(self.connection, "local_address", None),
                 getattr(self.connection, "remote_address", None), *args, exc_info=exc_info)
         except Exception:
@@ -458,7 +462,7 @@ class _CDP:
                 authority = self._local_authority = RequestAuthority('direct-cdp')
         intent = command_intent(method, params or {}) if intent is None else intent
         ticket = authority.admit(command_id, method, intent)
-        read = self.frame_reads if intent is Intent.READ and authority.action_acknowledged else None
+        read = self.frame_reads if intent is Intent.READ else None
         try:
             authority.check()
             if read is not None:

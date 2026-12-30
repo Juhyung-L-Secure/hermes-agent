@@ -3,9 +3,10 @@ from __future__ import annotations
 import importlib
 import json
 from base64 import b64decode
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -222,6 +223,34 @@ def test_MI_040_replayed_image_does_not_reopen_the_same_gap(
         assert 'Unverified draft.' in result['final_response'] and second in result['final_response']
 
 
+@pytest.mark.parametrize('action', [['click'], {'name': 'click'}, 'invalid'])
+def test_RP_033_RP_039_RP_043_invalid_browser_action_preserves_report_and_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: BrowserBoundary, action: object,
+) -> None:
+    reporting = importlib.import_module('plugins.signal-scout.reporting')
+    delivery = Mock()
+    monkeypatch.setattr(boundary.session, '_dispatch', lambda _: observed(ANSWER))
+    replies = iter([{'action': action, 'args': {}}, {'action': 'snapshot', 'args': {}}, ANSWER, approve(2, 2)])
+    with reporting.MissionReports(GOAL, settings(interval_seconds=900), Console(), delivery=delivery) as reports, \
+            native_research(tmp_path, monkeypatch, lambda *_: next(replies), reports=reports,
+                            browser_result=boundary.session.request) as (research, _, wires, _, _, _):
+        result = research.resolve(GOAL)
+        assert len(wires) == 4 and result['completed'] and result['final_response'] == ANSWER
+        assert reports.finish('completed', answer=result['final_response'])
+    report = json.loads((reports.directory / 'report.json').read_text())
+    assert report['findings'] == ANSWER and report['dashboard']['operational_health']['technical_errors'] == 0
+    text = (reports.directory / 'report.md').read_text()
+    assert ANSWER in text
+    delivery.offer.assert_called_once_with(text, 'completed')
+    events = timeline(reports.directory)
+    failed, success = [item for item in events if item['kind'] == 'action']
+    assert (failed['action'], failed['status'], failed['failure']) == ('unknown', 'rejected', 'request_format')
+    assert (success['action'], success['status']) == ('snapshot', 'success')
+    assert [(item['call_id'], item['status'], item['effect']) for item in events if item['kind'] == 'tool_result'] == [
+        (failed['call_id'], 'rejected', 'not_started'), (success['call_id'], 'success', success['effect'])]
+    assert events[-1]['kind'] == 'end' and events[-1]['dropped'] == 0
+
+
 @pytest.mark.parametrize('mode', MODES)
 def test_MI_039_RP_038_native_review_uses_isolated_evidence_and_reports_usage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, boundary: BrowserBoundary
@@ -245,9 +274,9 @@ def test_MI_039_RP_038_native_review_uses_isolated_evidence_and_reports_usage(
             browser_result=boundary.session.request, observe_page=lambda: next(observations)) as (
                 research, agent, wires, _, _, control):
         control.policy['max_review_rounds'] = 4
-        started = datetime.now(timezone.utc).date()
+        started = datetime.now(UTC).date()
         result = research.resolve(GOAL)
-        finished = datetime.now(timezone.utc).date()
+        finished = datetime.now(UTC).date()
         assert result['completed'] is True and result['final_response'] == ANSWER
         assert not result.get('scout_incomplete') and control.mode == 'research'
         assert list(control.requests.values()) == ['research'] * 5
@@ -302,6 +331,9 @@ def test_MI_039_RP_038_native_review_uses_isolated_evidence_and_reports_usage(
 def test_MI_039_rejects_mixed_tool_and_review(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: bool
 ) -> None:
+    """RP_038 RP_043"""
+    reporting = importlib.import_module('plugins.signal-scout.reporting')
+
     def plan(index: int, body: JsonObject) -> PlanReply:
         if index == 1:
             return navigate('schedule')
@@ -315,10 +347,12 @@ def test_MI_039_rejects_mixed_tool_and_review(
                 'name': 'browser_scout', 'arguments': json.dumps(navigate('purchase'))}}]
         return httpx.Response(200, json={
             'id': 'mixed', 'object': 'chat.completion', 'created': 1, 'model': body['model'],
+            'usage': {'total_tokens': 37},
             'choices': [{'index': 0, 'message': message, 'finish_reason': 'stop'}]})
 
-    with native_research(tmp_path, monkeypatch, plan, mode='chat_completions',
-                         browser_result=lambda _: observed(ANSWER)) as (research, _, wires, _, _, control):
+    with reporting.MissionReports(GOAL, settings(), Console()) as reports, native_research(
+            tmp_path, monkeypatch, plan, mode='chat_completions', reports=reports,
+            browser_result=lambda _: observed(ANSWER)) as (research, _, wires, _, _, control):
         result = research.resolve(GOAL)
         assert len(wires) == 3 and review_case(wires[-1], 'chat_completions')['draft'] == ANSWER
         assert isinstance(control.browser, FakeSession)
@@ -328,6 +362,15 @@ def test_MI_039_rejects_mixed_tool_and_review(
         assert ANSWER in result['final_response'] and 'private-refusal' not in result['final_response']
         assert control.reason is not None
         assert ('provider refusal' if refusal else 'unexpected output') in control.reason
+        assert reports.finish('incomplete', control.reason, result['final_response'])
+    events = timeline(reports.directory)
+    review, = [row for row in events if row['kind'] == 'response' and row['phase'] == 'review']
+    assert review['failure'] == ('provider_refusal' if refusal else 'unexpected_output')
+    assert review['total_tokens'] == 37 and 'input_tokens' not in review
+    document = (reports.directory / 'report.json').read_text()
+    assert 'private-refusal' not in document + json.dumps(events)
+    total = sum(row['total_tokens'] for row in events if row['kind'] == 'response')
+    assert json.loads(document)['dashboard']['token_usage']['mission'] == {'status': 'partial', 'reported_tokens': total}
 
 
 @pytest.mark.parametrize('mode', MODES)

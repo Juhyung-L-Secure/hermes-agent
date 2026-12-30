@@ -3,7 +3,7 @@
 import base64
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -116,7 +116,7 @@ def messages(case: ReviewCase, *, visual: _Visual = None) -> "list[Message]":
     if visual is not None:
         stage = 'visual.md' if isinstance(visual, Inspect) else 'select.md'
         instructions += '\n\n' + _read(folder / stage)
-    today = datetime.now(timezone.utc).date().isoformat()
+    today = datetime.now(UTC).date().isoformat()
     instructions += f'\n\nToday is {today} UTC.'
     return [{'role': 'system', 'content': instructions},
             {'role': 'user', 'content': review_json(vars(case))}]
@@ -182,23 +182,32 @@ def parse(raw_text: str, case: ReviewCase, *, visual: _Visual = None) -> _Decisi
     raise ReviewFailure('invalid decision fields', retryable=True)
 
 
+class CodexTransport:
+    def __init__(self, agent: "NativeAgent") -> None:
+        from agent.codex_responses_adapter import classify_responses_route
+
+        self.route = classify_responses_route(agent)
+        self.transport = agent._get_transport()
+
+    def preflight(self, request: "ModelRequest") -> "ModelRequest":
+        return self.transport.preflight_kwargs(request, drop_replay_item_ids=not self.route.endpoint.replay_item_ids,
+                                               sanitize_harmony_tokens=self.route.is_codex_backend)
+
+
 def _prepare(agent: "NativeAgent", prompts: "list[Message]", request_id: str) -> "ModelRequest":
     if agent.api_mode == 'chat_completions':
         return agent._build_api_kwargs(prompts, tools_for_api=[])
     if agent.api_mode != 'codex_responses':
         raise ReviewFailure('unsupported transport')
-    from agent.codex_responses_adapter import classify_responses_route
-
-    route = classify_responses_route(agent)
-    transport = agent._get_transport()
-    request = transport.build_kwargs(
+    codex = CodexTransport(agent)
+    route = codex.route
+    request = codex.transport.build_kwargs(
         model=agent.model, messages=prompts, tools=[], reasoning_config=agent.reasoning_config,
         session_id=request_id, provider=agent.provider, base_url=agent.base_url,
         timeout=agent._resolved_api_call_timeout(), max_tokens=agent.max_tokens,
         is_codex_backend=route.is_codex_backend, is_xai_responses=route.is_xai_responses,
         profile_reasoning=agent._endpoint_reasoning_payload() if route.endpoint.profile_reasoning else None)
-    return transport.preflight_kwargs(request, drop_replay_item_ids=not route.endpoint.replay_item_ids,
-                                      sanitize_harmony_tokens=route.is_codex_backend)
+    return codex.preflight(request)
 
 
 def _request(agent: "NativeAgent", case: ReviewCase, request_id: str, visual: _Visual) -> "ModelRequest":
@@ -266,7 +275,7 @@ def review(
 ) -> _Decision:
     def decide(visual: _Visual) -> _Decision | Inspect | None:
         request_id = 'review-' + uuid4().hex
-        if agent.is_interrupted or not control.before_model_request(request_id, research_only=True):
+        if agent.is_interrupted or not control.can_research():
             return None
         request = _request(agent, case, request_id, visual)
         attached = visual.id if isinstance(visual, Inspect) else None

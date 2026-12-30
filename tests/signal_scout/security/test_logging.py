@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from tests.signal_scout.support.diagnostics import isolated
+from tests.signal_scout.support.stack import helper_changes
 
 if TYPE_CHECKING:
     from tests.signal_scout.support.stack import ScoutStack
@@ -232,7 +233,7 @@ def test_SR_003_proxy_firewall_events_persist_after_replacement(scout_stack: Sco
     assert 'event=destination_port' in before['proxy.log'][len(prior['proxy.log']):]
     assert 'signal_scout.firewall event=denied_ipv4' in before['firewall.log'][len(prior['firewall.log']):]
     assert 'poison' not in str(before)
-    scout_stack.compose('up', '-d', '--force-recreate', '--wait', 'firewall', 'proxy')
+    scout_stack.recreate_helpers()
     after = json.loads(scout_stack.exec_proxy(code))
     assert all(after[name].startswith(value) for name, value in before.items())
     for service in ('proxy', 'firewall'):
@@ -255,7 +256,7 @@ def test_SR_003_scout_attached_output_is_not_retained_in_docker_logs(scout_stack
     assert 'event=started' in log and '"readiness"' not in log
     result = subprocess.run(scout_stack.compose_command +
                             ['run', '--rm', '--no-deps', '-T', 'scout', 'secret-argument-poison'],
-                            text=True, capture_output=True, timeout=30)
+                            text=True, capture_output=True, timeout=30, check=False)
     assert result.returncode == 2
     assert 'Invalid Scout command.' in result.stderr
     assert 'poison' not in result.stdout + result.stderr
@@ -305,6 +306,11 @@ def test_SR_003_proxy_write_failure_does_not_disable_public_access_or_private_de
     scout_stack: ScoutStack,
 ) -> None:
     """Real ENOSPC stream in existing proxy; retain and restore prior log file."""
+    with helper_changes(scout_stack.environment):
+        _exercise_proxy_write_failure(scout_stack)
+
+
+def _exercise_proxy_write_failure(scout_stack: ScoutStack) -> None:
     prepare = """
         from pathlib import Path
         log = Path('/var/log/scout/proxy.log')
