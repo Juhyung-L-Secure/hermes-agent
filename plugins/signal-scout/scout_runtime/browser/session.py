@@ -1,6 +1,8 @@
 import base64
+from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+import hashlib
 import itertools
 import json
 import logging
@@ -83,6 +85,7 @@ class _FrameOmission:
 class _FrameScan:
     frames: dict[str, _Frame]
     omitted: tuple[_FrameOmission, ...] = ()
+    link_fingerprints: tuple[bytes, ...] = field(default=(), repr=False)
 
     def exclude(self, frame: str | None, target: str | None = None, parent: str | None = None) -> None:
         unavailable = {frame} if frame is not None else set()
@@ -144,6 +147,14 @@ def _checked_state(node: cdp_types.AXNode) -> str:
             case {"name": "checked", "value": {"value": "true" | "false" | "mixed" as state}}:
                 return f" checked={state}"
     return ""
+
+
+def _link_url(node: cdp_types.AXNode) -> str | None:
+    for prop in node.get("properties") or ():
+        match prop:
+            case {"name": "url", "value": {"value": str(url)}} if url.startswith(("http://", "https://")):
+                return url
+    return None
 
 
 def _key_params(value: str) -> dict[str, str | int]:
@@ -394,17 +405,27 @@ class BrowserSession:
         return self._verified_page(self._cdp, read)
 
 
-    def _accept_baseline(self, page: _Page, data: results.BrowserData) -> None:
+    def _accept_page(self, page: _Page, data: results.BrowserData) -> None:
+        if page.interrupted is not None:
+            facts = self._active_authority.failure("frame_unavailable", effects=page.interrupted)
+            data["failure"] = {"kind": "frame_unavailable", **facts.public()}
+            data["capture"] = {"state": "fresh"}
+            if "observation" in data:
+                data["observation"]["action_completed"] = False
+            return
+        if page.link_fingerprints:
+            data["link_fingerprints"] = page.link_fingerprints
         if isinstance(page, _SelectedPage):
             self._page_cursor = page.baseline if page.ready_state != "loading" else None
             if self._page_cursor is None:
                 data["note"] = observation.UNAVAILABLE
 
 
-    def _selected_page(self) -> results.BrowserData:
-        page = self._verified_page(self._cdp, lambda: self._page(self._target, selected=True))
+    def _selected_page(self, session: str) -> results.BrowserData:
+        with self._transport.observe_frames(session):
+            page = self._verified_page(self._cdp, lambda: self._page(self._target, selected=True))
         data: results.BrowserData = {"snapshot": page.snapshot, "target_id": self._target}
-        self._accept_baseline(page, data)
+        self._accept_page(page, data)
         return data
 
 
@@ -420,7 +441,7 @@ class BrowserSession:
         if isinstance(page, _Page):
             data["snapshot"] = page.snapshot
             if completed:
-                self._accept_baseline(page, data)
+                self._accept_page(page, data)
         if action == "navigate":
             data["requested_url"] = cast(dict[str, str], args)["url"]
         return data
@@ -446,7 +467,7 @@ class BrowserSession:
             target = self._session(tab)
             invoke(lambda: self._command('Page.reload', {}, target))
             self._active_authority.action_acknowledged = True
-            return invoke(self._selected_page, phase_name="observation")
+            return invoke(lambda: self._selected_page(target), phase_name="observation")
         if action == "navigate":
             self._page_targets(tab)
             session = self._session(tab)
@@ -500,7 +521,8 @@ class BrowserSession:
                 command("Input.insertText", {"text": args["text"]})
                 self._active_authority.action_acknowledged = True
             finally:
-                self._command("Runtime.releaseObject", {"objectId": obj}, frame.session)
+                with self._transport.observe_frames(root.session):
+                    self._command("Runtime.releaseObject", {"objectId": obj}, frame.session)
         elif action == "keypress":
             params = _key_params(args["key"])
             def keypress() -> None:
@@ -524,9 +546,10 @@ class BrowserSession:
             invoke(lambda: self._command("Target.activateTarget", {"targetId": tab}))
             self._selected = tab
             self._active_authority.action_acknowledged = True
-            return invoke(self._selected_page, phase_name="observation")
+            return invoke(lambda: self._selected_page(root.session), phase_name="observation")
         elif action == "snapshot":
-            return {"snapshot": invoke(lambda: self._run(lambda: self._snapshot(tab, scan))), "target_id": tab}
+            snapshot = invoke(lambda: self._run(lambda: self._snapshot(tab, scan)))
+            return {"snapshot": snapshot, "target_id": tab, "link_fingerprints": scan.link_fingerprints}
         elif action == "get_images":
             images = invoke(lambda: self._evaluate(root, """[...document.images].map(img => ({
                 src:img.src, alt:img.alt, width:img.naturalWidth, height:img.naturalHeight
@@ -536,7 +559,8 @@ class BrowserSession:
         else:
             raise BrowserFailure("Browser action execution unavailable.")
         self._active_authority.action_acknowledged = True
-        invoke(self._current_page, phase_name="observation")
+        with self._transport.observe_frames(root.session):
+            invoke(self._current_page, phase_name="observation")
         return {"target_id": self._target}
 
 
@@ -560,8 +584,27 @@ class BrowserSession:
                 else self._execute(action, args, invoke))
         view = self._view
         if view is not None and view.held is not None and action != 'screenshot':
-            invoke(lambda: view.verify(self), phase_name='observation')
+            with self._transport.observe_frames(view.key.session):
+                invoke(lambda: view.verify(self), phase_name='observation')
         return data
+
+    def _action_result(self, action: str, args: dict[str, str] | mouse.Gesture,
+                       data: results.BrowserData | _ObservedEffect, started: bool) -> results.BrowserResult:
+        if isinstance(data, _ObservedEffect):
+            reason = None
+            if data.outcome is _NavigationOutcome.LOADING_ERROR:
+                reason = "Browser navigation reported a loading error."
+            elif data.outcome is _NavigationOutcome.OBSERVATION_TIMEOUT:
+                reason = f"Browser document observation deadline reached after {data.timeout:g} seconds."
+            elif data.outcome is _NavigationOutcome.UNCONFIRMED:
+                reason = "The observed page did not confirm the navigation destination."
+            data = self._effect_data(data, action, args, completed=reason is None)
+            if reason is not None:
+                return self._result("incomplete", reason, started=True, data=data)
+        if "failure" in data:
+            return self._result("incomplete", "A frame detached while observing the acknowledged action.",
+                                started=True, data=data)
+        return self._result("success", started=started, data=data)
 
     def _rejection(self, action: str, error: ActionRejected) -> results.BrowserResult:
         if isinstance(error, mouse.PointUnavailable):
@@ -638,7 +681,8 @@ class BrowserSession:
                        reason: str = "Browser navigation recovery was not performed.") -> results.BrowserResult:
             nonlocal phase
             phase = "observation"
-            page = self._navigation_page(connection)
+            with self._transport.observe_frames(attempt.page.key.session):
+                page = self._navigation_page(connection)
             changed = attempt.outcome is _NavigationOutcome.SAME_DOCUMENT and (
                 page.key != attempt.page.key or page.url != attempt.page.url)
             current = attempt if changed else replace(attempt, page=page)
@@ -675,24 +719,13 @@ class BrowserSession:
                         return incomplete(loading_error)
                     raise
                 if isinstance(data, _ObservedEffect):
-                    outcome = data.outcome
-                    reason = None
-                    if outcome is _NavigationOutcome.LOADING_ERROR:
-                        if action == "navigate" and attempt + 1 < attempts:
-                            loading_error = data
-                            attempt += 1
-                            continue
-                        reason = "Browser navigation reported a loading error."
-                    elif outcome is _NavigationOutcome.OBSERVATION_TIMEOUT:
-                        reason = f"Browser document observation deadline reached after {data.timeout:g} seconds."
-                    elif outcome is _NavigationOutcome.UNCONFIRMED:
-                        reason = "The observed page did not confirm the navigation destination."
-                    elif loading_error is not None and outcome is _NavigationOutcome.SAME_DOCUMENT:
+                    if data.outcome is _NavigationOutcome.LOADING_ERROR and action == "navigate" and attempt + 1 < attempts:
+                        loading_error = data
+                        attempt += 1
+                        continue
+                    if loading_error is not None and data.outcome is _NavigationOutcome.SAME_DOCUMENT:
                         return incomplete(data, "Browser navigation recovery did not establish document readiness.")
-                    data = self._effect_data(data, action, args, completed=reason is None)
-                    if reason is not None:
-                        return self._result("incomplete", reason, started=True, data=data)
-                return self._result("success", started=started, data=data)
+                return self._action_result(action, args, data, started)
         except RequestRevoked:
             raise
         except TimeoutError:
@@ -702,6 +735,8 @@ class BrowserSession:
             diagnostic()
             return self._failure('control_lost', phase, started, capture=False)
         except BrowserFailure:
+            if self._active_authority.action_acknowledged:
+                phase = "observation"
             diagnostic()
             return self._failure('inspection_failed', phase, started)
         except _Stopped as error:
@@ -1263,6 +1298,7 @@ class BrowserSession:
     def _snapshot_text(self, target_id: str, scan: _FrameScan,
                        chunks: Mapping[str, list[cdp_types.AXNode]]) -> str:
         lines = []
+        links: deque[str] = deque(maxlen=256)
         refs = {value: key for key, value in self._refs.items()}
         for frame_id, frame in scan.frames.items():
             nodes = chunks[frame_id]
@@ -1278,6 +1314,8 @@ class BrowserSession:
                 role, name = node.get("role", {}).get("value", ""), node.get("name", {})
                 if role in {"none", "generic", "InlineTextBox"}:
                     continue
+                if role == "link" and (url := _link_url(node)) and url.isascii():
+                    links.append(url)
                 ref = ""
                 if node.get("backendDOMNodeId") and role not in {"RootWebArea", "StaticText"}:
                     binding = self._binding(target_id, frame_id, frame, node["backendDOMNodeId"])
@@ -1290,6 +1328,7 @@ class BrowserSession:
                     for label in _native_labels(name):
                         bound = replace(binding, node=label, label_for=(binding.node, role))
                         lines.append(f"- label for {role} {ref} [{self._reference(bound, refs)}]")
+        scan.link_fingerprints = tuple(hashlib.sha256(url.encode()).digest() for url in links)
         return scan.describe("\n".join(lines))
 
 
@@ -1331,9 +1370,10 @@ class BrowserSession:
             if key != self._document_key(after.frames):
                 raise BrowserFailure("Browser document changed during observation.")
             identity = lambda frame: (frame.target, frame.session, frame.loader, frame.document)
+            reads = self._cdp.frame_reads if self._cdp is not None else None
             for name, frame in list(frames.items()):
                 current = after.frames.get(name)
-                if current is None or identity(frame) != identity(current):
+                if current is None or identity(frame) != identity(current) or (reads and frame.session in reads.detached):
                     scan.exclude(name, frame.target, frame.parent)
             for name, frame in after.frames.items():
                 if name not in frames:
@@ -1341,9 +1381,12 @@ class BrowserSession:
             for omission in after.omitted:
                 scan.exclude(omission.frame, omission.target, omission.parent)
             snapshot = self._snapshot_text(target_id, scan, chunks)
+            interrupted = reads.interrupted if reads else None
             if mark:
-                return _SelectedPage(key, snapshot, state.url, state.ready_state, baseline)
-            return _Page(key, snapshot, state.url, state.ready_state)
+                return _SelectedPage(key, snapshot, state.url, state.ready_state, baseline,
+                                     link_fingerprints=scan.link_fingerprints, interrupted=interrupted)
+            return _Page(key, snapshot, state.url, state.ready_state,
+                         link_fingerprints=scan.link_fingerprints, interrupted=interrupted)
         return self._run(capture)
 
 

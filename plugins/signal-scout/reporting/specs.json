@@ -554,6 +554,189 @@
       ],
       "otherCoverage": [],
       "blocker": ""
+    },
+    {
+      "id": "RP_043",
+      "subfeature": "mission-review",
+      "title": "Follow the steps of a saved mission",
+      "contract": "A reviewer can follow a mission in order and relate active goals and tasks, tool actions and their results, page evidence offered to the model, retries, available usage and completion decisions. Refused actions, unknown effects and missing evidence remain distinguishable from success. The record excludes secrets, typed input, unrestricted page content, screenshots and model conversations. Recording does not add model or browser work. Recording failures leave the mission and its usual reports usable and gaps visible. For direct navigation, distinguish an exact destination match in the active request, a prior visit or an earlier observed link when evidence permits. Leave the origin unknown otherwise. Expose only the match category, never the address or an inference about intent.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_RP_043_reporting_without_page_reader_keeps_admitted_research_request"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_RP_043_action_effects_outlive_short_review_evidence"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_RP_043_native_timeout_preserves_unknown_effect_and_revoked_result"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_043_ordered_private_events_survive_dashboard_refreshes"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_043_partial_timeline_preserves_final_report"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_039_RP_038_native_review_uses_isolated_evidence_and_reports_usage"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_039_MI_043_MI_044_RP_030_RP_038_change_during_review_discards_old_approval"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_039_MI_040_MI_041_malformed_review_retries_only_the_decision"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_BR_008_BR_009_native_wire_after_todo_replays_batch_and_admits_fresh_input"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_AG_011_stripped_screenshot_retry_withholds_view"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_reporting_integration.py",
+          "test": "test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_discord_control_integration.py",
+          "test": "test_MI_042_MI_043_MI_044_RP_030_RP_039_RP_040_RP_041_RP_042_change_then_stop"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/browser_tools/test_native_integration.py",
+          "test": "test_RP_043_native_direct_navigation_matches_previous_links"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_mission_archive.py",
+          "test": "test_RP_043_IM_005_direct_navigation_matches_survive_private_export"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_RP_043_navigation_matches_only_prior_confirmed_evidence"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_RP_043_validated_timeout_keeps_the_match_without_confirming_a_visit"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "RP_044",
+      "subfeature": "mission-review",
+      "title": "Hand off a Discord mission for private review",
+      "contract": "The operator can review each Discord launch locally, including stopped or failed launches, without granting access to Scout credentials or posting diagnostics to Discord. Evidence belongs to one launch and identifies the applied request, runtime version when available, outcome, cleanup and gaps. Incomplete, invalid or mismatched evidence cannot establish completion. Failure to export preserves ordinary bot control and report delivery.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_RP_044_unwritable_storage_does_not_disable_commands"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_RP_044_stalled_export_does_not_block_the_next_launch"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_mission_archive.py",
+          "test": "test_RP_044_incomplete_dispatch_keeps_prior_events"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/security/test_host_repair.py",
+          "test": "test_RP_044_browser_image_must_match_across_replacements"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_RP_044_old_controller_cannot_confirm_a_new_checkout"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_mission_archive.py",
+          "test": "test_RP_044_queued_change_never_replaces_the_applied_request"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_cli.py",
+          "test": "test_RP_044_invalid_launch_id_does_not_reach_research"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_mission_archive.py",
+          "test": "test_RP_044_private_receipt_binds_redacted_evidence_to_one_launch"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_mission_archive.py",
+          "test": "test_RP_044_partial_archive_keeps_only_matched_evidence"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_mission_archive.py",
+          "test": "test_RP_044_unconfirmed_directory_never_reads_an_older_mission"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_mission_archive.py",
+          "test": "test_RP_044_interrupted_export_leaves_starting_receipt"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_mission_archive.py",
+          "test": "test_RP_044_read_only_collector_rejects_links_devices_and_oversize_files"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_reports.py",
+          "test": "test_RP_044_controlled_directory_is_exclusive_and_acknowledged_only_once"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/integration/test_discord_session.py",
+          "test": "test_RP_044_early_stop_records_cancellation_without_a_child"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_discord_control_integration.py",
+          "test": "test_MI_042_MI_043_MI_044_RP_030_RP_039_RP_040_RP_041_RP_042_change_then_stop"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
     }
   ]
 }

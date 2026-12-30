@@ -28,7 +28,7 @@ from tests.signal_scout.integration.test_research_context_delivery import (
     native_research,
     research_texts,
 )
-from tests.signal_scout.reporting.test_reports import Console, settings
+from tests.signal_scout.reporting.test_reports import Console, settings, timeline
 from tests.signal_scout.support.model import FakeSession
 
 if TYPE_CHECKING:
@@ -77,6 +77,7 @@ def test_RP_037_RP_041_live_native_tasks_include_clears_and_ignore_stale_revisio
 def test_MI_039_MI_043_MI_044_RP_030_RP_038_change_during_review_discards_old_approval(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
+    """RP_043"""
     stream = Stream()
 
     def plan(index: int, _: object) -> PlanReply:
@@ -112,6 +113,13 @@ def test_MI_039_MI_043_MI_044_RP_030_RP_038_change_during_review_discards_old_ap
     assert doc['dashboard']['operational_health']['model_calls'] == 6
     text = (reports.directory / 'report.md').read_text()
     assert GOAL in text and REVISED in text and OPENING in text and FEE not in text
+    events = timeline(reports.directory)
+    assert [(item['kind'], item['goal_revision']) for item in events if item['kind'].startswith('goal_')] == [
+        ('goal_applied', 0), ('goal_queued', 1), ('goal_applied', 1)]
+    assert [(row['review_round'], row['goal_revision'], row['decision'], row['applied'])
+            for row in events if row['kind'] == 'review'] == [(1, 0, 'complete', False), (2, 1, 'complete', True)]
+    replacement, = [row for row in events if row.get('proposed_revision') == 1]
+    assert replacement['phase'] == 'research' and replacement['goal_revision'] == 0
 
 
 @pytest.mark.parametrize('mode', MODES)

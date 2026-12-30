@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 from datetime import datetime, timezone, tzinfo
@@ -17,6 +18,7 @@ from tests.signal_scout.support.model import dispatch
 
 if TYPE_CHECKING:
     from scout_runtime import review
+    from scout_runtime.browser.session import BrowserSession
     from tests.signal_scout.support.model import JsonObject
     from tests.signal_scout.support.unit_browser import BrowserBoundary
 else:
@@ -283,3 +285,179 @@ def test_MI_041_expiry_revokes_review_retry_without_spending_report_allowance() 
     now[0] = 20
     assert not control.before_model_request('review', research_only=True)
     assert control.mode == 'stopped'
+
+
+def test_RP_043_validated_timeout_keeps_the_match_without_confirming_a_visit(
+    boundary: BrowserBoundary, native_plugin: ModuleType, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.signal_scout.reporting.test_reports import Console, settings as reporting_settings, timeline
+    from tests.signal_scout.support.unit_browser import page_transport, session_module
+
+    reporting = importlib.import_module('plugins.signal-scout.reporting')
+    lifetime = importlib.import_module('plugins.signal-scout.scout_runtime.browser.lifetime')
+    address = 'https://source.test/private?token=monthly'
+    sent: list[list[JsonObject]] = []
+
+    def connect(self: BrowserSession, timeout: float | None = None) -> None:
+        self._cdp, commands = page_transport(receive_error=TimeoutError())
+        self._cdp.authority = self._authority
+        sent.append(commands)
+
+    monkeypatch.setattr(lifetime._RequestBrowser, 'verify_control', lambda _: None)
+    monkeypatch.setattr(session_module.BrowserSession, '_connect', connect)
+    monkeypatch.setattr(session_module.BrowserSession, '_disconnect', lambda _: None)
+    monkeypatch.setattr(boundary.session, '_inspect_snapshot', lambda _: '- heading "Current page"')
+    monkeypatch.delattr(boundary.session, '_execute')
+    with reporting.MissionReports(f'Read <{address}>.', reporting_settings(), Console()) as reports:
+        records = evidence.Evidence(reports=reports)
+        with native_plugin.bind_browser(boundary.session, on_fatal=pytest.fail, action_reference='rules', evidence=records):
+            proposal = {'action': 'navigate', 'args': {'url': address}}
+            replies = [dispatch(proposal)]
+            reports.effective_goal = 'Compare monthly rates.'
+            reports.observe(event=lambda log: log.goal('goal_applied', 1))
+            replies.append(dispatch(proposal))
+            replies.append(dispatch({'action': 'navigate', 'args': {'url': address, 'extra': 'private'}}))
+        assert reports.finish('incomplete')
+    assert [cmd['params'] for batch in sent for cmd in batch if cmd['method'] == 'Page.navigate'] == [
+        {'url': address}, {'url': address}]
+    assert [json.loads(value)['status'] for value in replies] == ['incomplete', 'incomplete', 'rejected']
+    events = timeline(reports.directory)
+    actions = [row for row in events if row['kind'] == 'action']
+    review = records.snapshot('', '')
+    assert [row.get('target') for row in review] == [
+        {'requested_host': 'source.test'}, {'requested_host': 'source.test'}, None]
+    exposed = json.dumps([replies, events, review])
+    assert '/private' not in exposed and hashlib.sha256(address.encode()).hexdigest() not in exposed
+    assert 'source.test' not in json.dumps([replies, events])
+    assert [row.get('failure') for row in actions] == ['command_timeout', 'command_timeout', 'request_format']
+    assert [row.get('navigation_match') for row in actions] == ['active_request', 'unknown', None]
+
+
+def test_RP_043_navigation_matches_only_prior_confirmed_evidence() -> None:
+    from tests.signal_scout.reporting.test_reports import Console, settings as reporting_settings, timeline
+
+    reporting = importlib.import_module('plugins.signal-scout.reporting')
+    request = importlib.import_module('plugins.signal-scout.scout_runtime.browser.request')
+    address = 'https://private.test/fees?token=monthly'
+    redirected = 'https://private.test/fees?token=annual'
+    linked = 'https://private.test/books'
+    revised = 'https://private.test/terms'
+    partial = 'https://private.test/data'
+    first = f'Read <{address}>.'
+    with reporting.MissionReports(first, reporting_settings(), Console()) as reports:
+        records = evidence.Evidence({**settings.DEFAULT_REVIEW, 'max_records': 1}, reports=reports)
+        records.page(observation.PageObservation(
+            snapshot='Price links', link_fingerprints=tuple(hashlib.sha256(url.encode()).digest()
+                                                           for url in (address, linked))))
+
+        def visit(url: str, *, landed: str | None = None, state: str = 'ready', status: str = 'success') -> None:
+            records.action(url, 'navigate', request.validated_request_target('navigate', {'url': url}), {
+                'status': status, 'execution_started': True, 'reason': None, 'data': {
+                    'requested_url': url,
+                    'observation': {'url': landed or url, 'state': state, 'action_completed': status == 'success'}}})
+
+        visit(address, landed=redirected)
+        visit(redirected)
+        reports.effective_goal = f'Compare "{revised}", {partial}/monthly and {partial}?kind=annual'
+        reports.observe(event=lambda log: log.goal('goal_applied', 1))
+        visit(address)
+        visit(address)
+        visit(revised)
+        visit(linked)
+        visit(partial)
+        visit(linked + '#section')
+        visit('https://private.test:443/books')
+        visit('https://private.test/failed', status='incomplete', state='unconfirmed')
+        visit('https://private.test/failed')
+        records.action('refused', 'navigate', {}, {
+            'status': 'rejected', 'execution_started': False, 'reason': 'Blocked.', 'data': {}})
+        records.action('click', 'click', {'ref': '@s1'}, {
+            'status': 'success', 'execution_started': True, 'data': {'target_id': 'tab'}})
+        assert reports.finish('completed')
+    events = timeline(reports.directory)
+    assert 'private.test' not in json.dumps(events)
+    actions = [row for row in events if row['kind'] == 'action']
+    assert [row.get('navigation_match') for row in actions] == [
+        'active_request', 'prior_visit', 'observed_link', 'prior_visit', 'active_request', 'observed_link',
+        'unknown', 'unknown', 'unknown', 'unknown', 'unknown', None, None,
+    ]
+    assert actions[2]['goal_revision'] == 1 and actions[-2]['status'] == 'rejected'
+
+
+def test_RP_043_action_effects_outlive_short_review_evidence() -> None:
+    from tests.signal_scout.reporting.test_reports import Console, settings as reporting_settings, timeline
+
+    reporting = importlib.import_module('plugins.signal-scout.reporting')
+    marker = 'private-sentinel'
+    with reporting.MissionReports(marker, reporting_settings(), Console()) as reports:
+        records = evidence.Evidence({**settings.DEFAULT_REVIEW, 'max_records': 1}, reports=reports)
+        start = reports.callback('tool_start')
+        complete = reports.callback('tool_complete')
+        records.page(observation.PageObservation(changes=('Added ' + marker + ' [@s34]',), target_id=marker))
+        for action in ('click', 'mouse_click_xy'):
+            identifier = marker + action
+            intent = {'action': action, 'args': {'ref': '@s34', 'text': marker}}
+            start(identifier, 'browser_scout', intent)
+            result = {'status': 'success', 'execution_started': True, 'reason': marker, 'data': {
+                'target_id': marker, 'snapshot': marker, 'operation': {'remote_effects': 'acknowledged'}}}
+            records.action(identifier, action, {'ref': '@s34'} if action == 'click' else {}, result)
+            complete(identifier, 'browser_scout', intent, result)
+        records.page(observation.PageObservation(failure={'status': 'incomplete', 'reason': marker,
+            'data': {'failure': {'kind': 'worker_timeout'}, 'recovery': {'kind': 'reconnected'}}}))
+        assert [row['id'] for row in records.snapshot(marker, marker)] == [4]
+        assert reports.finish('incomplete')
+
+    events = timeline(reports.directory)
+    assert marker not in json.dumps(events) and '@s34' not in json.dumps(events)
+    first, last = [row for row in events if row['kind'] == 'observation']
+    click, coordinate = [row for row in events if row['kind'] == 'action']
+    assert first['refs'] == [click['ref_id']] and first['page_id'] == click['page_id']
+    assert (click['target'], coordinate['target']) == ('reference', 'coordinate')
+    assert click['effect'] == coordinate['effect'] == 'acknowledged'
+    assert (last['status'], last['failure'], last['recovery']) == ('incomplete', 'worker_timeout', 'reconnected')
+    assert click['call_id'] != coordinate['call_id']
+    for row in (click, coordinate):
+        assert [entry['kind'] for entry in events if entry.get('call_id') == row['call_id']] == [
+            'tool_start', 'action', 'tool_result']
+
+
+def test_RP_043_native_timeout_preserves_unknown_effect_and_revoked_result(native_plugin: ModuleType) -> None:
+    from hermes_cli.lifecycle import invoke_hook
+    from tools.calls import handle_function_call
+    from tools.context import set_interrupt
+    from tests.signal_scout.reporting.test_reports import Console, settings as reporting_settings, timeline
+    from tests.signal_scout.support.model import FakeSession
+
+    reporting = importlib.import_module('plugins.signal-scout.reporting')
+
+    class Interrupted(FakeSession):
+        def request(self, proposal: JsonObject, **_: object) -> JsonObject:
+            set_interrupt(True)
+            try:
+                invoke_hook('post_tool_call', tool_name='browser_scout', status='timeout', session_id='owner',
+                            turn_id='one', api_request_id='request', tool_call_id='private-call')
+            finally:
+                set_interrupt(False)
+            return {'status': 'incomplete', 'execution_started': True, 'reason': 'private-reason',
+                    'data': {'operation': {'remote_effects': 'unknown'}}}
+
+    with reporting.MissionReports('Find sources.', reporting_settings(), Console()) as reports:
+        records = evidence.Evidence(reports=reports)
+        with reports.bind(SimpleNamespace(session_id='owner')), native_plugin.bind_browser(
+                Interrupted(), on_fatal=pytest.fail, action_reference='rules', evidence=records):
+            args = {'action': 'click', 'args': {'ref': '@s1'}}
+            start = reports.callback('tool_start')
+            start('private-call', 'browser_scout', args)
+            result = handle_function_call('browser_scout', args, enabled_tools=['browser_scout'],
+                                          enabled_toolsets=['signal_scout_browser'], session_id='owner',
+                                          turn_id='one', api_request_id='request', tool_call_id='private-call')
+            assert json.loads(result)['reason'] == 'Browser request authority revoked.'
+            start('refused', 'browser_scout', args)
+            invoke_hook('post_tool_call', session_id='owner', tool_call_id='refused',
+                        tool_name='browser_scout', status='blocked')
+        assert reports.finish('cancelled')
+    events = timeline(reports.directory)
+    assert 'private-' not in json.dumps(events) and records.snapshot('', '') == []
+    results = [(row['kind'], row['status'], row['effect']) for row in events if 'status' in row]
+    assert results == [('tool_result', 'timeout', 'unknown'), ('action', 'revoked', 'unknown'),
+                       ('tool_result', 'rejected', 'not_started')]

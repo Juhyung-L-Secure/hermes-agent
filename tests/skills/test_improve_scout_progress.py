@@ -35,6 +35,8 @@ import sys
 from pathlib import Path
 
 settings = json.loads(Path("control.json").read_text())
+with Path("delivery").open("a") as delivery:
+    print("local" if "--no-discord" in sys.argv[1:-2] else "ordinary", file=delivery)
 with Path("missions").open("a") as log:
     print(json.dumps(sys.argv[-1]), file=log)
 number = settings.get("mission_id", len(Path("missions").read_text().splitlines()))
@@ -364,6 +366,31 @@ def test_IM_004_complete_two_rounds_on_final_launch(run: ProgressRun) -> None:
     assert requests == [b["mission"] for b in benchmarks.values()] * 2
 
 
+def test_IM_005_offline_review_keeps_benchmark_frozen(
+    run: ProgressRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run.command("start", "--mode", "goal", "--benchmark", "rice")
+    run.command("trial", "--seconds", 10, "--no-discord")
+    assert (run.directory.parent / "delivery").read_text() == "local\n"
+    before = {path: path.read_bytes() for path in run.directory.rglob("*") if path.is_file()}
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.delenv("PSTACK_WORKER_DESCRIPTOR", raising=False)
+    mission = "f" * 32
+    project = "signal-scout-bootstrap"
+    folder = tmp_path / "signal-scout/mission-reviews" / project / mission
+    folder.mkdir(parents=True)
+    (folder / "receipt.json").write_text(json.dumps({
+        "schema_version": 1, "project": project, "mission_id": mission, "state": "partial", "hashes": {},
+        "started_at": "2026-01-01T02:00:00Z", "finished_at": "2026-01-01T02:00:01Z",
+        "outcome": "failed", "cleanup": "not_started",
+    }))
+    for _ in range(2):
+        preview = subprocess.run([sys.executable, "-I", SCRIPTS / "archive.py", "new"], check=True, capture_output=True)
+        assert json.loads(preview.stdout)["mission_id"] == mission
+    assert {path: path.read_bytes() for path in run.directory.rglob("*") if path.is_file()} == before
+    assert run.command("status")["phase"] == "review"
+
+
 def test_IM_004_frozen_rubric_and_duplicate_review_cannot_win(run: ProgressRun, tmp_path: Path) -> None:
     path = tmp_path / "custom.json"
     path.write_text(json.dumps({"name": "test", "mission": "Read public pages.",
@@ -571,6 +598,7 @@ def test_IM_002_subscription_goal_keeps_saved_caps(
 def test_IM_004_miss_finishes_round_before_repair_and_verification_stays_separate(
     run: ProgressRun, miss: str
 ) -> None:
+    """IM_005 IM_004 Targeted repair checks stay local and earn no benchmark credit."""
     run.command("start", "--mode", "goal", "--benchmark", "current-events", "--benchmark", "rice")
     if miss == "execution":
         run.control.write_text('{"outcome":"failed","reason":"Native research failed.","exit_code":1}')
@@ -590,6 +618,7 @@ def test_IM_004_miss_finishes_round_before_repair_and_verification_stays_separat
     repair = run.command("begin-repair", "ps-one")
     assert repair["repair_candidates"] == []
     run.command("trial", "--seconds", 10, "--benchmark", "rice")
+    assert (run.directory.parent / "delivery").read_text().splitlines() == ["ordinary", "ordinary", "local"]
     checked = run.review()
     assert checked["rounds"] == failed["rounds"]
     assert checked["criterion_history"] == failed["criterion_history"]

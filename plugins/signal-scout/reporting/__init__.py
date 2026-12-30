@@ -17,6 +17,8 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Literal, NotRequired, Protocol, Self, TypedDict, cast
 import uuid
 
+from .events import Event, Recorder
+
 if TYPE_CHECKING:
     from ..missions.console import MissionConsole
     from ..missions.control import ControlStream
@@ -318,6 +320,7 @@ class MissionReports:
     def __init__(
         self, goal: str, settings: "ReportingSettings", console: "MissionConsole",
         *, delivery: "Delivery | None" = None, stream: "ControlStream | None" = None,
+        mission_id: str | None = None,
     ) -> None:
         from hermes_constants import get_hermes_home
 
@@ -325,8 +328,10 @@ class MissionReports:
         self.effective_goal = goal
         self._stream = stream
         self._delivery = delivery
-        self.directory = get_hermes_home() / 'signal-scout' / 'missions' / uuid.uuid4().hex
-        self._queue: queue.Queue[_Fact | _Final] = queue.Queue()
+        self.directory = get_hermes_home() / 'signal-scout' / 'missions' / (mission_id or uuid.uuid4().hex)
+        self._controlled_id = mission_id
+        self._recorder: Recorder | None = None
+        self._queue: queue.Queue[_Fact | _Final | bytes] = queue.Queue()
         self._lock = threading.Lock()
         self._closing = threading.Event()
         self._worker: threading.Thread | None = None
@@ -338,25 +343,51 @@ class MissionReports:
     def __enter__(self) -> Self:
         try:
             self.directory.mkdir(parents=True, mode=0o700)
-            self.console.progress('Scout reports %s', self.directory)
         except OSError:
             logger.exception('Scout report directory unavailable')
             self.console.progress('Scout report storage unavailable.')
+        else:
+            self._recorder = Recorder(self.directory)
+            self.observe(event=lambda record: record.goal('goal_applied', 0))
+            if self._stream is not None and self._controlled_id is not None:
+                self._stream.publish(report_ready=self._controlled_id)
+            self.console.progress('Scout reports %s', self.directory)
         self._worker = threading.Thread(target=self._run, name='scout-reports', daemon=True)
         self._worker.start()
         return self
 
-    def observe(self, fact: _Fact) -> bool:
+    def observe(self, fact: _Fact | None = None, *, event: Event | None = None) -> bool:
         with self._lock:
             if self._closing.is_set():
                 return False
-            self._queue.put(fact)
+            if event is not None and self._recorder is not None:
+                if line := self._recorder.capture(event):
+                    self._queue.put(line)
+            if fact is not None:
+                self._queue.put(fact)
             return True
 
-    def model(self, key: "AttemptKey", state: str, usage: object = None) -> None:
+    def model(
+        self, key: "AttemptKey", state: str, usage: object = None, *, phase: str = 'research',
+        observations: tuple[tuple[int, bool], ...] = (), proposed_revision: int | None = None,
+        failure: str | None = None, retryable: bool | None = None,
+    ) -> None:
         total = usage.get('total_tokens') if isinstance(usage, dict) else None
         measured: _Usage | None = {'total_tokens': total} if type(total) is int and total >= 0 else None
-        self.observe(_ModelFact(key, state, measured))
+        fact = _ModelFact(key, state, measured)
+        if state == 'started':
+            self.observe(fact, event=lambda log: log.dispatch(key, phase, observations, proposed_revision))
+        else:
+            self.observe(fact, event=lambda log: log.response(key, state, usage, failure, retryable))
+
+    def dispatch_failed(self, key: "AttemptKey") -> None:
+        # The native error hook supplies the retry classification after the transport raises.
+        self.observe(_ModelFact(key, 'failed'))
+
+    def interrupted(self, session: str, identifier: str, status: str) -> None:
+        if self._agent is not None and session == self._agent.session_id:
+            result = {'status': 'rejected' if status == 'blocked' else status}
+            self.observe(event=lambda log: log.tool(identifier, 'browser_scout', None, result))
 
     def review(self, decision: str, rounds: int, limit: int) -> None:
         self.observe(_Review(decision, rounds, limit))
@@ -366,15 +397,17 @@ class MissionReports:
         original = getattr(self.console, name)
 
         def receive(identifier: str, tool_name: str, args: "ToolArgs", result: object = None) -> None:
+            if tool_name == 'todo':
+                tool_name = 'todo_list'
+            value = tool_result(result) if name == 'tool_complete' else None
+            self.observe(event=lambda log: log.tool(identifier, tool_name, args.get('action'), value))
             if tool_name in {'skills_list', 'skill_view'}:
                 if name == 'tool_start':
                     self.console.progress('Scout skill lookup %s.', tool_name)
                 return
-            if tool_name == 'todo':
-                tool_name = 'todo_list'
-            value = tool_result(result) if name == 'tool_complete' else None
             if tool_name == 'todo_list' and value is not None and 'todos' in value:
-                self.observe(_TaskList(value['revision'], tuple(item.copy() for item in value['todos'])))
+                tasks = _TaskList(value['revision'], tuple(item.copy() for item in value['todos']))
+                self.observe(tasks, event=lambda log: log.tasks(identifier, tasks.revision, tasks.items))
             else:
                 self.observe(_ToolFact(identifier, args.get('action', tool_name), value))
             if tool_name != 'todo_list':
@@ -408,6 +441,9 @@ class MissionReports:
         with self._lock:
             if not self._closing.is_set():
                 self._closing.set()
+                if self._recorder is not None:
+                    if line := self._recorder.capture(lambda log: log.end(outcome), terminal=True):
+                        self._queue.put(line)
                 self._queue.put(_Final(outcome, reason, answer))
         if self._worker is not None:
             self._worker.join(timeout=max(0, deadline - time.monotonic()))
@@ -442,6 +478,8 @@ class MissionReports:
                 temporary.unlink(missing_ok=True)
 
     def _documents(self, prefix: str, value: Dashboard | FinalReport, text: str) -> bool:
+        if self._recorder is None:
+            return False
         try:
             self._write(prefix + '.json', json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + '\n')
             self._write(prefix + '.md', text)
@@ -473,6 +511,13 @@ class MissionReports:
             logger.exception('Scout report page observation unavailable')
             if state.page['url']:
                 state.page['state'] = 'last_known'
+
+    def _consume(self, state: _State, fact: _Fact | bytes) -> None:
+        if isinstance(fact, bytes):
+            if self._recorder is not None:
+                self._recorder.append(fact)
+        else:
+            state.accept(fact, self._stream)
 
     def _run(self) -> None:
         state = _State()
@@ -509,7 +554,7 @@ class MissionReports:
                     self._stream.publish(phase=fact.outcome)
                 return
             if fact is not None:
-                state.accept(fact, self._stream)
+                self._consume(state, fact)
             if time.monotonic() >= deadline and not self._closing.is_set():
                 while True:
                     try:
@@ -519,7 +564,7 @@ class MissionReports:
                     if isinstance(pending, _Final):
                         self._queue.put(pending)
                         break
-                    state.accept(pending, self._stream)
+                    self._consume(state, pending)
                 self._refresh_page(state)
                 if not self._closing.is_set():
                     generated = _now()

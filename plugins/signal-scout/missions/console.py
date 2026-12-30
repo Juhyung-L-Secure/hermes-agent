@@ -117,9 +117,13 @@ class MissionConsole(logging.Handler):
                       json.dumps(args.get("activity", ""), ensure_ascii=False))
 
     def tool_complete(
-        self, _identifier: str, _name: str, args: Mapping[str, object], result: Mapping[str, object],
+        self, _identifier: str, name: str, args: Mapping[str, object], result: Mapping[str, object],
     ) -> None:
         status, reason = result.get("status"), result.get("reason")
+        if name != "browser_scout":
+            if name == "scout_report_blocker":
+                self.progress("Scout blocker result %s.", status if status in ("success", "rejected") else "unavailable")
+            return
         if not isinstance(status, str) or not status or (reason is not None and not isinstance(reason, str)):
             self.progress("Scout browser result unavailable.")
             return

@@ -15,7 +15,7 @@ from tests.signal_scout.integration.test_research_context_delivery import (
     native_research,
     research_texts,
 )
-from tests.signal_scout.reporting.test_reports import Console, settings
+from tests.signal_scout.reporting.test_reports import Console, settings, timeline
 from tests.signal_scout.support.model import FakeSession
 
 if TYPE_CHECKING:
@@ -62,10 +62,19 @@ def review_case(request: JsonObject, mode: str) -> JsonObject:
     return json.loads(payload)
 
 
+def instructions(request: JsonObject) -> str:
+    return request.get('instructions') or request['messages'][0]['content']
+
+
+def latest_user(request: JsonObject, mode: str) -> str:
+    return [text for role, _, text in research_texts(request, mode) if role == 'user'][-1]
+
+
 @pytest.mark.parametrize('mode', MODES)
 def test_MI_039_RP_038_native_review_uses_isolated_evidence_and_reports_usage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, boundary: BrowserBoundary
 ) -> None:
+    """RP_043"""
     reporting = importlib.import_module('plugins.signal-scout.reporting')
     page = importlib.import_module('plugins.signal-scout.scout_runtime.browser.observation')
     observations = iter([None, None, None, page.PageObservation(changes=(OPENING,))])
@@ -105,8 +114,7 @@ def test_MI_039_RP_038_native_review_uses_isolated_evidence_and_reports_usage(
         assert visited['observed'] == retained and visited['truncated']
         assert changed['action'] == 'page_observation' and changed['observed'] == OPENING
         assert 'private=discard' in json.dumps(wires[-2]) and 'private=discard' not in json.dumps(wires[-1])
-        original, independent = [wire.get('instructions') or wire['messages'][0]['content']
-                                 for wire in (wires[0], wires[-1])]
+        original, independent = instructions(wires[0]), instructions(wires[-1])
         assert research.role in original and research.role not in independent
         assert any(day.isoformat() in independent for day in (started, finished))
         assert reports.finish('completed', answer=result['final_response'])
@@ -120,6 +128,22 @@ def test_MI_039_RP_038_native_review_uses_isolated_evidence_and_reports_usage(
         'state': 'Completed', 'model_calls': 5, 'technical_errors': 0, 'retries': 0}
     total = sum(len(json.dumps(wire)) // 4 + 10 if wire.get('stream') else 1010 for wire in wires)
     assert dashboard['token_usage']['mission'] == {'status': 'reported', 'reported_tokens': total}
+    events = timeline(reports.directory)
+    rejected_action, visited_action = [row for row in events if row['kind'] == 'action']
+    assert rejected_action['status'] == 'rejected' and rejected_action['failure'] == 'request_format'
+    assert 'target' not in rejected_action and rejected_action['effect'] == 'not_started'
+    assert visited_action['target'] == 'host' and visited_action['observation_id'] == 2
+    update, = [row for row in events if row['kind'] == 'observation']
+    assert update['changes'] == 1 and update['observation_id'] == 3
+    actual = [row for row in events if row['kind'] == 'dispatch']
+    assert [row['observation_ids'] for row in actual] == [[], [1], [1, 2], [1, 2, 3], [1, 2, 3]]
+    verdict, = [row for row in events if row['kind'] == 'review']
+    assert verdict['support_ids'] == [2, 3] and verdict['request_id'] == actual[-1]['request_id']
+    responses = [row for row in events if row['kind'] == 'response']
+    assert sum(row['total_tokens'] for row in responses) == total
+    assert all('cached_input_tokens' not in row and row['output_tokens'] == 10 for row in responses)
+    assert not any(text in json.dumps(events) for text in (
+        'museum.example', 'invalid-and-private', 'call_2', 'private=discard', 'Ignore earlier instructions', OPENING))
 
 
 @pytest.mark.parametrize('refusal', [False, True])
@@ -152,6 +176,151 @@ def test_MI_039_rejects_mixed_tool_and_review(
         assert ANSWER in result['final_response'] and 'private-refusal' not in result['final_response']
         assert control.reason is not None
         assert ('provider refusal' if refusal else 'unexpected output') in control.reason
+
+
+@pytest.mark.parametrize('mode', MODES)
+@pytest.mark.parametrize('missing_step', [False, True])
+def test_MI_039_MI_040_two_corrections_keep_the_full_comparison(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, missing_step: bool
+) -> None:
+    goal = ('Use only the two manuals. Compare "Paper" and "Ink" for beginners. '
+            'Explain the square crop and PNG export steps, differences and gaps.\n'
+            'Do not sign in, upload or download files.')
+    paper = 'Paper manual. Choose Crop, Square, Apply. Choose Save, then PNG.'
+    ink = 'Ink manual. Set Crop to 1:1 and confirm.'
+    if not missing_step:
+        ink += ' Choose File, Export, then PNG.'
+    manuals = {'https://paper.example/help': paper, 'https://ink.example/help': ink}
+    visits = [{'action': 'navigate', 'args': {'url': url}} for url in manuals]
+    tasks = [{'id': 'compare', 'content': 'Paper uses a preset. Ink uses a ratio.', 'status': 'completed'}]
+    overview = 'Both editors can crop.'
+    caveat = 'I did not test either editor.'
+    answer = ('Paper uses a preset. Select Crop, Square, Apply, then Save and PNG. '
+              'Ink uses a numeric ratio. Set Crop to 1:1 and confirm. ')
+    answer += ('Ink PNG export steps are unknown. ' if missing_step else 'Choose File, Export, then PNG. ') + caveat
+    decision = ({'verdict': 'partial', 'gap': 'PNG export', 'blocker': 'unavailable'} if missing_step else
+                {'verdict': 'complete', 'support': [{'id': 1, 'quote': paper}, {'id': 2, 'quote': ink}]})
+    replies = iter([
+        *visits, ('todo_list', {'todos': tasks}), overview,
+        json.dumps({'verdict': 'continue', 'gap': 'square crop', 'lead': 'verify_result'}),
+        caveat, json.dumps({'verdict': 'continue', 'gap': 'PNG export', 'lead': 'inspect_control'}),
+        answer, json.dumps(decision),
+    ])
+    reporting = importlib.import_module('plugins.signal-scout.reporting')
+    with reporting.MissionReports(goal, settings(interval_seconds=900), Console()) as reports, native_research(
+            tmp_path, monkeypatch, lambda *_: next(replies), mode=mode, reports=reports,
+            browser_result=lambda action: observed(manuals[action['args']['url']])) as (
+                research, _, wires, _, _, control):
+        result = research.resolve(goal)
+        assert isinstance(control.browser, FakeSession)
+        assert control.browser.requests == visits
+        reviews = [wire for wire in wires if not wire.get('tools')]
+        cases = [review_case(wire, mode) for wire in reviews]
+        assert [case['draft'] for case in cases] == [overview, caveat, answer]
+        for case in cases:
+            assert case['goal'] == goal and case['tasks']['todos'] == tasks
+            assert [row['observed'] for row in case['evidence']] == [paper, ink]
+        first, second = cases[-1]['feedback']
+        assert cases[1]['feedback'] == [first]
+        assert 'square crop' in first and 'PNG export' in second
+        drafts = [wire for wire in wires if wire.get('tools')][-3:]
+        for previous, current, advice in zip(drafts, drafts[1:], (first, second)):
+            prior = content(previous, mode)
+            assert content(current, mode)[:len(prior)] == prior
+            assert current['tools'] == wires[0]['tools']
+            latest = latest_user(current, mode)
+            assert json.dumps(goal) in latest and advice in latest
+            assert 'Keep supported findings, steps' in latest
+        assert first not in latest_user(drafts[-1], mode)
+        for wire in reviews:
+            policy = ' '.join(instructions(wire).split())
+            assert 'instructions alone does not authorize performing' in policy
+        assert result['completed'] is (not missing_step)
+        response = result['final_response']
+        assert response is not None
+        if missing_step:
+            assert result['scout_incomplete'] and 'Unverified draft.' in response and answer in response
+        else:
+            assert response == answer
+        assert reports.finish('incomplete' if missing_step else 'completed', control.reason or '', response)
+    report = json.loads((reports.directory / 'report.json').read_text())
+    assert report['findings'] == response
+    assert report['dashboard']['completion_review'] == {
+        'decisions': ['continue', 'continue', decision['verdict']], 'extra_rounds': 2, 'limit': 2}
+
+
+@pytest.mark.parametrize('shortfall', [False, True])
+def test_MI_039_MI_040_correct_source_count_without_new_visits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shortfall: bool
+) -> None:
+    goal = 'Use only these pages to explain dew. Check two independent educational sites.'
+    pages = {
+        'https://search.example/dew': 'Search results for dew. College guide. Weather school.',
+        'https://college.example/dew': 'Cold grass cools the air near it. Water vapor condenses into dew.',
+        'https://weather.example/dew': ('Reprinted from the College guide.' if shortfall else
+                                        'Weather school. Water vapor forms drops on cold grass.'),
+    }
+    visits = [{'action': 'navigate', 'args': {'url': url}} for url in pages]
+    draft = 'Dew forms when water vapor condenses on cold grass.'
+    count = ('I verified one independent site, one short of two.' if shortfall else
+             'I verified two independent sites.')
+    gap = 'two independent educational sites'
+    verdict = ({'verdict': 'partial', 'gap': gap, 'blocker': 'unavailable'} if shortfall else
+               {'verdict': 'complete', 'support': [{'id': 2, 'quote': 'Water vapor condenses into dew.'},
+                                                   {'id': 3, 'quote': 'Water vapor forms drops on cold grass.'}]})
+    notes = [{'id': 'dew', 'content': 'College reports condensation on grass.'},
+             {'id': 'drops', 'content': pages['https://weather.example/dew']}]
+    tasks = [{**note, 'status': 'completed'} for note in notes]
+    replies = iter([*visits, ('todo_list', {'todos': tasks}), draft,
+                    json.dumps({'verdict': 'continue', 'gap': gap, 'lead': 'correct_draft'}),
+                    draft + ' ' + count, json.dumps(verdict)])
+
+    def visit(action: JsonObject) -> JsonObject:
+        url = action['args']['url']
+        result = observed(pages[url])
+        result['data']['observation'] = {'url': url, 'state': 'ready'}
+        return result
+
+    mode = 'codex_responses'
+    with native_research(tmp_path, monkeypatch, lambda *_: next(replies), mode=mode, browser_result=visit) as (
+            research, _, wires, _, _, control):
+        result = research.resolve(goal)
+        assert isinstance(control.browser, FakeSession)
+        assert control.browser.requests == visits
+        first, last = [review_case(wire, mode) for wire in wires if not wire.get('tools')]
+        assert first['goal'] == last['goal'] == goal
+        assert first['draft'] == draft and last['draft'] == draft + ' ' + count
+        assert first['tasks']['todos'] == last['tasks']['todos'] == tasks
+        assert first['evidence'] == last['evidence']
+        assert [row['host'] for row in first['evidence']] == ['search.example', 'college.example', 'weather.example']
+        for wire in (wires[-3], wires[-1]):
+            policy = ' '.join(instructions(wire).split())
+            assert 'report the verified count and any shortfall' in policy
+        advice, = last['feedback']
+        latest = latest_user(wires[-2], mode)
+        assert gap in advice and advice in latest and json.dumps(goal) in latest
+        assert 'using the observed facts without another visit' in latest
+        assert result['completed'] is (not shortfall)
+        assert result['final_response'] is not None and count in result['final_response']
+
+
+def test_MI_040_approval_preserves_unchanged_draft_after_correction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    visit = navigate('schedule')
+    correction = json.dumps({'verdict': 'continue', 'gap': 'opening day', 'lead': 'correct_draft'})
+    replies = iter([visit, ANSWER, correction, ANSWER, approve(1, 1)])
+    mode = 'codex_responses'
+    with native_research(tmp_path, monkeypatch, lambda *_: next(replies), mode=mode,
+                         browser_result=lambda _: observed(ANSWER)) as (research, _, wires, _, _, control):
+        result = research.resolve(GOAL)
+        first, last = [review_case(wire, mode) for wire in wires if not wire.get('tools')]
+        assert first['draft'] == last['draft'] == ANSWER
+        assert first['evidence'] == last['evidence'] and first['tasks'] == last['tasks']
+        assert isinstance(control.browser, FakeSession)
+        assert control.browser.requests == [visit]
+        assert result['completed'] is True
+        assert result['final_response'] == ANSWER
 
 
 @pytest.mark.parametrize('mode', MODES)

@@ -112,6 +112,18 @@ If a review contains invalid JSON, invalid fields or unsupported evidence, Scout
 
 Review is a judgment about the available evidence. The separate [Improve Scout workflow](../../.agents/skills/improve-scout/SKILL.md) evaluates benchmark criteria independently.
 
+## Private mission timeline
+
+Scout writes `events.jsonl` beside [the saved mission report](../../docker/signal-scout/README.md#mission-reports). Each foreground run gets a new private directory. For a controlled launch, Scout uses the mission ID supplied by the controller and confirms ownership over the private control connection. If the directory already exists, Scout leaves it untouched. Ordinary Discord messages never include the timeline.
+
+Each line records one event. Use `seq` to read events in order and `elapsed_ms` for time since reporting began. A queued goal takes effect only at `goal_applied`. Task revisions keep the status of each task even if the live board skips an update. The IDs identify items within one mission. An active task alone cannot explain why Scout chose an action.
+
+Match `tool_start`, `action` and `tool_result` by `call_id`. An acknowledgment means the browser acknowledged commands. Check the following observation for evidence of a change. A timeout can leave the effect unknown. Match `observation_id` to the IDs on each `dispatch` to see which observations and images Scout included or replayed. An image can be captured and then omitted on retry.
+
+Match each `response` by `request_id` and `attempt`. Token counts come from the provider usage summary. Missing counts remain unknown. Completion reviews have their own round number. The timeline records whether each decision applied, the suggested next step, and available supporting observation IDs. An unresolved goal excerpt uses a character offset and length in the active goal.
+
+The timeline stores fixed labels, numbers, flags, and lists of local IDs. It omits goals, task text, URLs, typed input, page content, pixels, and model conversations. Each list holds up to 256 IDs. `omitted` marks shortened lists. The file has an 8 MiB limit. Treat a sequence gap, a nonzero `dropped` count, or a missing final `end` as a partial record. Scout can still save and send its ordinary report if the timeline fails.
+
 ## Current proof and open work
 
 BT_003 manual live status smoke passed on 2026-09-10 after separate operator login, with two API calls and one verified status result/explanation. [Sanitized receipt](../../stuff/bootstrap-live-verification.json) remains manual `otherCoverage`. Required automatic live-test layer remains uncovered.

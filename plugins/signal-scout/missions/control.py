@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 class ControlEvent(TypedDict, total=False):
     hello: str
+    report_ready: str
     phase: str
     applied: int
     rejected: int

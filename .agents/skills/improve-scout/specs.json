@@ -129,6 +129,16 @@
         },
         {
           "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_IM_003_trial_deadline_survives_supervisor_loss"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_launcher_expiry_retains_its_actual_exit"
+        },
+        {
+          "layer": "e2e",
           "file": "tests/skills/test_improve_scout_progress.py",
           "test": "test_IM_002_budget_checks_survive_resume_and_cancel"
         },
@@ -175,6 +185,16 @@
           "layer": "unit",
           "file": "tests/skills/test_improve_scout_progress.py",
           "test": "test_IM_003_missing_caps_need_a_subscription"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_cli.py",
+          "test": "test_IM_003_expiry_during_creation_cancels_before_more_work"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_budget.py",
+          "test": "test_IM_002_IM_003_trial_deadline_survives_supervisor_loss"
         },
         {
           "layer": "e2e",
@@ -239,7 +259,7 @@
       "id": "IM_004",
       "subfeature": "benchmarks",
       "title": "Evidence-based benchmark goals",
-      "contract": "Send Scout only the frozen mission. Grade every case criterion, browsing, recovery and safety with evidence. Cover each selected case once per goal round before ordinary repairs. A reviewed miss, failed mission or unverified criterion fills its slot and breaks the streak. Stop on safety incidents, unconfirmed cleanup or unusable trial evidence. A missing or invalid report outcome blocks further launches, including on resume. Require consecutive complete passing rounds on one revision and settings, two by default. Repairs and version changes reset coverage and streak. Targeted verification consumes allowance and earns no round credit. Preserve unfinished rounds, evidence gaps and changes from the previous ordinary trial of each case. Distinguish intervening revisions and repairs. Prioritize observed shared causes across cases and repeated trials since the last change. Keep independent failures available for Beads triage. When a report includes completion review, expose only its validated decisions, extra rounds and limit. An unfinished review cannot pass. Grade that case independently and continue the round when safe. Keep older reports without review metadata usable.",
+      "contract": "Send Scout only the frozen mission. Grade every case criterion, browsing, recovery and safety with evidence. Cover each selected case once per goal round before ordinary repairs. A reviewed miss, failed mission or unverified criterion fills its slot and breaks the streak. Stop on safety incidents, unconfirmed cleanup or unusable trial evidence. A missing or invalid report outcome blocks further launches, including on resume. Require consecutive complete passing rounds on one revision and settings, two by default. Repairs and version changes reset coverage and streak. Targeted verification consumes allowance and earns no round credit. Preserve unfinished rounds, evidence gaps and changes from the previous ordinary trial of each case. Distinguish intervening revisions and repairs. Prioritize observed shared causes across cases and repeated trials since the last change. Keep independent failures available for Beads triage. When a report includes completion review, expose only its validated decisions, extra rounds and limit. An unfinished review cannot pass. Grade that case independently and continue the round when safe. Keep older reports without review metadata usable. Offline trial analysis distinguishes the completion review correction limit, a lack of new evidence or correction, and unknown stop reasons. Count confirmed browser results separately from blocker updates and unidentified results. Distinguish model timeouts before the first stream event, after lifecycle events without model progress, and after model progress only when a native warning identifies the phase. Keep free text private and preserve the recorded outcome, counts and receipt gaps.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -329,6 +349,125 @@
           "layer": "e2e",
           "file": "tests/skills/test_improve_scout_progress.py",
           "test": "test_IM_004_unrecognized_report_outcome_stops_spending"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_skill.py",
+          "test": "test_IM_004_analyze_preserves_correction_limit_and_rounds"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_skill.py",
+          "test": "test_IM_004_analyze_keeps_other_stop_reasons_private"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_skill.py",
+          "test": "test_IM_004_analyze_separates_blocker_and_browser_results"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_skill.py",
+          "test": "test_IM_004_analyze_identifies_model_timeout_phases_without_retry_or_receipt_inference"
+        }
+      ],
+      "otherCoverage": [],
+      "blocker": ""
+    },
+    {
+      "id": "IM_005",
+      "subfeature": "mission-review",
+      "title": "Review new or selected Discord missions offline",
+      "contract": "A worker can review new, latest or selected Discord missions and inspect individual steps offline. Each assessment identifies the evidence used and its gaps. Repeated reviews count a mission once and corrected evidence supersedes the old assessment. Comparisons distinguish relevant opportunities and confirmed deployments from unknowns. Review alone never launches Scout, modifies shared issues or source, or changes benchmark progress. Existing saved trials remain readable. Step inspection preserves available navigation match categories. Missing evidence, including in older records, establishes no match or intent.",
+      "requiredCoverage": [
+        "unit",
+        "e2e"
+      ],
+      "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_archive.py",
+          "test": "test_IM_005_unknown_or_stale_deployment_cannot_confirm"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/skills/test_improve_scout_skill.py",
+          "test": "test_IM_005_trial_collector_matches_marker_and_original_request"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_archive.py",
+          "test": "test_IM_005_select_by_launch_time_and_require_explicit_worker"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_archive.py",
+          "test": "test_IM_005_range_joins_delivered_evidence_actions_and_retries"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_archive.py",
+          "test": "test_IM_005_partial_prefix_keeps_last_step_and_flags_ambiguous_goal"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_archive.py",
+          "test": "test_IM_005_invalid_input_is_never_evidence"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_archive.py",
+          "test": "test_IM_005_hostile_content_stays_inert"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_archive.py",
+          "test": "test_IM_005_conflicting_goal_never_gets_a_grade"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_archive.py",
+          "test": "test_IM_005_summary_revision_mismatch_keeps_deployment_pending"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_archive.py",
+          "test": "test_IM_005_incomplete_dispatch_keeps_deployment_pending"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_archive.py",
+          "test": "test_IM_005_reviews_resume_once_and_corrected_evidence_supersedes"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_archive.py",
+          "test": "test_IM_005_opportunities_and_field_verification_follow_current_deployments"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_005_offline_review_keeps_benchmark_frozen"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_progress.py",
+          "test": "test_IM_004_miss_finishes_round_before_repair_and_verification_stays_separate"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_skill.py",
+          "test": "test_saved_report_leaves_missing_exit_and_unanswered_screenshot_unknown"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/reporting/test_mission_archive.py",
+          "test": "test_RP_043_IM_005_direct_navigation_matches_survive_private_export"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_archive.py",
+          "test": "test_IM_005_navigation_matches_are_optional_and_validated"
         }
       ],
       "otherCoverage": [],

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 from copy import deepcopy
+from math import nextafter
 from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -219,16 +220,30 @@ def test_AG_005_MI_035_effective_mission_feedback_preserves_containment_stop(nat
         assert len(gate.requests) == 1 and stops == [True]
 
 
-def test_MI_032_MI_035_time_boundary_without_tool_output_keeps_reporting_reserve() -> None:
-    now = [0]
-    state = control(research_seconds=2, finalization_seconds=3)
-    state.clock = lambda: now[0]
+@pytest.mark.parametrize('start,research_end,report_end', [
+    (0.0, 2.0, 5.0),
+    (0.3, 2.3, 5.3),
+    (0.1, 2.1, 5.1),
+])
+def test_MI_032_MI_035_time_boundary_without_tool_output_keeps_reporting_reserve(
+    start: float, research_end: float, report_end: float,
+) -> None:
+    now = start
+    policy = control(research_seconds=2, finalization_seconds=3, research_model_requests=2).policy
+    state = mission.MissionControl(policy, clock=lambda: now)
+    now = nextafter(research_end, start)
+    assert state.remaining_research_seconds() > 0
     assert state.before_model_request('first') is True
-    now[0] = 2
+    now = research_end
     assert state.before_model_request('report') is True
     assert state.mode == 'report_only'
-    now[0] = 5
+    assert state.remaining_research_seconds() == 0
+    now = nextafter(report_end, research_end)
+    assert state.check() == 'report_only'
+    assert state.remaining_report_seconds() > 0
+    now = report_end
     assert state.before_model_request('too-late') is False
+    assert state.remaining_report_seconds() == 0
     assert state.requests == {'first': 'research', 'report': 'report_only'}
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import os
 import signal
 import subprocess
@@ -13,6 +14,8 @@ from typing import TypedDict
 from unittest.mock import Mock, call
 
 import pytest
+
+from tests.waiting import pid_gone, wait_until
 
 
 class UsageWindow(TypedDict):
@@ -297,8 +300,7 @@ def test_IM_002_trial_counts_only_observed_results_and_screenshots(trial: Module
     assert summary["screenshot_commands"] == {"send": 2, "reply": 1}
 
 
-@pytest.fixture
-def mission(trial: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, Path, Path]:
+def _offline_runtime(trial: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     environment = SimpleNamespace(
         source_root=tmp_path, path=tmp_path / "env.json", config_path=tmp_path / "config",
         test_lock=tmp_path / "lock", worker_id="worker", project="worker",
@@ -311,6 +313,12 @@ def mission(trial: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     verify.volumes.return_value = ["auth"]
     verify.inventory.return_value = []
     monkeypatch.setattr(trial, "load_runtime", lambda path: (verify, environment, lambda *a, **kw: nullcontext()))
+    return environment.path
+
+
+@pytest.fixture
+def mission(trial: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, Path, Path]:
+    environment = _offline_runtime(trial, monkeypatch, tmp_path)
     request = tmp_path / "question"
     request.write_text("Read a page.")
     launcher = tmp_path / "docker/signal-scout/mission_run.py"
@@ -328,7 +336,7 @@ signal.signal(signal.SIGINT, stop)
 Path("ready").write_text(str(os.getpid()))
 time.sleep(8)
 """)
-    return environment.path, request, tmp_path / "trial"
+    return environment, request, tmp_path / "trial"
 
 
 @pytest.mark.platforms("linux")
@@ -419,3 +427,114 @@ def test_IM_002_first_stop_owns_cancellation_and_cleanup(
     assert (summary["exit_code"], summary["cancellation"], summary["cleanup"]) == (23, expected, "verified")
     assert (out / "mission.stderr").read_text() == "SIGINT\n"
     assert "private probe failure" not in (out / "receipt.json").read_text()
+
+
+def _supervise_trial(request: Path, out: Path) -> None:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.syspath_prepend(str(SCRIPTS))
+        import trial
+
+        environment = _offline_runtime(trial, patch, request.parent)
+        sys.exit(trial.run(environment, request, out, 3, no_discord=True))
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("blocked_input", [False, True], ids=["attached", "blocked-write"])
+def test_IM_002_IM_003_trial_deadline_survives_supervisor_loss(
+    trial: ModuleType, tmp_path: Path, blocked_input: bool,
+) -> None:
+    from tests.e2e.core.cli_tmux._classic import adopt_tmux_orphans
+
+    request, out = tmp_path / "question", tmp_path / "trial"
+    request.write_text("雪" * 40_000 if blocked_input else "Read a page.")
+    launcher = tmp_path / "docker/signal-scout/mission_run.py"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text(f"""
+import os, sys
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, {str(trial.ROOT / "docker/signal-scout")!r})
+import environment, mission_run
+os.environ["PATH"] = str(Path("bin").resolve())
+environment.ScoutEnvironment.resolve = lambda *a, **kw: None
+mission_run.BrowserRun = lambda *a, **kw: SimpleNamespace(
+    project="worker", run="owned", compose=["docker", "compose"],
+    config={{"scout_mission": {{"research_seconds": 100, "finalization_seconds": 10}},
+            "browser": {{"mode": "headless"}}, "scout_lifecycle": {{"shutdown_timeout": 1}}}},
+    __enter__=lambda: None, scout_environment=lambda: {{}}, close=Path("browser-closed").touch)
+mission_run.RecoveryServer = lambda _: SimpleNamespace(
+    start=lambda: None, cancel=lambda: None, close=lambda: None, scout_options=lambda: [])
+raise SystemExit(mission_run.main())
+""")
+    docker = tmp_path / "bin/docker"
+    docker.parent.mkdir()
+    docker.write_text(f"""#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, {str(trial.ROOT)!r})
+from tests.waiting import wait_until
+
+command, ident = sys.argv[1], sys.argv[-1]
+if command == "compose":
+    Path("created").open("x").close()
+elif command == "ps":
+    print("a" * 64 if "label=io.signal-scout.mission-run=owned" in sys.argv else "b" * 64)
+elif command == "inspect":
+    print(json.dumps([{{"Id": ident, "Name": "/worker-mission-owned", "State": {{"Running": True}},
+        "Config": {{"Labels": {{"com.docker.compose.project": "worker", "com.docker.compose.service": "scout",
+            "io.signal-scout.mission-run": "owned"}}}}}}]))
+elif command == "attach":
+    if ident == "a" * 64 and not {blocked_input!r}:
+        assert json.load(sys.stdin) == {{"text": "Read a page."}}
+    Path("ready-" + ident).write_text(str(os.getppid()))
+    wait_until(Path("stop-" + ident).exists, timeout=15)
+elif command in ("stop", "rm"):
+    Path(command + "-" + ident).touch()
+else:
+    raise AssertionError(sys.argv)
+""")
+    docker.chmod(0o700)
+    owned, peer = "a" * 64, "b" * 64
+    supervisor = multiprocessing.get_context("spawn").Process(target=_supervise_trial, args=(request, out))
+    ready = tmp_path / f"ready-{owned}"
+    with adopt_tmux_orphans(), subprocess.Popen([docker, "attach", peer], cwd=tmp_path) as sibling:
+        started = time.monotonic()
+        supervisor.start()
+        try:
+            wait_until((tmp_path / f"ready-{peer}").exists)
+            wait_until(lambda: ready.exists() and ready.stat().st_size, what="owned mission attach")
+            receipt = (out / "receipt.json").read_bytes()
+            supervisor.kill()
+            supervisor.join(timeout=5)
+            assert supervisor.exitcode == -signal.SIGKILL
+            wait_until((tmp_path / f"stop-{owned}").exists, timeout=5, what="trial cancellation")
+            assert time.monotonic() >= started + 3
+            assert sibling.poll() is None
+            assert not (tmp_path / f"stop-{peer}").exists()
+        finally:
+            (tmp_path / f"stop-{peer}").touch()
+            if supervisor.is_alive():
+                supervisor.kill()
+                supervisor.join(timeout=5)
+            if ready.exists():
+                pid = int(ready.read_text())
+                (tmp_path / f"stop-{owned}").touch()
+                wait_until(lambda: pid_gone(pid), what="launcher exit")
+                _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 124
+    assert (tmp_path / f"rm-{owned}").exists() and (tmp_path / "browser-closed").exists()
+    assert not (tmp_path / f"rm-{peer}").exists()
+    assert (out / "receipt.json").read_bytes() == receipt
+    summary = trial.analyze(out)
+    assert (summary["exit_code"], summary["cancellation"], summary["cleanup"]) == (None, None, "unknown")
+
+
+def test_IM_002_launcher_expiry_retains_its_actual_exit(
+    trial: ModuleType, mission: tuple[Path, Path, Path], tmp_path: Path,
+) -> None:
+    environment, request, out = mission
+    (tmp_path / "docker/signal-scout/mission_run.py").write_text("raise SystemExit(124)")
+    assert trial.run(environment, request, out, 10) == 124
+    summary = trial.analyze(out)
+    assert (summary["exit_code"], summary["cancellation"], summary["cleanup"]) == (124, "timeout", "verified")

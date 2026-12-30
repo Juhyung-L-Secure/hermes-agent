@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 import importlib
 import json
+import math
 from pathlib import Path
 import re
 import signal
@@ -15,6 +16,7 @@ import time
 from typing import IO, TYPE_CHECKING, NotRequired, TypedDict, cast
 
 from browser_run import BrowserRun, COMPOSE as COMPOSE, CONFIG as CONFIG, DOCKER_COMMAND_TIMEOUT, ROOT, checked
+from mission_archive import LauncherResult
 from repair_server import RecoveryServer
 
 if TYPE_CHECKING:
@@ -37,6 +39,7 @@ class _DiscordConfig(TypedDict):
 class _MissionPayload(TypedDict):
     text: str
     control: NotRequired[str]
+    mission_id: NotRequired[str]
     discord: NotRequired[dict[str, str | float]]
 
 
@@ -57,6 +60,7 @@ class DiscordSettings:
 class ControlSocket:
     directory: Path
     nonce: str
+    mission_id: str | None = None
 
 
 def discord_settings(env_path: Path, config_path: Path) -> DiscordSettings | None:
@@ -94,8 +98,18 @@ def cleanup_signals() -> Generator[None, None, None]:
             signal.signal(sig, handler)
 
 
+class _TrialExpired(TimeoutError):
+    pass
+
+
+def _check_trial(deadline: float | None) -> None:
+    if deadline is not None and time.monotonic() >= deadline:
+        raise _TrialExpired
+
+
 @contextmanager
-def defer_creation_cancellation() -> Generator[None, None, None]:
+def defer_creation_cancellation(trial_deadline: float | None = None) -> Generator[None, None, None]:
+    _check_trial(trial_deadline)
     pending = []
     previous = {sig: signal.signal(sig, lambda *_: pending.append(True)) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
@@ -105,6 +119,7 @@ def defer_creation_cancellation() -> Generator[None, None, None]:
             signal.signal(sig, handler)
         if pending:
             raise KeyboardInterrupt
+    _check_trial(trial_deadline)
 
 
 class MissionRun:
@@ -139,17 +154,43 @@ class MissionRun:
             raise RuntimeError("Mission ownership verification failed.")
         return info
 
-    def run(self, *, discord: DiscordSettings | None = None, control: ControlSocket | None = None) -> int:
+    def _attach(self, identifier: str, payload: _MissionPayload, deadline: float, trial_deadline: float | None) -> int:
+        data = json.dumps(payload)
+        _check_trial(trial_deadline)
+        self.child = subprocess.Popen(["docker", "attach", "--sig-proxy=false", identifier],
+            stdin=subprocess.PIPE, text=True, start_new_session=True)
+        stream = cast(IO[str], self.child.stdin)
+        if trial_deadline is None:
+            stream.write(data)
+            stream.close()
+            return self.child.wait(timeout=max(0, deadline - time.monotonic()))
+        with stream:
+            _check_trial(trial_deadline)
+            try:
+                self.child.communicate(input=data, timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                if deadline == trial_deadline:
+                    raise _TrialExpired from None
+                raise
+        return self.child.returncode
+
+    def run(
+        self, *, discord: DiscordSettings | None = None, control: ControlSocket | None = None,
+        trial_deadline: float | None = None,
+    ) -> int:
         code = 1
+        launched = None
         started = time.monotonic()
         try:
             print("Scout starting browser.", file=sys.stderr, flush=True)
-            with defer_creation_cancellation():
+            with defer_creation_cancellation(trial_deadline):
                 self.browser.__enter__()
             policy = self.browser.config["scout_mission"]
             deadline = started + policy["research_seconds"] + policy["finalization_seconds"]
+            if trial_deadline is not None:
+                deadline = min(deadline, trial_deadline)
             print("Scout browser ready (" + self.browser.config["browser"]["mode"] + ").", file=sys.stderr, flush=True)
-            with defer_creation_cancellation():
+            with defer_creation_cancellation(trial_deadline):
                 self.recovery = RecoveryServer(self.browser)
                 self.recovery.start()
             environment = [part for key, value in self.browser.scout_environment().items()
@@ -161,27 +202,28 @@ class MissionRun:
             command.extend(["--entrypoint", "python", "scout", "-m", "plugins.signal-scout.missions"])
             if self.verbose:
                 command.append("--verbose")
-            with defer_creation_cancellation():
+            with defer_creation_cancellation(trial_deadline):
                 checked(command)
             info = self._scout()
             if info is None or not info["State"]["Running"]:
                 raise RuntimeError("Scout mission startup failed.")
+            launched = info
             payload: _MissionPayload = {"text": self.request.text}
             if control is not None:
                 payload["control"] = control.nonce
+                if control.mission_id:
+                    payload["mission_id"] = control.mission_id
             if discord is not None:
                 destination = discord.destination(deadline)
                 if destination is not None:
                     payload["discord"] = asdict(destination)
-            self.child = subprocess.Popen(["docker", "attach", "--sig-proxy=false", info["Id"]],
-                stdin=subprocess.PIPE, text=True, start_new_session=True)
-            stream = cast(IO[str], self.child.stdin)
-            stream.write(json.dumps(payload))
-            stream.close()
-            attached = self.child.wait(timeout=max(0, deadline - time.monotonic()))
+            attached = self._attach(info["Id"], payload, deadline, trial_deadline)
             info = self._scout()
             code = 0 if (attached == 0 and info is not None and not info["State"]["Running"]
                          and info["State"]["ExitCode"] == 0) else 1
+        except _TrialExpired:
+            print("Scout trial deadline reached.", file=sys.stderr, flush=True)
+            code = 124
         except subprocess.TimeoutExpired:
             print("Partial research report\n\nResearch incomplete. Absolute mission deadline reached.", flush=True)
             code = 1
@@ -195,10 +237,15 @@ class MissionRun:
             with cleanup_signals():
                 try:
                     self.close()
+                    cleanup = "succeeded"
                 except Exception:
                     print("Scout cleanup failed; inspect owned resources before another run.", file=sys.stderr, flush=True)
-                    code = 130 if code == 130 else 1
-        print("Scout mission " + ({0: "completed", 130: "cancelled"}.get(code, "failed")) + ".",
+                    if code not in (124, 130):
+                        code = 1
+                    cleanup = "failed"
+                if control and control.mission_id:
+                    LauncherResult.save(control.directory, self.browser, launched, cleanup)
+        print("Scout mission " + ({0: "completed", 124: "timed out", 130: "cancelled"}.get(code, "failed")) + ".",
               file=sys.stderr, flush=True)
         return code
 
@@ -252,8 +299,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--compose-file", action="append", help="Explicit operator Compose file; repeat in merge order.")
     parser.add_argument("--environment", type=Path, help="Prepared Scout environment; conflicts with explicit Compose/config flags.")
     parser.add_argument("--config", default=None, help="Operator settings captured for this run.")
+    parser.add_argument("--trial-deadline", type=float, help=argparse.SUPPRESS)
     parser.add_argument("request", help="Nonempty research request.")
     args = parser.parse_args(argv)
+    if args.trial_deadline is not None:
+        if not math.isfinite(args.trial_deadline) or args.trial_deadline <= 0:
+            parser.error("--trial-deadline must be finite and positive.")
+        if time.monotonic() >= args.trial_deadline:
+            return 124
     if args.environment and (args.compose_file or args.config):
         parser.error("--environment cannot combine with --compose-file or --config.")
     from environment import ScoutEnvironment
@@ -274,6 +327,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                                        Path.home() / ".config/signal-scout/config.yaml")
         mission = MissionRun(request, verbose=args.verbose, compose_files=args.compose_file,
                              config_path=args.config, environment=environment)
+        if args.trial_deadline is not None:
+            return mission.run(discord=discord, trial_deadline=args.trial_deadline)
         return mission.run(discord=discord) if discord is not None else mission.run()
     except KeyboardInterrupt:
         return 130

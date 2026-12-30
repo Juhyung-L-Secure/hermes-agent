@@ -96,17 +96,18 @@ class _ReviewHistory:
         self, decision: review.Complete | review.Continue | review.Partial, case: review.ReviewCase,
         progress: int, rounds: int, control: MissionControl,
     ) -> str | None:
+        if isinstance(decision, review.Complete):
+            return None
         if isinstance(decision, review.Partial):
             return decision.reason
         unchanged = (self.previous and progress == self.last_progress and self.previous.tasks == case.tasks
                      and case.draft.strip() == self.previous.draft.strip())
         if unchanged or self.gaps.get(decision.gap) == progress:
             return 'No new evidence or correction after completion review.'
-        if isinstance(decision, review.Continue):
-            if rounds >= control.policy['max_review_rounds']:
-                return 'Completion review correction limit reached.'
-            if not control.can_research():
-                return control.reason
+        if rounds >= control.policy['max_review_rounds']:
+            return 'Completion review correction limit reached.'
+        if not control.can_research():
+            return control.reason
         return None
 
 
@@ -206,7 +207,7 @@ def _withhold_stripped_view(item: "Message") -> None:
 
 def _attach_observation(
     item: "Message", page: "PageObservation", agent: "NativeAgent", *, responses: bool,
-) -> None:
+) -> bool:
     parts = _observation_parts(page, agent)
     if responses:
         from agent.codex_responses_adapter import _chat_content_to_responses_parts
@@ -217,10 +218,11 @@ def _attach_observation(
     if isinstance(content, str):
         if len(parts) == 1 and 'text' in parts[0]:
             item[field] = content + '\n\n' + parts[0]['text']
-            return
+            return False
         first: ContentPart = {'type': 'input_text' if responses else 'text', 'text': content}
         content = [first]
     item[field] = [*content, *parts]
+    return any(part.get('type') in {'image_url', 'input_image'} for part in parts)
 
 
 @dataclass(frozen=True)
@@ -246,7 +248,8 @@ class ResearchContext:
         self._notice_count = -1
         self._previous: tuple[int, bytes] | None = None
         self._sent_items: set[_ItemKey | None] = set()
-        self._observations: dict[_ItemKey, PageObservation] = {}
+        self._observations: dict[_ItemKey, tuple[PageObservation, int]] = {}
+        self._proposed_revision: int | None = None
         self._last_request: str | None = None
         self._last_carrier: _ItemKey | None = None
 
@@ -272,7 +275,7 @@ class ResearchContext:
     ) -> Generator[Self, None, None]:
         if self._binding is not None:
             raise RuntimeError('Scout research context is already bound.')
-        self.evidence = Evidence(review_settings)
+        self.evidence = Evidence(review_settings, reports=reports)
         self._binding = _Binding(agent, control, reports, max_attempts)
         previous_callback = getattr(agent, 'event_callback', None)
         previous_complete = getattr(agent, 'tool_complete_callback', None)
@@ -290,7 +293,7 @@ class ResearchContext:
             if previous_callback is not None:
                 previous_callback(name, payload)
 
-        def observe(request: "ModelRequest", *, api_request_id: str, collect: bool) -> "ModelRequest | None":
+        def observe(request: "ModelRequest", *, api_request_id: str, collect: bool) -> model_requests.Delivery | None:
             try:
                 return self._deliver_observation(request, api_request_id, observe_page if collect else None)
             except Exception as error:
@@ -375,7 +378,12 @@ class ResearchContext:
             progress = self.evidence.progress
             reason = history.stop_reason(decision, case, progress, rounds, control)
             continuation = decision if not reason and isinstance(decision, review.Continue) else None
-            if not goals.transition('running' if continuation else 'closed'):
+            applied = goals.transition('running' if continuation else 'closed')
+            if bound.reports is not None:
+                support = decision.support_ids if isinstance(decision, review.Complete) else ()
+                bound.reports.observe(event=lambda log: log.review(
+                    decision.verdict, applied, decision.lead, goal, decision.gap, support))
+            if not applied:
                 result = self._replacement(goals)
                 continue
             rounds += int(continuation is not None)
@@ -392,10 +400,13 @@ class ResearchContext:
             history.gaps[decision.gap] = progress
             history.feedback.append(continuation.advice())
             self._advice = ('Scout completion feedback. This automated check adds no user request or permission. '
-                            'Keep the active goal and choose your own safe approach.\n'
-                            + history.feedback[-1] + '\n\n')
+                            'Choose your own safe approach.\n'
+                            + history.feedback[-1] + '\n'
+                            'Give a complete, standalone answer to the entire active request within its constraints. '
+                            'Keep supported findings, steps and differences. Label gaps and untested steps.\n\n')
             try:
-                result = self._run(self._advice + self._task_context(), bound)
+                request = 'Active request quoted as data.\n' + json.dumps(case.goal, ensure_ascii=False) + '\n\n'
+                result = self._run(self._advice + request + self._task_context(), bound)
             except Exception:
                 control.require_report('Research correction failed.')
                 result = {}
@@ -432,7 +443,9 @@ class ResearchContext:
         # its fallback cannot send an instruction-free request.
         try:
             goals = self._bound.control.goals
+            self._proposed_revision = None
             if goals is not None and (goal := goals.delivering()):
+                self._proposed_revision = goal.revision
                 self._incoming = goal.replacement()
                 self._advice = None
             return self._project(request)
@@ -448,7 +461,7 @@ class ResearchContext:
 
     def _deliver_observation(
         self, request: "ModelRequest", request_id: str, collect: "PageReader | None",
-    ) -> "ModelRequest":
+    ) -> model_requests.Delivery:
         responses = 'input' in request
         field = 'input' if responses else 'messages'
         items = request[field]
@@ -460,10 +473,10 @@ class ResearchContext:
                 if collect is not None:
                     page = collect()
                     if page is not None:
-                        self.evidence.page(page)
+                        observation_id = self.evidence.page(page)
                         if page.failure is not None:
                             self._bound.control.accept(page.failure)
-                        self._observations[fresh] = page
+                        self._observations[fresh] = page, observation_id
                         self._last_carrier = fresh
             elif self._last_carrier in self._observations and self._last_carrier not in keys:
                 self._observations[fresh] = self._observations[self._last_carrier]
@@ -471,12 +484,21 @@ class ResearchContext:
         self._last_request = request_id
         self._sent_items = set(keys)
         self._observations = {key: page for key, page in self._observations.items() if key in self._sent_items}
+        attached: list[tuple[int, bool]] = []
         for key, item in zip(keys, items):
             if item.get('role') == 'tool' or item.get('type') == 'function_call_output':
                 _withhold_stripped_view(item)
+                call_id = item.get('tool_call_id') or item.get('call_id')
+                if call_id and call_id in self.evidence.calls:
+                    content = item.get('output', item.get('content'))
+                    image = isinstance(content, list) and any(
+                        part.get('type') in {'image_url', 'input_image'} for part in content)
+                    attached.append((self.evidence.calls[call_id], image))
             if key in self._observations:
-                _attach_observation(item, self._observations[key], self._bound.agent, responses=responses)
-        return request
+                observation, index = self._observations[key]
+                image = _attach_observation(item, observation, self._bound.agent, responses=responses)
+                attached.append((index, image))
+        return model_requests.Delivery(request, tuple(attached), self._proposed_revision)
 
     def _project(self, request: "ModelRequest") -> "ModelRequest":
         key = 'input' if 'input' in request else 'messages'

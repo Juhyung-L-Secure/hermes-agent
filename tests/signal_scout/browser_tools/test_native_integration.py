@@ -204,6 +204,50 @@ def run_research(plan, *, draft, quote, todos=()):
 '''
 
 
+def test_RP_043_native_direct_navigation_matches_previous_links(fixture_web: WebFixture) -> None:
+    stack, _, _, _ = fixture_web
+    stack.browser_probe(LIVE_RESEARCH + r'''
+from hermes_constants import get_hermes_home
+missions = get_hermes_home() / 'signal-scout' / 'missions'
+existing = set(missions.glob('*/events.jsonl'))
+linked = 'http://public.test/navigation/always/link-observation'
+unlinked = 'http://public.test/cli-mission'
+routes = (url, linked, unlinked)
+trees = []
+native_command = g._CDP.command
+
+def command(cdp, method, *args, **kwargs):
+    reply = native_command(cdp, method, *args, **kwargs)
+    if method == 'Accessibility.getFullAXTree':
+        trees.append([prop['value']['value'] for node in reply['nodes']
+                      if node.get('role', {}).get('value') == 'link'
+                      for prop in node.get('properties', []) if prop['name'] == 'url'])
+    return reply
+
+def plan(index, request):
+    if index > 1:
+        result = model_result(wire_tool_replies(request)[-1])
+        assert result['status'] == 'success' and result['data']['observation']['url'] == routes[index - 2]
+        if index == 2:
+            assert 'Follow observed link' in result['data']['snapshot']
+            assert linked not in json.dumps(result)
+    if index > len(routes):
+        return response()
+    return response([tool({'action': 'navigate', 'args': {'url': routes[index - 1]}}, call_id=f'visit-{index}')])
+
+with patch.object(g._CDP, 'command', command):
+    _, requests = run_research(plan, draft='Offline fixture complete.', quote='Controlled research source')
+assert len(requests) == 4 and len(trees) == 3, trees
+assert linked in trees[0] and all(unlinked not in tree for tree in trees), trees
+path, = set(missions.glob('*/events.jsonl')) - existing
+events = path.read_text()
+assert 'public.test' not in events
+rows = [json.loads(line) for line in events.splitlines()]
+matches = [row.get('navigation_match') for row in rows if row['kind'] == 'action']
+assert matches == ['unknown', 'observed_link', 'unknown'], matches
+''', timeout=150)
+
+
 def test_BR_008_BR_009_native_research_delivers_live_chrome_observations(fixture_web: WebFixture) -> None:
     """A live control can be clicked between document snapshots.
 

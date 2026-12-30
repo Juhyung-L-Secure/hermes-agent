@@ -126,18 +126,21 @@ def _post_call(
     *, tool_name: str, status: str, tool_call_id: str = '', session_id: str = '',
     turn_id: str = '', api_request_id: str = '', **_: object,
 ) -> None:
-    if tool_name != 'browser_scout' or status not in {'timeout', 'cancelled'}:
+    if tool_name != 'browser_scout' or status not in {'timeout', 'cancelled', 'blocked'}:
         return
     key = (session_id, turn_id, api_request_id, tool_call_id)
     abandoned: list[tuple[BrowserSession, int]] = []
     with _binding_lock:
+        reports = _binding.evidence.reports if _binding and _binding.evidence else None
         for invocation in _invocations:
-            if invocation.key == key and is_thread_interrupted(invocation.parent_tid):
+            if status != 'blocked' and invocation.key == key and is_thread_interrupted(invocation.parent_tid):
                 invocation.revoked = True
                 if invocation.binding is not None:
                     abandoned.append((invocation.binding.session, invocation.parent_tid))
     for session, parent_tid in abandoned:
         session.abandon(parent_tid, status)
+    if reports is not None:
+        reports.interrupted(session_id, tool_call_id, status)
 
 
 
@@ -202,6 +205,7 @@ def _unavailable(status: "BrowserStatus", reason: str, *, started: bool = False)
 
 
 def _format_result(result: "BrowserResult", action: str | None) -> "str | MultimodalResult":
+    result["data"].pop("link_fingerprints", None)
     if action != "screenshot" or result["status"] != "success":
         return json.dumps(result, ensure_ascii=False, allow_nan=False)
     screenshot = result["data"]["screenshot"]
@@ -258,8 +262,13 @@ def _handle(args: object, **_context: object) -> "str | MultimodalResult":
     result = binding.session.request(args, call_id=call_id,
         on_terminal=lambda authority: _stop(binding, sequence, invocation, authority))
     with _binding_lock:
-        if not binding.active or binding.sequence != sequence or invocation is not None and invocation.revoked:
-            return _unavailable('incomplete', 'Browser request authority revoked.', started=result['execution_started'])
+        revoked = not binding.active or binding.sequence != sequence or invocation is not None and invocation.revoked
+    action = args.get('action') if isinstance(args, dict) else None
+    name = action if isinstance(action, str) and action in ACTION_FIELDS else 'unknown'
+    if revoked:
+        if binding.evidence is not None and binding.evidence.reports is not None:
+            binding.evidence.reports.observe(event=lambda log: log.action(call_id, name, {}, result, None))
+        return _unavailable('incomplete', 'Browser request authority revoked.', started=result['execution_started'])
     if result["data"].get("error", {}).get("kind") == "request_format":
         result = {
             **result,
@@ -269,9 +278,7 @@ def _handle(args: object, **_context: object) -> "str | MultimodalResult":
     if binding.control is not None:
         result = binding.control.accept(result)
     target = result.pop('review_target', {})
-    action = args.get('action') if isinstance(args, dict) else None
     if binding.evidence is not None:
-        name = action if isinstance(action, str) and action in ACTION_FIELDS else 'unknown'
         binding.evidence.action(call_id, name, target, result)
     if result["status"] == "fatal":
         _stop(binding, sequence, invocation)

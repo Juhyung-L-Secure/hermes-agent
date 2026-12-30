@@ -1,5 +1,6 @@
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -13,8 +14,8 @@ from websockets.sync.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 
 from . import cdp_types
-from .facts import Intent, command_intent
-from ._errors import RequestRevoked
+from .facts import EffectFacts, Intent, command_intent
+from ._errors import BrowserFailure, RequestRevoked
 
 
 if TYPE_CHECKING:
@@ -76,6 +77,8 @@ class _Page:
     snapshot: str
     url: str
     ready_state: str
+    link_fingerprints: tuple[bytes, ...] = field(default=(), kw_only=True, repr=False)
+    interrupted: EffectFacts | None = field(default=None, kw_only=True, repr=False)
 
 
 @dataclass(frozen=True)
@@ -85,6 +88,23 @@ class _ObservedEffect:
     page: _Page | _PageState
     timeout: float
     elapsed: float
+
+
+@dataclass
+class _FrameReads:
+    session: str
+    detached: set[str] = field(default_factory=set)
+    interrupted: EffectFacts | None = None
+
+    def check_session(self, authority: "RequestAuthority", session: str | None = None) -> None:
+        if self.session in self.detached:
+            authority.check()
+            raise BrowserFailure("Required browser root is unavailable.")
+        if session in self.detached:
+            authority.check()
+            if self.interrupted is None:
+                self.interrupted = authority.facts()
+            raise _SessionDetached()
 
 
 @dataclass
@@ -109,6 +129,27 @@ class _Observation:
     navigation: bool = True
     same_document: bool = False
     acknowledged: float | None = None
+
+    def navigation_reply(self, session: str | None, params: Mapping[str, object] | None,
+                         result: cdp_types.CommandResult) -> None:
+        frame = result.get("frameId")
+        if (session != self.session or "exceptionDetails" in result
+                or not isinstance(frame, str) or not frame
+                or "loaderId" in result and (not isinstance(result["loaderId"], str) or not result["loaderId"])
+                or "errorText" in result and (not isinstance(result["errorText"], str) or not result["errorText"])
+                or "isDownload" in result and type(result["isDownload"]) is not bool
+                or result.get("isDownload") and "errorText" not in result):
+            raise ValueError("Invalid browser navigation result.")
+        self.frame = frame
+        if result.get("errorText"):
+            self.native = (_NavigationOutcome.DOWNLOAD_DENIED if result.get("isDownload") is True
+                and result["errorText"] == "net::ERR_ABORTED" else _NavigationOutcome.LOADING_ERROR)
+        elif "loaderId" not in result:
+            self.native = _NavigationOutcome.SAME_DOCUMENT
+            self.requested_url = cast(Mapping[str, str], params)["url"]
+        else:
+            self.expected = result["loaderId"]
+            self.ready = {key: stamp for key, stamp in self.ready.items() if key == (frame, self.expected)}
 
     def event(self, response: cdp_types._Packet) -> None:
         if not self.sent or response.get("sessionId") != self.session:
@@ -220,6 +261,13 @@ class _ProtocolError(Exception):
         super().__init__("Browser inspection protocol failed.")
 
 
+class _SessionDetached(_ProtocolError):
+    def __init__(self) -> None:
+        self.frame_unavailable = True
+        self.stale = self.no_hit = self.tab_creation_failed = False
+        Exception.__init__(self, "Browser frame session detached.")
+
+
 @dataclass
 class _Connection:
     socket: ClientConnection
@@ -243,6 +291,8 @@ class _Connection:
 
 
 class _CDP:
+    frame_reads: _FrameReads | None = None
+
     @overload
     def __init__(self, endpoint: str, timeout: float, observation_timeout: float,
                  interaction_observation_timeout: float, authority: "RequestAuthority | None" = None,
@@ -315,14 +365,23 @@ class _CDP:
         connection = self.owned
         sessions = connection.sessions
         if method in {'Target.detachedFromTarget', 'Target.targetDestroyed', 'Inspector.detached'}:
-            detached = values.get('sessionId', response.get('sessionId'))
-            for target, session in tuple(sessions.items()):
-                if target == values.get('targetId') or session == detached:
-                    del sessions[target]
-                    connection.observers.discard(session)
-                    connection.dialogs.discard(session)
-                    if self.authority is not None:
-                        self.authority.renderer_issues.pop(target, None)
+            if method == 'Target.targetDestroyed':
+                target_id = values.get('targetId')
+                detached = sessions.get(target_id) if isinstance(target_id, str) else None
+            elif method == 'Inspector.detached':
+                detached = response.get('sessionId')
+            else:
+                detached = values.get('sessionId')
+            if isinstance(detached, str) and detached:
+                if self.frame_reads is not None:
+                    self.frame_reads.detached.add(detached)
+                connection.observers.discard(detached)
+                connection.dialogs.discard(detached)
+                for target, session in tuple(sessions.items()):
+                    if session == detached:
+                        del sessions[target]
+                        if self.authority is not None:
+                            self.authority.renderer_issues.pop(target, None)
         elif (method in {'Inspector.targetCrashed', 'Target.targetCrashed'} and self.authority is not None
               and self.authority.primary_effects is None):
             for target, session in sessions.items():
@@ -397,9 +456,13 @@ class _CDP:
             authority = getattr(self, '_local_authority', None)
             if authority is None:
                 authority = self._local_authority = RequestAuthority('direct-cdp')
-        ticket = authority.admit(command_id, method, command_intent(method, params or {}) if intent is None else intent)
+        intent = command_intent(method, params or {}) if intent is None else intent
+        ticket = authority.admit(command_id, method, intent)
+        read = self.frame_reads if intent is Intent.READ and authority.action_acknowledged else None
         try:
             authority.check()
+            if read is not None:
+                read.check_session(authority, session)
             self._log(logging.INFO, "Browser command send id=%s method=%s session=%s", command_id, method, session)
             self.connection.send(json.dumps(message))
             authority.record(ticket, sent=True)
@@ -410,6 +473,8 @@ class _CDP:
                 if response.get("id") != command_id:
                     if "id" in response:
                         self._log(logging.INFO, "Browser late response id=%s waiting_id=%s", response["id"], command_id)
+                    elif read is not None:
+                        read.check_session(authority, session)
                     continue
                 response_received = True
                 authority.record(ticket, response_received=True)
@@ -433,28 +498,10 @@ class _CDP:
                         self.timeout, int((time.monotonic() - began) * 1000), response_received, wait_state,
                         details.get("text"), exception.get("description"), exception.get("className"))
                 if effect and method == "Page.navigate":
-                    frame = result.get("frameId")
-                    if (session != observation.session or "exceptionDetails" in result
-                            or not isinstance(frame, str) or not frame
-                            or "loaderId" in result and (not isinstance(result["loaderId"], str) or not result["loaderId"])
-                            or "errorText" in result and (not isinstance(result["errorText"], str) or not result["errorText"])
-                            or "isDownload" in result and type(result["isDownload"]) is not bool
-                            or result.get("isDownload") and "errorText" not in result):
-                        raise ValueError("Invalid browser navigation result.")
-                    observation.frame = frame
-                    if result.get("errorText"):
-                        observation.native = (_NavigationOutcome.DOWNLOAD_DENIED if result.get("isDownload") is True
-                            and result["errorText"] == "net::ERR_ABORTED" else _NavigationOutcome.LOADING_ERROR)
-                        if observation.native is _NavigationOutcome.LOADING_ERROR:
-                            self._log(logging.ERROR, "Browser navigation failed id=%s method=%s session=%s error_text=%s",
-                                command_id, method, session, result["errorText"])
-                    elif "loaderId" not in result:
-                        observation.native = _NavigationOutcome.SAME_DOCUMENT
-                        observation.requested_url = cast(Mapping[str, str], params)["url"]
-                    else:
-                        observation.expected = result["loaderId"]
-                        observation.ready = {key: stamp for key, stamp in observation.ready.items()
-                                             if key == (frame, observation.expected)}
+                    observation.navigation_reply(session, params, result)
+                    if result.get("errorText") and observation.native is _NavigationOutcome.LOADING_ERROR:
+                        self._log(logging.ERROR, "Browser navigation failed id=%s method=%s session=%s error_text=%s",
+                            command_id, method, session, result["errorText"])
                 replied = time.monotonic()
                 if effect:
                     observation.replies.add(command_id)
@@ -479,6 +526,14 @@ class _CDP:
                 command_id, method, session, self.timeout, int((time.monotonic() - began) * 1000),
                 response_received, wait_state, protocol_code, protocol_message, exc_info=True)
             raise
+
+    @contextmanager
+    def observe_frames(self, session: str) -> Generator[_FrameReads, None, None]:
+        self.frame_reads = reads = _FrameReads(session)
+        try:
+            yield reads
+        finally:
+            self.frame_reads = None
 
     def confirmed_document(self, key: _DocumentKey) -> bool:
         observation = self._observation
@@ -509,6 +564,7 @@ class _CDP:
                 raise ValueError("Browser effect acknowledgment unavailable.")
             authority = authority or self.authority or self._local_authority
             authority.action_acknowledged = True
+            self.frame_reads = reads = _FrameReads(observation.session)
             began = cast(float, observation.acknowledged)
             deadline = began + self.observation_timeout
             observation.deadline = deadline
@@ -529,6 +585,7 @@ class _CDP:
                         break
                 try:
                     self._receive(deadline if observation.navigation else short_deadline)
+                    reads.check_session(authority)
                 except TimeoutError:
                     document_timeout = observation.navigation
                     break
@@ -551,6 +608,7 @@ class _CDP:
             self.owned.reusable = False
             raise
         finally:
+            self.frame_reads = None
             self._observation = None
 
     def abort(self) -> None:

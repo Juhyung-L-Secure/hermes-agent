@@ -16,6 +16,7 @@ import httpx
 import pytest
 import yaml
 
+from tests.signal_scout.reporting.test_reports import Console, settings as report_settings, timeline
 from tests.signal_scout.support.model import FakeSession
 
 if TYPE_CHECKING:
@@ -49,7 +50,8 @@ def native_research(
 ) -> Generator[ResearchRun, None, None]:
     config = yaml.safe_load((Path(__file__).resolve().parents[3] / 'docker/signal-scout/config.yaml').read_text())
     config['model']['context_length'] = 64000
-    config['model']['provider'] = 'openai-codex' if mode == 'codex_responses' else 'openrouter'
+    provider = 'openai-codex' if mode == 'codex_responses' else 'openrouter'
+    config['model']['provider'] = provider
     config.setdefault('auxiliary', {}).setdefault('title_generation', {})['model_upgrade_enabled'] = False
     if vision:
         config['model']['supports_vision'] = True
@@ -73,9 +75,7 @@ def native_research(
         body = json.loads(request.content)
         wires.append(deepcopy(body))
         call = plan(len(wires), body)
-        name = 'browser_scout'
-        if isinstance(call, tuple):
-            name, call = call
+        name, call = call if isinstance(call, tuple) else ('browser_scout', call)
         if isinstance(call, httpx.Response):
             call.request = request
             return call
@@ -153,7 +153,6 @@ def native_research(
                 monkeypatch.setattr(db.messages, 'compact', fail_write)
             else:
                 monkeypatch.setattr(db.lineage, 'publish_compression_child', fail_write)
-        provider = 'openai-codex' if mode == 'codex_responses' else 'openrouter'
         agent = runner.research_agent(api_key='e30.eyJleHAiOjQxMDI0NDQ4MDB9.offline',
             base_url='https://chatgpt.com/backend-api/codex' if mode == 'codex_responses' else 'https://openrouter.ai/api/v1',
             provider=provider, requested_provider=provider, api_mode=mode, model='gpt-5.6-luna',
@@ -370,6 +369,7 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(
 def test_BR_008_BR_009_native_wire_after_todo_replays_batch_and_admits_fresh_input(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
+    """RP_043"""
     from session_rules.turns import _EMPTY_TOOL_RESPONSE_NUDGE
 
     PageObservation = importlib.import_module(
@@ -400,7 +400,9 @@ def test_BR_008_BR_009_native_wire_after_todo_replays_batch_and_admits_fresh_inp
             return 'Native observation received.'
         return 'New page change received.'
 
-    with native_research(tmp_path, monkeypatch, plan, mode=mode, observe_page=observe, vision=True) as (
+    reporting = importlib.import_module('plugins.signal-scout.reporting')
+    with reporting.MissionReports('Research rice cultivation.', report_settings(), Console()) as reports, \
+         native_research(tmp_path, monkeypatch, plan, mode=mode, observe_page=observe, vision=True, reports=reports) as (
             research, _agent, wires, _events, _summaries, control):
         result = research.turn('Research rice cultivation.')
         assert result['completed'] is True and result['final_response'] == 'Native observation received.'
@@ -415,6 +417,7 @@ def test_BR_008_BR_009_native_wire_after_todo_replays_batch_and_admits_fresh_inp
         assert _EMPTY_TOOL_RESPONSE_NUDGE not in json.dumps(result['messages'])
         followup = 'Check for new rice sources.'
         following = research.turn(followup)
+        assert reports.finish('completed', answer=following['final_response'])
     assert following['completed'] is True and following['final_response'] == 'New page change received.'
     assert len(wires) == 5 + failed_sends and len(control.requests) == 5
     assert reads == [None, original, fresh]
@@ -449,6 +452,32 @@ def test_BR_008_BR_009_native_wire_after_todo_replays_batch_and_admits_fresh_inp
     last = content(wires[-1], mode)[-1]
     assert last['role'] == 'user' and followup in json.dumps(last)
     assert 'New source ready' in json.dumps(last)
+    events = timeline(reports.directory)
+    assert [(row['changes'], row['image_captured']) for row in events if row['kind'] == 'observation'] == [
+        (3, True), (1, False)]
+    dispatches = [row for row in events if row['kind'] == 'dispatch']
+    failed, retry = dispatches[2:4]
+    assert failed['request_id'] == retry['request_id'] and (failed['attempt'], retry['attempt']) == (1, 2)
+    assert failed['observation_ids'] == retry['replay_ids'] == retry['image_ids'] == [1]
+    assert dispatches[-1]['observation_ids'] == [1, 2] and dispatches[-1]['image_ids'] == [1]
+    assert 'New source ready' not in json.dumps(events) and image not in json.dumps(events)
+
+
+def test_RP_043_reporting_without_page_reader_keeps_admitted_research_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reporting = importlib.import_module('plugins.signal-scout.reporting')
+    goal = 'Research rice cultivation.'
+    with reporting.MissionReports(goal, report_settings(), Console()) as reports, \
+         native_research(tmp_path, monkeypatch, lambda *_: 'Rice research complete.', reports=reports) as (
+            research, _agent, wires, _events, _summaries, control):
+        expired = control.started + control.policy['research_seconds'] + 1
+        control.clock = lambda: expired if control.requests else control.started
+        result = research.turn(goal)
+        assert reports.finish('completed', answer=result['final_response'])
+    assert len(wires) == 1 and result['final_response'] == 'Rice research complete.'
+    assert list(control.requests.values()) == ['research']
+    assert [row['phase'] for row in timeline(reports.directory) if row['kind'] == 'dispatch'] == ['research']
 
 
 @pytest.mark.parametrize('mode', ['codex_responses', 'chat_completions'])
@@ -460,6 +489,7 @@ def test_BR_008_BR_009_native_wire_after_todo_replays_batch_and_admits_fresh_inp
 def test_AG_011_stripped_screenshot_retry_withholds_view(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, status: int, error: str
 ) -> None:
+    """RP_043"""
     image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jKkkAAAAASUVORK5CYII='
     viewport = {'view': '@v0123456789abcdef', 'width': 1, 'height': 1}
 
@@ -475,10 +505,13 @@ def test_AG_011_stripped_screenshot_retry_withholds_view(
             return httpx.Response(status, json={'error': {'message': error, 'type': 'invalid_request_error'}})
         return 'Recovered without an image.'
 
-    with native_research(tmp_path, monkeypatch, plan, mode=mode, vision=True,
+    reporting = importlib.import_module('plugins.signal-scout.reporting')
+    with reporting.MissionReports('Inspect the drawing.', report_settings(), Console()) as reports, \
+         native_research(tmp_path, monkeypatch, plan, mode=mode, vision=True, reports=reports,
                          browser_result=screenshot, observe_page=lambda: None) as (
             research, _agent, wires, _events, _summaries, _control):
         result = research.turn('Inspect the drawing.')
+        assert reports.finish('completed', answer=result['final_response'])
     assert result['completed'] and result['final_response'] == 'Recovered without an image.'
     initial, attempt, retry = (content(wire, mode) for wire in wires)
     assert retry[:len(initial)] == attempt[:len(initial)] == initial
@@ -491,6 +524,10 @@ def test_AG_011_stripped_screenshot_retry_withholds_view(
     if isinstance(text, list):
         text = text[0]['text']
     assert text == parts[0]['text'].replace(', "viewport": ' + json.dumps(viewport), '')
+    events = timeline(reports.directory)
+    assert [(row['observation_ids'], row['image_ids']) for row in events if row['kind'] == 'dispatch'] == [
+        ([], []), ([1], [1]), ([1], [])]
+    assert image not in json.dumps(events) and viewport['view'] not in json.dumps(events)
 
 
 def test_codex_incomplete_provider_items_preserve_pending_page_changes_until_tool_result(

@@ -123,10 +123,10 @@ class RequestAuthority:
         with self.gate:
             return self.sealed.effects if self.sealed is not None else (self.primary_effects or self.facts())
 
-    def failure(self, kind: str) -> EffectFacts:
+    def failure(self, kind: str, *, effects: EffectFacts | None = None) -> EffectFacts:
         with self.gate:
             if self.primary_effects is None:
-                self.primary_kind, self.primary_effects = kind, self.facts()
+                self.primary_kind, self.primary_effects = kind, effects or self.facts()
             return self.primary_effects
 
     def note(self, kind: str) -> None:

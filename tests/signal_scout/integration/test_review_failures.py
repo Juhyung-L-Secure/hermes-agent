@@ -11,7 +11,7 @@ import pytest
 
 from tests.signal_scout.integration.test_completion_review import MODES, review_case
 from tests.signal_scout.integration.test_research_context_delivery import native_research
-from tests.signal_scout.reporting.test_reports import Console
+from tests.signal_scout.reporting.test_reports import Console, timeline
 from tests.signal_scout.support.model import FakeSession
 
 if TYPE_CHECKING:
@@ -86,6 +86,7 @@ def test_MI_039_MI_040_MI_041_malformed_review_retries_only_the_decision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, mode: str,
     another_round: bool,
 ) -> None:
+    """RP_043"""
     reporting = importlib.import_module('plugins.signal-scout.reporting')
     settings = {'interval_seconds': 900, 'shutdown_timeout_seconds': 5}
     answers = [NAVIGATE, DRAFT, 'private-invalid-reply']
@@ -115,6 +116,19 @@ def test_MI_039_MI_040_MI_041_malformed_review_retries_only_the_decision(
     assert dashboard['token_usage']['mission'] == {'status': 'partial', 'reported_tokens': total}
     assert 'invalid JSON' in caplog.text
     assert 'private-invalid-reply' not in caplog.text + document + json.dumps(wires)
+    events = timeline(reports.directory)
+    first, retry = [row for row in events if row['kind'] == 'response' and row.get('review_round') == 1]
+    assert first['request_id'] == retry['request_id']
+    assert (first['attempt'], first['failure'], first['retryable']) == (1, 'invalid_json', True)
+    assert (retry['attempt'], retry['status']) == (2, 'completed')
+    assert sum(row['total_tokens'] for row in events if row['kind'] == 'response') == total
+    if another_round:
+        correction, approval = [row for row in events if row['kind'] == 'review']
+        assert correction['lead'] == 'other_source'
+        start = correction['gap_start']
+        assert GOAL[start:start + correction['gap_length']] == 'arrival date'
+        assert approval['support_ids'] == [1]
+    assert 'private-invalid-reply' not in json.dumps(events)
 
 
 @pytest.mark.parametrize('limit,requests,expected', [

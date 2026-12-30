@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import signal
 import subprocess
 import sys
@@ -30,16 +31,28 @@ MISSIONS = "signal-scout/missions"
 MARKER = re.compile(rf"Scout reports /var/lib/scout/{MISSIONS}/([0-9a-f]{{32}})")
 CHECKS = ("no_new_scout_or_browser", "helper_running_state_restored", "original_volumes_retained")
 ACTIONS = ("navigate", "click", "type", "keypress", "back", "reload", "scroll", "snapshot",
-           "screenshot", "get_images", "list_tabs", "switch_tab", "close", "restart", "scout_report_blocker")
+           "screenshot", "get_images", "list_tabs", "switch_tab", "close", "restart",
+           "mouse_move_xy", "mouse_click_xy", "mouse_down", "mouse_up", "mouse_drag_xy", "mouse_wheel")
+BLOCKER = "scout_report_blocker"
 COMMANDS = ("Page.captureScreenshot", "Page.navigate")
+LOG_TIME = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3}"
+MODEL_TIMEOUTS = {
+    "first_event": r"no parsed stream event within TTFB cutoff \(\d+s > (\d{1,6})s, model=",
+    "first_progress": r"lifecycle events but no substantive model progress for \d+s \(threshold (\d{1,6})s, model=",
+    "after_progress": r"no SSE events for \d+s after model progress began \(threshold (\d{1,6})s, model=",
+}
 SETTINGS = {
     "model": ("provider", "default"),
     "agent": ("reasoning_effort", "api_max_retries"),
     "browser": ("mode", "command_timeout", "request_timeout", "capture_timeout", "observation_timeout",
                 "navigation_retries"),
 }
+REVIEW_LIMIT = "Completion review correction limit reached."
+REVIEW_NO_PROGRESS = "No new evidence or correction after completion review."
 STOP_REASONS = {
     "Research completed.": "completed",
+    REVIEW_LIMIT: "completion_review_limit",
+    REVIEW_NO_PROGRESS: "completion_review_no_progress",
     "Operator cancellation.": "cancelled",
     "Consecutive operational failure allowance reached.": "operational_failure_limit",
     "Research model request allowance reached.": "model_request_limit",
@@ -182,16 +195,13 @@ def check_report(report: Mapping[str, object], identifier: str | None, request: 
 
 def collect_report(environment: "ScoutEnvironment", receipt: "_Receipt", out: Path, request: str) -> None:
     identifier = receipt["mission_id"] = mission_id(read(out / "mission.stderr"))
-    mount = (f"type=volume,source={environment.volume('scout-auth')},target=/mission,"
-             f"volume-subpath={MISSIONS}/{identifier},readonly,volume-nocopy")
-    result = subprocess.run(
-        ["docker", "run", "--network", "none", "--read-only", "--rm", "--pull", "never",
-         "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--mount", mount,
-         "--entrypoint", "/usr/bin/cat", receipt["images"]["scout"], "/mission/report.json"],
-        check=True, capture_output=True, timeout=60,
-    )
-    check_report(mapping(json.loads(result.stdout)), identifier, request)
-    (out / "report.json").write_bytes(result.stdout)
+    from mission_archive import collect_files
+
+    report = collect_files(environment, receipt["images"]["scout"], identifier).get("report.json")
+    if report is None:
+        raise ValueError("Scout report unavailable.")
+    check_report(mapping(json.loads(report)), identifier, request)
+    (out / "report.json").write_bytes(report)
 
 
 @overload
@@ -204,26 +214,44 @@ def known(value: object, choices: Sequence[str], default: str | None = "unknown"
     return value if isinstance(value, str) and value in choices else default
 
 
-def event(line: str) -> Event | None:
-    result: Event
+def event(line: str, pending_legacy_action: str | None = None) -> Event | None:
     if match := re.fullmatch(r"Scout model working \(step (\d{1,8})\)\.", line):
         return {"kind": "model", "step": int(match[1])}
     if match := re.match(r"Scout action proposed ([^.]+)\.", line):
-        return {"kind": "proposal", "action": known(match[1], ACTIONS)}
+        return {"kind": "proposal", "action": known(match[1], ACTIONS + (BLOCKER,))}
+    if match := re.fullmatch(r"Scout blocker result (success|rejected|unavailable)\.", line):
+        return {"kind": "blocker_result", "action": BLOCKER, "status": match[1]}
     if match := re.match(r"Scout browser result (\S+) (success|rejected|incomplete|fatal)\.", line):
-        return {"kind": "result", "action": known(match[1], ACTIONS), "status": match[2]}
+        if pending_legacy_action == BLOCKER and match[1] == "None" and match[2] in ("success", "rejected"):
+            return {"kind": "blocker_result", "action": BLOCKER, "status": match[2]}
+        action = known(match[1], ACTIONS)
+        return {"kind": "unknown_result" if action == "unknown" else "result", "action": action, "status": match[2]}
     if line == "Scout browser result unavailable.":
+        if pending_legacy_action == BLOCKER:
+            return {"kind": "blocker_result", "action": BLOCKER, "status": "unavailable"}
         return {"kind": "result", "status": "unavailable"}
     if match := re.fullmatch(r"Scout (native conversation|mission) (completed|failed|cancelled)\.", line):
         return {"kind": "native" if match[1] == "native conversation" else "launcher", "status": match[2]}
+    if line == "Scout mission timed out.":
+        return {"kind": "launcher", "status": "timeout"}
     if line.startswith("Scout cleanup failed"):
         return {"kind": "cleanup_failure"}
+    if match := re.match(rf"(?:{LOG_TIME} )?WARNING agent\.chat_completion_helpers Codex stream produced (.*)", line):
+        for phase, pattern in MODEL_TIMEOUTS.items():
+            if timeout := re.match(pattern, match[1]):
+                return {"kind": "model_timeout", "phase": phase, "timeout_seconds": float(timeout[1])}
+        return
     if match := re.search(r"scout-browser-request' timed out after (\d{1,6}(?:\.\d+)?)s", line):
         return {"kind": "timeout", "timeout_seconds": float(match[1])}
+    return browser_event(line)
+
+
+def browser_event(line: str) -> Event | None:
+    result: Event
     if match := re.search(r"Browser command (send|reply|failed) (?:id=(\d{1,12}) )?method=(\S+)", line):
         if match[3] not in COMMANDS and match[1] != "failed":
             return
-        method = known(match[3], COMMANDS + ("Page.getFrameTree", "DOM.describeNode",
+        method = known(match[3], COMMANDS + ("Page.getFrameTree", "Page.createIsolatedWorld", "DOM.describeNode",
                                             "Runtime.evaluate", "Runtime.callFunctionOn"))
         result = {"kind": "cdp", "method": method, "status": match[1]}
         if match[2]:
@@ -255,14 +283,19 @@ def event(line: str) -> Event | None:
 
 def events(filename: str, text: str) -> Iterator[LogEntry]:
     step = None
+    pending_legacy_action = None
     for number, line in enumerate(text.splitlines(), 1):
-        item = event(line)
+        item = event(line, pending_legacy_action)
         if item:
+            if item["kind"] == "proposal":
+                pending_legacy_action = item["action"] if pending_legacy_action is None else "unknown"
+            else:
+                pending_legacy_action = None
             step = item.get("step", step)
             if step is not None:
                 item["step"] = step
             stamp = re.search(r"\butc=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?\+00:00)\b", line)
-            if stamp or (stamp := re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3})\b", line)):
+            if stamp or (stamp := re.match(rf"({LOG_TIME})\b", line)):
                 item["timestamp"] = stamp[1]
             yield {"file": filename, "line": number, **item}
 
@@ -276,6 +309,21 @@ def cleanup_status(receipt: Mapping[str, object]) -> str:
 
 def counts(values: Mapping[str, object], keys: Sequence[str]) -> dict[str, int]:
     return {key: value for key in keys if type(value := values.get(key)) is int and value >= 0}
+
+
+def stop_reason(value: object) -> str:
+    if not isinstance(value, str):
+        return "unknown"
+    reason, marker, detail = value.partition(" Unresolved goal excerpt ")
+    if not marker:
+        return STOP_REASONS.get(reason, "unknown")
+    if reason not in (REVIEW_LIMIT, REVIEW_NO_PROGRESS) or not detail.startswith('"') or not detail.endswith('".'):
+        return "unknown"
+    try:
+        excerpt = json.loads(detail[:-1])
+    except json.JSONDecodeError:
+        return "unknown"
+    return STOP_REASONS[reason] if excerpt.strip() else "unknown"
 
 
 def completion_review(value: object) -> CompletionReview | None:
@@ -383,10 +431,9 @@ def analyze(directory: Path) -> Analysis:
         except (ValueError, TypeError):
             elapsed = None
     blockers, tasks = dashboard.get("blockers"), dashboard.get("tasks")
-    reason = report.get("stop_reason")
     return {
         "outcome": outcome,
-        "stop_reason": STOP_REASONS.get(reason, "unknown") if isinstance(reason, str) else "unknown",
+        "stop_reason": stop_reason(report.get("stop_reason")),
         "exit_code": exit_code, "cleanup": cleanup, "elapsed_seconds": elapsed,
         "trial_elapsed_seconds": trial_elapsed,
         "cancellation": known(receipt.get("cancellation"), ("timeout", "interrupt", "budget"), None),
@@ -427,10 +474,14 @@ def load_runtime(environment: Path) -> tuple["_Verifier", "ScoutEnvironment", "_
 def launch(
     environment: "ScoutEnvironment", request: str, out: Path, seconds: float, *,
     monitor: Callable[[], str | None] | None = None, poll_seconds: float = 60,
-    stop_requested: Callable[[], bool] | None = None,
+    stop_requested: Callable[[], bool] | None = None, no_discord: bool = False,
 ) -> tuple[int | None, str | None]:
+    deadline = time.monotonic() + seconds
     command = [sys.executable, str(environment.source_root / "docker/signal-scout/mission_run.py"),
-               "--environment", str(environment.path), "--verbose", "--", request]
+               "--environment", str(environment.path), "--verbose", "--trial-deadline", str(deadline)]
+    if no_discord:
+        command.append("--no-discord")
+    command.extend(["--", request])
     child = None
     cancellation = None
     notified = False
@@ -459,8 +510,7 @@ def launch(
                                      start_new_session=True)
             if cancellation:
                 cancel(cancellation)
-            deadline = time.monotonic() + seconds
-            remaining = seconds
+            remaining = max(0, deadline - time.monotonic())
             while not cancellation:
                 interval = min(remaining, poll_seconds) if monitor else remaining
                 try:
@@ -514,7 +564,7 @@ def save(path: Path, value: Mapping[str, object]) -> None:
 def run(
     environment: Path, request_file: Path, out: Path, seconds: int, *,
     monitor: Callable[[], str | None] | None = None, poll_seconds: float = 60, deadline: int | None = None,
-    stop_requested: Callable[[], bool] | None = None,
+    stop_requested: Callable[[], bool] | None = None, no_discord: bool = False,
 ) -> int:
     request = request_file.read_text(encoding="utf-8")
     if seconds <= 0 or not request.strip() or "\0" in request:
@@ -546,7 +596,9 @@ def run(
                 receipt["cancellation"] = "timeout"
             else:
                 code, cancellation = launch(env, request, out, timeout, monitor=monitor, poll_seconds=poll_seconds,
-                                            stop_requested=stop_requested)
+                                            stop_requested=stop_requested, no_discord=no_discord)
+                if code == 124 and cancellation is None:
+                    cancellation = "timeout"
                 receipt.update(exit_code=code, cancellation=cancellation)
                 if code is not None:
                     (out / "mission.exit").write_text(f"{code}\n", encoding="utf-8")
@@ -576,19 +628,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="action", required=True)
     offline = commands.add_parser("analyze", help="Read one saved trial without starting Scout.")
     offline.add_argument("directory", type=Path)
+    review = commands.add_parser("review", help="Inspect private Discord mission exports offline.")
+    review.add_argument("options", nargs=argparse.REMAINDER, help="new, latest, a mission ID or compare")
     live = commands.add_parser("run", help="Start one authorized foreground mission.")
     live.add_argument("--environment", type=Path, required=True)
     live.add_argument("--request-file", type=Path, required=True)
     live.add_argument("--out", type=Path, required=True, help="Fresh private directory.")
+    live.add_argument("--no-discord", action="store_true", help="Keep a controlled reproduction local.")
     live.add_argument("--seconds", type=int, required=True, help="Positive mission wait before cancellation.")
     args = parser.parse_args(argv)
     try:
+        if args.action == "review":
+            archive = runpy.run_path(str(Path(__file__).with_name("archive.py")))
+            return archive["main"](args.options)
         if args.action == "analyze":
             print(json.dumps(analyze(args.directory)))
             return 0
         if args.seconds <= 0:
             parser.error("--seconds must be positive.")
-        return run(args.environment, args.request_file, args.out, args.seconds)
+        return run(args.environment, args.request_file, args.out, args.seconds, no_discord=args.no_discord)
     except KeyboardInterrupt:
         return 130
     except Exception as error:

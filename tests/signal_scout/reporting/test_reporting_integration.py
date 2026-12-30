@@ -129,7 +129,7 @@ def _run_cli(
 def test_RP_030_RP_033_RP_034_RP_035_RP_036_actual_cli_dashboard_and_two_retained_missions(
     cli_stack: CliStack, cli_images: Path, tmp_path: Path
 ) -> None:
-    """RP_037 RP_038 RP_039 RP_040"""
+    """RP_037 RP_038 RP_039 RP_040 RP_043"""
     stack, _command, _counts, _baseline = cli_stack
     config = yaml.safe_load(stack.browser_config_path.read_bytes())
     review_limit = 5
@@ -168,6 +168,23 @@ assert all(b'offline-discord-fixture' not in data and b'private fixture rejectio
     _assert_discord(posts[len(previous):], files, 'completed', result.stdout + result.stderr)
     final = json.loads(files['report.json'])
     assert final['outcome'] == 'completed' and final['goal'] == 'CLI fixture reporting'
+    steps = [json.loads(line) for line in files['events.jsonl'].splitlines()]
+    assert [row['seq'] for row in steps] == list(range(1, len(steps) + 1))
+    assert {row['mission_id'] for row in steps} == {first_id}
+    assert steps[-1]['kind'] == 'end' and steps[-1]['dropped'] == 0
+    assert not any(text in files['events.jsonl'] for text in (
+        'public.test', 'editor-login', 'Consult the archive.', 'Inspect source', 'Controlled rice findings.'))
+    dispatches = [step for step in steps if step['kind'] == 'dispatch']
+    assert [step['phase'] for step in dispatches] == ['research'] * 5 + ['review']
+    assert [step['task_revision'] for step in steps if step['kind'] == 'tasks'] == [1, 2]
+    navigate, = [row for row in steps if row['kind'] == 'action']
+    assert (navigate['action'], navigate['target'], navigate['status']) == ('navigate', 'host', 'success')
+    assert [row['kind'] for row in steps if row.get('call_id') == navigate['call_id']] == [
+        'tool_start', 'action', 'tool_result']
+    review, = [row for row in steps if row['kind'] == 'review']
+    assert review['support_ids'] == [navigate['observation_id']] and review['applied']
+    assert review['request_id'] == dispatches[-1]['request_id']
+    assert sum(row['total_tokens'] for row in steps if row['kind'] == 'response') == 84
     assert final['dashboard']['operational_health'] == {
         'state': 'Completed', 'model_calls': 6, 'technical_errors': 0, 'retries': 0}
     assert final['dashboard']['token_usage']['mission'] == {'reported_tokens': 84, 'status': 'reported'}
@@ -203,6 +220,8 @@ assert all(b'offline-discord-fixture' not in data and b'private fixture rejectio
     second_id = added.pop()
     second_files = saved[second_id]
     blocked = json.loads(second_files['report.json'])
+    rejected, = [row for row in map(json.loads, second_files['events.jsonl'].splitlines()) if row['kind'] == 'action']
+    assert rejected['status'] == 'rejected' and rejected['effect'] == 'not_started' and 'target' not in rejected
     assert blocked['outcome'] == 'incomplete'
     assert blocked['dashboard']['completion_review']['decisions'] == ['partial']
     assert 'Unverified draft.' in blocked['findings'] and 'Additional authorization required.' in blocked['stop_reason']

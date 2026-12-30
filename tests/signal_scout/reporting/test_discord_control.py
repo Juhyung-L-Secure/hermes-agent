@@ -10,6 +10,7 @@ import itertools
 import json
 from pathlib import Path
 import socket
+import threading
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, TypedDict, Unpack, cast
 from unittest.mock import Mock
@@ -35,6 +36,7 @@ from PIL import Image, ImageColor, ImageDraw
 
 import discord_control as bot
 import discord_session
+import mission_archive
 from tests.waiting import async_wait_until
 
 
@@ -178,7 +180,9 @@ class OfflineDiscord:
 
 
 @pytest_asyncio.fixture
-async def gateway(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OfflineDiscord]:
+async def gateway(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator[OfflineDiscord]:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+
     async def mission(owner: Controller, listener: socket.socket, control: ControlSocket) -> str:
         peer.reader, peer.writer = await asyncio.open_unix_connection(control.directory / "control.sock")
         peer.writer.write(json.dumps({"hello": control.nonce}).encode() + b'\n{"phase":"running"}\n')
@@ -186,7 +190,7 @@ async def gateway(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OfflineDisco
         return owner._terminal or "failed"
 
     monkeypatch.setattr(discord_session.Controller, "_serve", mission)
-    async with bot.ScoutClient(Mock(spec=bot.ScoutEnvironment), SETTINGS, 22) as client:
+    async with bot.ScoutClient(Mock(spec=bot.ScoutEnvironment, project="offline"), SETTINGS, 22) as client:
         peer = OfflineDiscord(monkeypatch, client)
         await client.setup_hook()
         await client.on_ready()
@@ -281,6 +285,86 @@ async def test_MI_042_MI_043_commands_and_forms_bind_to_their_own_mission(gatewa
     expired = discord.utils.time_snowflake(discord.utils.utcnow() - timedelta(seconds=4))
     gateway.dispatch(dict(original, id=str(expired)))
     assert "Cancelled" in await gateway.command("status")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("startup", [
+    mission_archive.Checkout("a" * 40, False),
+    mission_archive.Checkout("b" * 40, True),
+])
+async def test_RP_044_old_controller_cannot_confirm_a_new_checkout(
+    startup: mission_archive.Checkout, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(mission_archive.Checkout, "read", Mock(return_value=startup))
+    environment = bot.ScoutEnvironment.default()
+    owner = discord_session.Controller(environment, SETTINGS, lambda _: None)
+    monkeypatch.setattr(mission_archive.Checkout, "read", Mock(return_value=mission_archive.Checkout("b" * 40, False)))
+    assert owner.start("First", run="") == "Starting Scout."
+    await owner.close()
+    root = tmp_path / "signal-scout/mission-reviews" / environment.project
+    receipt = json.loads((root / owner.view.run / "receipt.json").read_bytes())
+    assert receipt["outcome"] == "cancelled"
+    assert receipt["host_revision"] is None and receipt["host_dirty"] is None
+
+
+@pytest.mark.asyncio
+async def test_RP_044_unwritable_storage_does_not_disable_commands(
+    gateway: OfflineDiscord, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (tmp_path / "signal-scout").symlink_to(outside)
+    assert await gateway.command("start", GOAL) == "Starting Scout."
+    await gateway.running()
+    assert "Running" in await gateway.command("status")
+    assert await gateway.command("stop") == "Stopping Scout."
+    gateway.send(phase="cancelled")
+    await async_wait_until(lambda: not gateway.client.controller.view.active)
+    assert "Cancelled" in await gateway.command("status")
+    assert "Scout review storage unavailable." in capsys.readouterr().err
+    assert not list(outside.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_RP_044_stalled_export_does_not_block_the_next_launch(
+    gateway: OfflineDiscord, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    collecting, release = threading.Event(), threading.Event()
+    result = mission_archive.LauncherResult("succeeded", "offline_scout-auth", {"scout": "sha256:" + "e" * 64})
+    monkeypatch.setattr(mission_archive.LauncherResult, "read", Mock(return_value=result))
+
+    def collect(*args: object, **kwargs: object) -> None:
+        collecting.set()
+        release.wait(timeout=10)
+        raise OSError("unavailable")
+
+    collector = Mock(side_effect=collect)
+    monkeypatch.setattr(mission_archive, "collect_files", collector)
+    owner = gateway.client.controller
+    assert await gateway.command("start", "First") == "Starting Scout."
+    await gateway.running()
+    first = owner.view.run
+    gateway.send(report_ready=first)
+    gateway.send(phase="completed")
+    try:
+        await async_wait_until(collecting.is_set)
+        assert "Completed" in await gateway.command("status")
+        assert gateway.writer is not None
+        gateway.writer.close()
+        assert await gateway.command("start", "Second") == "Starting Scout."
+        await async_wait_until(lambda: owner.view.phase == "running")
+        second = owner.view.run
+        assert second != first and "Running" in await gateway.command("status")
+        gateway.send(phase="completed")
+        await async_wait_until(lambda: not owner.view.active)
+    finally:
+        release.set()
+    await owner.close()
+    root = tmp_path / "signal-scout/mission-reviews/offline"
+    assert json.loads((root / first / "receipt.json").read_bytes())["gaps"] == ["collection_failed"]
+    assert json.loads((root / second / "receipt.json").read_bytes())["gaps"] == ["report_directory_unconfirmed"]
+    assert collector.call_count == 1
 
 
 @pytest.mark.asyncio

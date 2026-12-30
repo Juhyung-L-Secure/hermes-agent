@@ -444,3 +444,92 @@ def test_RP_038_final_report_separates_reviewer_advice_from_research_status(repo
     assert saved['dashboard']['token_usage']['scope'] == saved['limitations'][0]
     assert saved['limitations'][0] in report
     assert 'Unverified draft. One route found.' in report
+
+
+def timeline(directory: Path) -> list[JsonObject]:
+    return [json.loads(line) for line in (directory / 'events.jsonl').read_text().splitlines()]
+
+
+def test_RP_043_ordered_private_events_survive_dashboard_refreshes(reporting: ModuleType) -> None:
+    from tools.todo_tool import TodoStore, todo_tool
+
+    marker = 'private-sentinel'
+    tasks = [{'id': marker, 'content': marker, 'status': 'in_progress'}]
+    store = TodoStore()
+    with reporting.MissionReports(marker, settings(), Console()) as reports:
+        start, complete = reports.callback('tool_start'), reports.callback('tool_complete')
+        complete('one', 'todo_list', {}, todo_tool(todos=tasks, store=store))
+        start('lookup', 'skill_view', {'name': marker})
+        complete('lookup', 'skill_view', {'name': marker}, json.dumps({'success': True, 'content': marker}))
+        tasks[0]['status'] = 'completed'
+        complete('two', 'todo_list', {}, todo_tool(todos=tasks, store=store))
+        wait_dashboard(reports, lambda row: row['tasks'] == tasks)
+        prefix = timeline(reports.directory)
+        reports.model((marker, marker, 1), 'started')
+        reports.model((marker, marker, 1), 'completed', {'prompt_tokens': 23, 'cache_read_tokens': 18,
+                                                        'output_tokens': 3, 'total_tokens': 26, 'debug': marker})
+        assert reports.finish('completed', answer=marker)
+
+    path = reports.directory / 'events.jsonl'
+    assert path.stat().st_mode & 0o777 == 0o600 and marker not in path.read_text()
+    rows = timeline(reports.directory)
+    assert rows[:len(prefix)] == prefix
+    assert [row['kind'] for row in rows] == [
+        'goal_applied', 'tool_result', 'tasks', 'tool_start', 'tool_result', 'tool_result', 'tasks',
+        'dispatch', 'response', 'end']
+    assert [row['seq'] for row in rows] == list(range(1, 11))
+    assert {row['mission_id'] for row in rows} == {reports.directory.name}
+    assert [row['elapsed_ms'] for row in rows] == sorted(row['elapsed_ms'] for row in rows)
+    first, second = [row for row in rows if row['kind'] == 'tasks']
+    assert (first['task_revision'], second['task_revision']) == (1, 2)
+    assert first['in_progress'] == second['completed'] == [1]
+    assert rows[1]['status'] == rows[5]['status'] == 'success'
+    assert rows[3]['call_id'] == rows[4]['call_id'] and rows[3]['tool'] == 'skill_view'
+    assert rows[3]['task_ids'] == [1] and rows[4]['status'] == 'success'
+    assert (rows[8]['input_tokens'], rows[8]['cached_input_tokens'], rows[8]['output_tokens'],
+            rows[8]['total_tokens']) == (23, 18, 3, 26)
+    assert rows[-1]['dropped'] == 0
+
+
+@pytest.mark.parametrize('fault', ['budget', 'storage'])
+def test_RP_043_partial_timeline_preserves_final_report(
+    reporting: ModuleType, monkeypatch: pytest.MonkeyPatch, fault: str,
+) -> None:
+    events = importlib.import_module(reporting.__name__ + '.events')
+    if fault == 'budget':
+        monkeypatch.setattr(events, 'MAX_BYTES', 725)
+    with reporting.MissionReports('Rice.', settings(), Console()) as reports:
+        wait_document(reports.directory / 'periodic/000001.json')
+        path = reports.directory / 'events.jsonl'
+        if fault == 'storage':
+            saved = path.with_suffix('.saved')
+            path.rename(saved)
+            path.symlink_to(saved)
+        reports.model(('session', 'request', 1), 'started')
+        reports.model(('session', 'request', 1), 'completed', {'total_tokens': 6})
+        assert reports.finish('completed', answer='Rice is a staple.')
+    assert path.stat().st_size <= events.MAX_BYTES
+    steps = timeline(reports.directory)
+    if fault == 'budget':
+        assert [(row['kind'], row['seq']) for row in steps] == [('goal_applied', 1), ('end', 4)]
+        assert steps[-1]['dropped'] == 2
+    else:
+        assert [row['kind'] for row in steps] == ['goal_applied']
+    final = json.loads((reports.directory / 'report.json').read_text())
+    assert final['findings'] == 'Rice is a staple.' and final['dashboard']['token_usage']['mission'] == {
+        'reported_tokens': 6, 'status': 'reported'}
+
+
+def test_RP_044_controlled_directory_is_exclusive_and_acknowledged_only_once(reporting: ModuleType) -> None:
+    frames = []
+    stream = SimpleNamespace(publish=lambda **frame: frames.append(frame))
+    identifier = 'f' * 32
+    with reporting.MissionReports('First.', settings(), Console(), stream=stream, mission_id=identifier) as first:
+        assert first.finish('completed', answer='First result.')
+    before = {path.name: path.read_bytes() for path in first.directory.glob('*') if path.is_file()}
+    assert first.directory.name == identifier and json.loads(before['report.json'])['mission_id'] == identifier
+    assert {row['mission_id'] for row in timeline(first.directory)} == {identifier}
+    with reporting.MissionReports('Second.', settings(), Console(), stream=stream, mission_id=identifier) as second:
+        assert not second.finish('failed', answer='Second result.')
+    assert frames == [{'report_ready': identifier}, {'phase': 'completed'}, {'phase': 'failed'}]
+    assert before == {path.name: path.read_bytes() for path in first.directory.glob('*') if path.is_file()}
