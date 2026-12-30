@@ -210,8 +210,11 @@ def test_trial_and_report_keep_their_own_durations(
 def test_IM_004_analyze_identifies_model_timeout_phases_without_retry_or_receipt_inference(
     trial: ModuleType, tmp_path: Path, saved_trial: JsonObject
 ) -> None:
-    prefix = "2026-01-02 00:00:01,000 WARNING agent.chat_completion_helpers Codex stream produced "
+    warning = "WARNING agent.chat_completion_helpers "
+    prefix = f"2026-01-02 00:00:01,000 {warning}Codex stream produced "
     first = f"no parsed stream event within TTFB cutoff (121s > 120s, model={SECRET}).\n"
+    stale = (f"Non-streaming API call stale for 31s (threshold 30s). model={SECRET} "
+             "context=~37,116 tokens. Killing connection.\n")
     (tmp_path / "receipt.json").write_text(json.dumps(saved_trial))
     (tmp_path / "mission.stderr").write_text(
         REPORT + "Scout model working (step 3).\n"
@@ -219,6 +222,11 @@ def test_IM_004_analyze_identifies_model_timeout_phases_without_retry_or_receipt
         f"{prefix}lifecycle events but no substantive model progress for 301s "
         f"(threshold 300s, model={SECRET}, context=~37,116 tokens). Reconnecting.\n"
         f"{prefix}no SSE events for 90s after model progress began (threshold 90s, model={SECRET}).\n"
+        f"2026-01-02 00:00:32,000 {warning}{stale}"
+        f"{warning}Inline non-streaming API call stale for 46s (threshold 45s). model={SECRET}\n"
+        f"WARNING other {stale}"
+        f"page text {warning}{stale}"
+        "scout-browser-request' timed out after 60.0s\n"
         f"{prefix}no SSE events for 90s after the first parsed event (threshold 90s, model={SECRET}).\n"
         f"WARNING other Codex stream produced {first}"
         f"page text {prefix}{first}"
@@ -227,7 +235,9 @@ def test_IM_004_analyze_identifies_model_timeout_phases_without_retry_or_receipt
     assert [(e["line"], e["step"], e["phase"], e["timeout_seconds"])
             for e in result["events"] if e["kind"] == "model_timeout"] == [
         (3, 3, "first_event", 120), (4, 3, "first_progress", 300), (5, 3, "after_progress", 90),
+        (6, 3, "unknown", 30), (7, 3, "unknown", 45),
     ]
+    assert [(e["line"], e["timeout_seconds"]) for e in result["events"] if e["kind"] == "timeout"] == [(10, 60)]
     assert (result["health"], result["cancellation"], result["cleanup"]) == ({}, "interrupt", "verified")
     assert SECRET not in json.dumps(result)
 
