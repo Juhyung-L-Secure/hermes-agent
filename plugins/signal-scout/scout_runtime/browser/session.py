@@ -613,7 +613,7 @@ class BrowserSession:
             return self._result('rejected', mouse.STALE_VIEW)
         if isinstance(error, _HiddenPoint):
             return self._result("rejected", "Target is hidden, covered or outside the visible area. "
-                "Inspect the page and choose a visible reference, such as its label.")
+                "Clicking a visible label requires its own reference.")
         return self._result("rejected", "Browser context changed.")
 
 
@@ -1129,6 +1129,17 @@ class BrowserSession:
                 return None, chain
 
 
+    def _require_visible(self, frame: _Frame, obj: str) -> None:
+        visible = self._call(frame, obj, """function() {
+            if (!this.isConnected || this.ownerDocument !== document) return null;
+            return this.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+        }""", intent=Intent.READ)
+        if visible is None:
+            raise ActionRejected("Original browser target is stale.")
+        if not visible:
+            raise _HiddenPoint("Original browser target is hidden.")
+
+
     def _owners_visible(self, binding: _Binding, frames: Mapping[str, _Frame]) -> None:
         # Child visibility alone cannot see a hidden containing iframe.
         chain = self._owner_chain(binding.frame, frames)
@@ -1137,8 +1148,7 @@ class BrowserSession:
             owner = self._command("DOM.getFrameOwner", {"frameId": current}, parent.session)["backendNodeId"]
             frame, obj = self._resolve(self._binding(binding.tab, parent_id, parent, owner), frames)
             try:
-                if not self._call(frame, obj, "function() { return this.isConnected && this.ownerDocument===document && this.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}); }", intent=Intent.READ):
-                    raise _HiddenPoint("Original browser target is hidden.")
+                self._require_visible(frame, obj)
             finally:
                 self._command("Runtime.releaseObject", {"objectId": obj}, frame.session)
 
@@ -1147,9 +1157,7 @@ class BrowserSession:
         self._owners_visible(binding, frames)
         frame, obj = self._resolve(binding, frames)
         try:
-            visible = self._call(frame, obj, "function() { return this.isConnected && this.ownerDocument===document && this.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}); }", intent=Intent.READ)
-            if not visible:
-                raise _HiddenPoint("Original browser target is hidden.")
+            self._require_visible(frame, obj)
             self._command("DOM.scrollIntoViewIfNeeded", {"objectId": obj}, frame.session)
         finally:
             self._command("Runtime.releaseObject", {"objectId": obj}, frame.session)
@@ -1202,9 +1210,7 @@ class BrowserSession:
         self._owners_visible(binding, frames)
         frame, obj = self._resolve(binding, frames)
         try:
-            visible = self._call(frame, obj, "function() { return this.isConnected && this.ownerDocument===document && this.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}); }", intent=Intent.READ)
-            if not visible:
-                raise _HiddenPoint("Original browser target is hidden.")
+            self._require_visible(frame, obj)
             quads = self._command("DOM.getContentQuads", {"objectId": obj}, frame.session)["quads"]
             root = next(key for key, value in frames.items() if value.parent is None)
             viewport = self._evaluate(frames[root], "({width:innerWidth,height:innerHeight})", intent=Intent.READ)["value"]
