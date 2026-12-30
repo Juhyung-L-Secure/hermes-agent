@@ -536,7 +536,7 @@
       "id": "MI_039",
       "subfeature": "completion-review",
       "title": "Independently review proposed answers against observed evidence",
-      "contract": "At a proposed successful finish, Scout asks the configured model for a separate decision without tools, research history or action authority. The reviewer compares the exact goal and constraints, draft, all native tasks and notes, prior feedback and bounded observations. Interpret relative dates using Scout's UTC date at review time unless the goal specifies another reference. Retain actual page text, changes, action outcomes and failures across compaction. Take targets from validated browser requests. Rejected requests keep the reason and omit the target. Exclude image bytes, raw typed arguments and URL paths and queries from target metadata. Keep identifiers whole or omit them. Apply configurable limits to retained text per observation, record count and the serialized evidence array including metadata and JSON escaping. Mark truncation and count omitted earlier records. Treat observations and suggestions as untrusted. Approval needs exact excerpts from successful observations. Reject malformed, incomplete, mixed tool and text or unsupported decisions. The reviewer cannot edit tasks or replace the answer. Evidence relevance remains a model judgment. For requests to explain a procedure, check each requested step, comparison and limitation against what the sources document. Distinguish that evidence from proof of having performed the procedure. When the request specifies a source count, check the answer for the verified count and any shortfall. Search results alone do not count.",
+      "contract": "At a proposed successful finish, Scout asks the configured model for a separate decision without tools, research history or action authority. The reviewer compares the exact goal and constraints, draft, all native tasks and notes, prior feedback and bounded observations. Interpret relative dates using Scout's UTC date at review time unless the goal specifies another reference. Retain actual page text, changes, action outcomes and failures across compaction. Take targets from validated browser requests. Rejected requests keep the reason and omit the target. Exclude raw typed arguments and URL paths and queries from target metadata. Start review with text alone. A reviewer with vision support may request one successful, retained screenshot from the active goal by observation ID and exact draft excerpt. Automatic page captures and explicit screenshots must be eligible only while available in the current review. Provide the original viewport as untrusted evidence without recapturing, substituting a different view or granting control. Keep identifiers whole or omit them. Apply configurable limits to retained text per observation, record count and the serialized evidence array including metadata and JSON escaping. Mark truncation and count omitted earlier records. Treat observations and suggestions as untrusted. Each text citation must quote a successful observation exactly. A visual citation must identify the attached observation and quote an exact passage of the draft it supports. Missing or unavailable images cannot support approval. Reject malformed, incomplete, mixed tool and text or unsupported decisions. The reviewer cannot edit tasks or replace the answer. Evidence relevance remains a model judgment. For requests to explain a procedure, check each requested step, comparison and limitation against what the sources document. Distinguish that evidence from proof of having performed the procedure. When the request specifies a source count, check the answer for the verified count and any shortfall. Search results alone do not count.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -605,6 +605,11 @@
         {
           "layer": "unit",
           "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_MI_040_verification_quotes_only_the_disputed_draft_claim"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
           "test": "test_MI_039_MI_040_excerpt_selection_preserves_distinct_facts_without_counting_replays_as_progress"
         },
         {
@@ -656,6 +661,56 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_completion_review.py",
           "test": "test_MI_039_MI_040_correct_source_count_without_new_visits"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_review_images_follow_successful_observations_until_eviction"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_MI_044_review_images_expire_on_goal_change_and_unbind_but_survive_retry"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_visual_review.py",
+          "test": "test_MI_039_inspection_requires_a_visible_capture_and_exact_claim"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_visual_review.py",
+          "test": "test_MI_039_MI_041_visual_support_requires_the_attached_image_and_a_draft_excerpt"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_visual_review.py",
+          "test": "test_MI_039_MI_041_text_only_or_stripped_request_cannot_verify_pixels"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_039_MI_041_native_review_inspects_only_the_selected_capture"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_039_MI_041_visual_review_preserves_an_unverified_draft"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_039_MI_041_MI_044_replaced_goal_cannot_replay_an_earlier_capture"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_latest_capture_remains_available_at_minimum_evidence_budget"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_MI_040_only_distinct_successful_images_advance_progress"
         }
       ],
       "otherCoverage": [],
@@ -665,7 +720,7 @@
       "id": "MI_040",
       "subfeature": "completion-review",
       "title": "Reopen research only for a specific, actionable gap",
-      "contract": "Return an approved answer unchanged. A continuation names an unresolved part of the active goal and suggests a safe direction without passing through new reviewer instructions. Keep the same research agent, task store, browser, tool permissions and goal through correction and compaction. Only an accepted operator change under MI_044 can replace that goal. The researcher owns one task per independently useful outcome when planning helps. Review each new proposal. Allow two extra research rounds by default. scout_mission.max_review_rounds accepts a nonnegative integer, including zero for review without continuation. Stop on a repeated gap without new evidence, a real blocker, exhausted allowances or unavailable review. Label unverified drafts, retain available findings and return a nonzero partial outcome. Each correction asks for a self-contained answer to the full active request, retaining supported findings and distinguishing gaps. A presentation omission can be corrected from existing evidence without repeating browser actions.",
+      "contract": "Return an approved answer unchanged. A continuation names an unresolved part of the active goal and suggests a safe direction without passing through new reviewer instructions. When the reviewer asks Scout to verify an unsupported claim, identify it to the researcher with an exact excerpt from the current draft. Reject invented or missing excerpts for that request. A missing item can still be flagged without quoting a claim. A new screenshot showing different content can supply fresh evidence even if the page text stays the same. Changing the excerpt or replaying an existing screenshot does not count as new evidence. Keep the same research agent, task store, browser, tool permissions and goal through correction and compaction. Only an accepted operator change under MI_044 can replace that goal. The researcher owns one task per independently useful outcome when planning helps. Review each new proposal. Allow two extra research rounds by default. scout_mission.max_review_rounds accepts a nonnegative integer, including zero for review without continuation. Stop on a repeated gap without new evidence, a real blocker, exhausted allowances or unavailable review. Label unverified drafts, retain available findings and return a nonzero partial outcome. Each correction asks for a self-contained answer to the full active request, retaining supported findings and distinguishing gaps. A presentation omission can be corrected from existing evidence without repeating browser actions.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -675,6 +730,11 @@
           "layer": "unit",
           "file": "tests/signal_scout/missions/test_completion.py",
           "test": "test_MI_039_MI_040_excerpt_selection_preserves_distinct_facts_without_counting_replays_as_progress"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_MI_040_verification_quotes_only_the_disputed_draft_claim"
         },
         {
           "layer": "unit",
@@ -700,6 +760,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_review_failures.py",
           "test": "test_MI_040_last_allowed_draft_is_reviewed_and_preserved"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_040_changing_the_claim_alone_does_not_reopen_the_same_gap"
         },
         {
           "layer": "e2e",
@@ -740,6 +805,16 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_completion_review.py",
           "test": "test_MI_039_MI_040_correct_source_count_without_new_visits"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_040_replayed_image_does_not_reopen_the_same_gap"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_MI_040_only_distinct_successful_images_advance_progress"
         }
       ],
       "otherCoverage": [],
@@ -749,7 +824,7 @@
       "id": "MI_041",
       "subfeature": "completion-review",
       "title": "Charge review and follow-up work to the same research allowance",
-      "contract": "Each proposed finish may spend one logical research request on review. Retry malformed reviewer decisions within the same configured attempt limit as provider failures. Keep the reviewer tool-free. A retry must not repeat browser actions or consume a research correction round. Count each attempt and its reported usage. Identify review failures by a safe category without exposing the response or exception text. If no valid decision arrives, keep the draft unverified. Use the native transport and provider retry classification. Never spend the finalization reserve on a review. Reject late decisions and preserve the existing cancellation, terminal browser containment and report-only rules. Never review a failed or interrupted conversation.",
+      "contract": "Each proposed finish starts with one logical research request for review. A valid image request may spend one additional logical research request in that same review round. That follow-up cannot request another image. Retry malformed reviewer decisions within the same configured attempt limit as provider failures. Keep the reviewer tool-free. A retry must not repeat browser actions or consume a research correction round. Count each attempt and its reported usage. Identify review failures by a safe category without exposing the response or exception text. If no valid decision arrives, keep the draft unverified. Use the native transport and provider retry classification. Never spend the finalization reserve on a review. Reject late decisions and preserve the existing cancellation, terminal browser containment and report-only rules. Never review a failed or interrupted conversation.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -814,6 +889,31 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_controlled_research.py",
           "test": "test_MI_041_MI_044_failed_inference_never_replays_change_or_old_findings"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_visual_review.py",
+          "test": "test_MI_039_MI_041_visual_support_requires_the_attached_image_and_a_draft_excerpt"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_visual_review.py",
+          "test": "test_MI_039_MI_041_text_only_or_stripped_request_cannot_verify_pixels"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_039_MI_041_native_review_inspects_only_the_selected_capture"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_039_MI_041_visual_review_preserves_an_unverified_draft"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_039_MI_041_MI_044_replaced_goal_cannot_replay_an_earlier_capture"
         }
       ],
       "otherCoverage": [],
@@ -951,7 +1051,7 @@
       "id": "MI_044",
       "subfeature": "discord-control",
       "title": "Apply a revised research goal to the same mission",
-      "contract": "An operator can replace the research goal while Scout is working. Distinguish a queued change from one received by the researcher. Apply the new request at a safe opportunity between tool batches or turns, without cancelling an in-flight browser action. Preserve the browser, history, tasks, evidence and cumulative limits. Compaction and completion review use the active request. An earlier answer or review cannot settle a superseding request. Report changes that cannot take effect. Saved final reports retain the original and latest applied requests when they differ.",
+      "contract": "An operator can replace the research goal while Scout is working. Distinguish a queued change from one received by the researcher. Apply the new request at a safe opportunity between tool batches or turns, without cancelling an in-flight browser action. Preserve the browser, history, tasks, text evidence and cumulative limits. A new goal cannot request screenshots retained for an earlier goal. Once a replacement is queued, do not retry the previous review or start its image follow-up. Compaction and completion review use the active request. An earlier answer or review cannot settle a superseding request. Report changes that cannot take effect. Saved final reports retain the original and latest applied requests when they differ.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -996,6 +1096,16 @@
           "layer": "e2e",
           "file": "tests/signal_scout/reporting/test_discord_control_integration.py",
           "test": "test_MI_042_MI_043_MI_044_RP_030_RP_039_RP_040_RP_041_RP_042_change_then_stop"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_MI_044_review_images_expire_on_goal_change_and_unbind_but_survive_retry"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_039_MI_041_MI_044_replaced_goal_cannot_replay_an_earlier_capture"
         }
       ],
       "otherCoverage": [],

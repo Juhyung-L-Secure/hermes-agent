@@ -94,11 +94,17 @@ The browsing guide normally favors Google query fields and observed links. Direc
 
 When Hermes proposes a final answer, Scout asks the configured model to review it in a separate request without tools. The reviewer compares the active request with the draft, the full Hermes task list and observations from the browser. A task marked complete can still lack evidence. For example, finding a filter and clicking it does not establish that the displayed results changed.
 
-Scout records the target from the validated browser request. A navigation contributes the hostname, and typing contributes the field reference. Rejected actions contribute their reason without a target. The evidence excludes typed arguments and screenshot bytes.
+Scout records the target from the validated browser request. A navigation contributes the hostname, and typing contributes the field reference. Rejected actions contribute their reason without a target. Scout omits typed arguments.
 
-The [`scout_review` settings](../../docker/signal-scout/README.md#settings-and-logs) limit text per observation, the number of records retained and the size of the evidence sent for review. Scout keeps the newest records in chronological order, marks shortened observations and reports the number of earlier records omitted. Identifiers stay whole or are omitted.
+The first review request contains only text. If a claim depends on what the page looked like, a reviewer with vision support can quote the claim from the draft and ask for one screenshot by observation ID. For example, the text may identify a color picker without revealing the color of its swatch.
 
-Changing the goal from Discord keeps the same researcher, browser, history and remaining limits. An approval for the old request cannot settle the new one. The final report retains the original request and identifies the revised goal when it differs.
+Scout sends the original viewport screenshot in one follow-up request. The reviewer can cite what it sees or flag a gap. It cannot take another screenshot, interact with the page or ask for a second image in the same review. Both requests count against the research budget. Checking the image uses no extra research round.
+
+The [`scout_review` settings](../../docker/signal-scout/README.md#settings-and-logs) limit text per observation, the number of records retained and the size of the JSON evidence sent for review. Scout keeps the newest records in chronological order, marks shortened observations and reports the number of earlier records omitted. Identifiers stay whole or are omitted.
+
+The reviewer can request a screenshot only when its successful observation appears in the current review. This includes screenshots taken automatically after navigation and those requested by Hermes. Scout keeps these images in memory for review until the record expires, the goal changes or the mission ends. The mission log records which observation supplied the image and omits the image itself.
+
+Changing the goal from Discord keeps the same researcher, browser, history and remaining limits. When a change arrives during review, Scout lets the current call finish and skips retries and follow-ups for the old goal. An approval for the old request cannot settle the new one. The final report retains the original request and identifies the revised goal when it differs.
 
 | Decision | What happens next |
 | --- | --- |
@@ -106,7 +112,7 @@ Changing the goal from Discord keeps the same researcher, browser, history and r
 | Continue | Hermes receives the missing requirement and a suggested next step. It keeps the browser, conversation and task list. Hermes decides how to investigate and updates its own tasks. |
 | Partial | Scout reports the shortfall and exits with an incomplete result. |
 
-The reviewer runs only at an attempted finish. Review and follow-up work share the mission's research limits. `scout_mission.max_review_rounds` allows two additional research rounds by default. Set it to zero to review the first answer without reopening research. A failed review cannot certify an answer. Cancellation and browser containment failures take precedence.
+The reviewer runs only at an attempted finish. Review and follow-up work share the mission's research limits. `scout_mission.max_review_rounds` allows two additional research rounds by default. Set it to zero to review the first answer without reopening research. If the same gap comes back without new evidence, Scout stops. A changed screenshot can supply new evidence even when the text stays the same. Reusing an identical image adds no evidence. A failed review cannot certify an answer. Cancellation and browser containment failures take precedence.
 
 If a review contains invalid JSON, invalid fields or unsupported evidence, Scout asks again with the same draft and observations. These attempts share the `agent.api_max_retries` limit with provider failures. Retrying the review spends no extra research round and repeats no browser action. Scout logs the failure category without the review text. If the attempts run out, Scout labels the draft unverified and reports why the review failed.
 

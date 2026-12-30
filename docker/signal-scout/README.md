@@ -60,7 +60,7 @@ The researcher uses `browser_scout`, `todo_list`, and `scout_report_blocker` to 
 
 The [CAPTCHA guide](../../plugins/signal-scout/skills/captcha/SKILL.md) directs Scout to skip real or uncertain access checks. Practice is limited to standalone public forms you explicitly request. If you maintain a separate configuration, remove the retired `scout_mission.max_captcha_practice_attempts` key before starting Scout.
 
-Before accepting a final answer, Scout makes a separate [completion review](../../plugins/signal-scout/README.md#how-scout-decides-when-to-finish) request with the configured model and no tools. The reviewer can ask Hermes to continue in the same browser. Set `scout_mission.max_review_rounds` to control how many times research can resume. The default is two. Zero keeps the review and prevents follow-up rounds.
+Before accepting a final answer, Scout sends the configured model a text-only [completion review](../../plugins/signal-scout/README.md#how-scout-decides-when-to-finish) request without tools. A reviewer with vision support can spend one additional research request to check an existing screenshot in the same review. The reviewer can also ask Hermes to continue in the same browser. Set `scout_mission.max_review_rounds` to control how many times research can resume. The default is two. Zero still allows the screenshot check and prevents research from resuming.
 
 Review and research share the logical request and time limits in `scout_mission`. Provider retries count separately. Report-only mode rejects browser work, keeps the conversation and tool schema, and prints partial findings with a nonzero exit code. If the model cannot answer, Scout prints an incomplete summary. Operator cancellation skips finalization. Bootstrap `chat` retains its 90-second budget, three iterations and 120-second alarm.
 
@@ -223,8 +223,8 @@ Raw Compose `status`, `login`, `chat`, and helper commands receive the default f
 | `scout_mission.research_model_requests/research_seconds` | 100 logical model requests / 3600 seconds |
 | `scout_mission.finalization_model_requests/finalization_seconds` | 2 logical model requests / 60 seconds |
 | `scout_review.max_observation_chars` | 65,536 characters of text per browser observation, including separators between labels |
-| `scout_review.max_records` | 256 most recent browser records |
-| `scout_review.max_evidence_chars` | 96,000 characters for the entire JSON evidence array, including metadata and escapes |
+| `scout_review.max_records` | 256 most recent browser records, including any screenshots retained with them for review |
+| `scout_review.max_evidence_chars` | 96,000 characters for the entire JSON evidence array, including metadata and escapes. Scout sends a requested image separately from the JSON. |
 | `browser.observation_timeout` | 30 seconds for `DOMContentLoaded` after the browser acknowledges navigation |
 | `browser.interaction_observation_timeout` | 0.25 seconds to detect navigation after a click, keypress, or screenshot-based mouse action |
 | `browser.page_update_timeout` | 10 seconds to check the selected page for changes before a research model call |

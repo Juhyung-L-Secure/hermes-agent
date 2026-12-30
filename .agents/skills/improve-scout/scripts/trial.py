@@ -37,9 +37,12 @@ BLOCKER = "scout_report_blocker"
 COMMANDS = ("Page.captureScreenshot", "Page.navigate")
 LOG_TIME = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3}"
 MODEL_TIMEOUTS = {
-    "first_event": r"no parsed stream event within TTFB cutoff \(\d+s > (\d{1,6})s, model=",
-    "first_progress": r"lifecycle events but no substantive model progress for \d+s \(threshold (\d{1,6})s, model=",
-    "after_progress": r"no SSE events for \d+s after model progress began \(threshold (\d{1,6})s, model=",
+    "first_event": r"Codex stream produced no parsed stream event within TTFB cutoff \(\d+s > (\d{1,6})s, model=",
+    "first_progress": (r"Codex stream produced lifecycle events but no substantive model progress for \d+s "
+                       r"\(threshold (\d{1,6})s, model="),
+    "after_progress": (r"Codex stream produced no SSE events for \d+s after model progress began "
+                       r"\(threshold (\d{1,6})s, model="),
+    "unknown": r"(?:Non-streaming|Inline non-streaming) API call stale for \d+s \(threshold (\d{1,6})s\)\. model=",
 }
 SETTINGS = {
     "model": ("provider", "default"),
@@ -236,7 +239,7 @@ def event(line: str, pending_legacy_action: str | None = None) -> Event | None:
         return {"kind": "launcher", "status": "timeout"}
     if line.startswith("Scout cleanup failed"):
         return {"kind": "cleanup_failure"}
-    if match := re.match(rf"(?:{LOG_TIME} )?WARNING agent\.chat_completion_helpers Codex stream produced (.*)", line):
+    if match := re.match(rf"(?:{LOG_TIME} )?WARNING agent\.chat_completion_helpers (.*)", line):
         for phase, pattern in MODEL_TIMEOUTS.items():
             if timeout := re.match(pattern, match[1]):
                 return {"kind": "model_timeout", "phase": phase, "timeout_seconds": float(timeout[1])}

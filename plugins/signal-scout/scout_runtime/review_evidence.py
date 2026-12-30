@@ -2,6 +2,7 @@
 
 from collections import deque
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
 import hashlib
 import json
 import re
@@ -38,6 +39,12 @@ class EvidenceRecord(_EvidenceDetails):
     observed: str
     reason: str
     truncated: bool
+
+
+@dataclass
+class _Retained:
+    record: EvidenceRecord
+    png: bytes | None = field(repr=False)
 
 
 def review_json(value: object) -> str:
@@ -112,9 +119,12 @@ def _excerpt(text: str, limit: int, terms: set[str]) -> str:
             + _prefix_within_json_budget(text[start:start + width], width))
 
 
-def _minimal_latest_outcome(source: EvidenceRecord, limit: int) -> EvidenceRecord:
+def _minimal_latest_outcome(item: _Retained, limit: int) -> EvidenceRecord:
+    source = item.record
     row = EvidenceRecord(id=source['id'], action=source['action'], status=source['status'],
                          reason='', observed='', truncated=True)
+    if item.png is not None:
+        row['image_omitted'] = True
     if source['id'] > 1:
         row['earlier_records_omitted'] = source['id'] - 1
     remaining = limit - len(review_json(row))
@@ -128,7 +138,8 @@ class Evidence:
         self._limits = limits
         self.reports = reports
         self.calls: dict[str, int] = {}
-        self._records: deque[EvidenceRecord] = deque(maxlen=limits['max_records'])
+        self._records: deque[_Retained] = deque(maxlen=limits['max_records'])
+        self._revision = 0
         self._count = 0
         self._observed: set[bytes] = set()
 
@@ -136,19 +147,40 @@ class Evidence:
     def progress(self) -> int:
         return len(self._observed)
 
+    def image(self, observation_id: int) -> bytes | None:
+        for item in reversed(self._records):
+            if item.record['id'] == observation_id:
+                return item.png
+        return None
+
+    def discard_images(self) -> None:
+        for item in self._records:
+            item.png = None
+
+    def begin_revision(self, revision: int) -> None:
+        if revision != self._revision:
+            self.discard_images()
+            self._revision = revision
+
     def _add(
         self, *, action: str, status: str, lines: Iterable[str], reason: str | None,
-        **details: Unpack[_EvidenceDetails],
+        png: bytes | None, **details: Unpack[_EvidenceDetails],
     ) -> None:
         observed, truncated = _collect(lines, self._limits['max_observation_chars'])
         self._count += 1
-        if observed and status == 'success':
-            stable = ' '.join(re.sub(r'(?: @s\d+)? \[@s\d+\]', '', observed).split())
-            self._observed.add(hashlib.sha256(stable.encode(errors='replace')).digest())
-        self._records.append(EvidenceRecord(
+        if status == 'success':
+            if observed:
+                stable = ' '.join(re.sub(r'(?: @s\d+)? \[@s\d+\]', '', observed).split())
+                self._observed.add(hashlib.sha256(stable.encode(errors='replace')).digest())
+            if png is not None:
+                self._observed.add(hashlib.sha256(png).digest())
+        else:
+            png = None
+        record = EvidenceRecord(
             id=self._count, action=action, status=status, observed=observed,
             reason=_sanitize_urls(reason or ''), truncated=truncated, **details,
-        ))
+        )
+        self._records.append(_Retained(record, png))
 
     def action(self, identifier: str, action: str, target: dict[str, str], result: "BrowserResult") -> None:
         if (reports := self.reports) is not None:
@@ -158,7 +190,8 @@ class Evidence:
             self.calls[identifier] = key
         data = result['data']
         page = data.get('observation')
-        details = _EvidenceDetails(execution_started=result['execution_started'], image_omitted='screenshot' in data)
+        screenshot = data.get('screenshot') if action == 'screenshot' else None
+        details = _EvidenceDetails(execution_started=result['execution_started'])
         if not _URL_IN_ID.search(identifier):
             details['call_id'] = identifier
         if 'requested_host' in target:
@@ -170,7 +203,7 @@ class Evidence:
         if page:
             details.update(host=_host(page['url']), state=page['state'])
         self._add(action=action, status=result['status'], reason=result.get('reason'),
-                  lines=_observations(data), **details)
+                  lines=_observations(data), png=screenshot['bytes'] if screenshot else None, **details)
 
     def page(self, page: "PageObservation") -> int:
         has_image = page.png is not None
@@ -181,7 +214,7 @@ class Evidence:
         self._add(
             action='page_observation',
             lines=(page.snapshot or '', *page.changes),
-            image_omitted=has_image,
+            png=page.png,
             reason=page.failure.get('reason') if page.failure else page.note,
             status=status,
         )
@@ -190,8 +223,10 @@ class Evidence:
     def _reserve_recent_records(self) -> list[tuple[EvidenceRecord, str]]:
         remaining = self._limits['max_evidence_chars'] - len('[]')
         selected: list[tuple[EvidenceRecord, str]] = []
-        for source in reversed(self._records):
+        for item in reversed(self._records):
+            source = item.record
             row = source.copy()
+            row['image_omitted'] = item.png is not None
             row['observed'] = ''
             metadata_size = len(review_json(row))
             text_reserve = min(metadata_size, _json_chars(source['observed'][:metadata_size]))
@@ -200,7 +235,7 @@ class Evidence:
             if len(review_json(row)) + text_reserve > remaining:
                 if selected:
                     break
-                return [(_minimal_latest_outcome(source, remaining), source['observed'])]
+                return [(_minimal_latest_outcome(item, remaining), source['observed'])]
             if selected:
                 selected[-1][0].pop('earlier_records_omitted', None)
             selected.append((row, source['observed']))

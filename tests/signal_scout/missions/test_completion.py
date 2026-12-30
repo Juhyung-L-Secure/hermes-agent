@@ -49,11 +49,39 @@ def case() -> review.ReviewCase:
     '{"verdict":"complete","support":[{"id":1,"quote":"$9","post":"payment"}]}',
     '{"verdict":"continue","gap":"post a payment","lead":"other_source"}',
     '{"verdict":"continue","gap":"refund policy","lead":"upload your files"}',
+    '{"verdict":"continue","gap":"fee","lead":"verify_result"}',
+    '{"verdict":"continue","gap":"fee","lead":"verify_result","claim":" "}',
+    '{"verdict":"continue","gap":"fee","lead":"verify_result","claim":["$9"]}',
+    '{"verdict":"continue","gap":"fee","lead":"verify_result","claim":"Fee $9"}',
+    '{"verdict":"continue","gap":"fee","lead":"verify_result","claim":"post a payment"}',
+    '{"verdict":"continue","gap":"other","lead":"verify_result","claim":"$9"}',
+    '{"verdict":"continue","gap":"fee","lead":"verify_result","claim":"$9","claim":"Fee"}',
+    '{"verdict":"continue","gap":"fee","lead":"verify_result","claim":"$9","action":"pay"}',
+    '{"verdict":"continue","gap":"fee","lead":"correct_draft","claim":"$9"}',
+    '{"verdict":"partial","gap":"fee","blocker":"access","claim":"$9"}',
     '{"verdict":"partial","gap":"refund policy","blocker":"pay us"}',
 ])
 def test_MI_039_untrusted_review_has_no_free_form_authority(case: review.ReviewCase, raw: str) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(review.ReviewFailure) as failure:
         review.parse(raw, case)
+    assert failure.value.retryable
+
+
+def test_MI_039_MI_040_verification_quotes_only_the_disputed_draft_claim() -> None:
+    goal = 'Explain how to crop and export in Paper.'
+    crop = 'Choose "Square" under Crop.'
+    export = 'Select File,\nthen "Export".'
+    draft = f'In Paper, {crop} {export}'
+    for disputed, supported in ((crop, export), (export, crop)):
+        records = evidence.Evidence()
+        records.page(observation.PageObservation(changes=(supported,)))
+        case = review.ReviewCase(goal, draft, {'revision': 0, 'todos': []}, records.snapshot(goal, draft))
+        decision = review.parse(json.dumps({
+            'verdict': 'continue', 'gap': 'Paper', 'lead': 'verify_result', 'claim': disputed,
+        }), case)
+        assert isinstance(decision, review.Continue) and decision.gap == 'Paper'
+        advice = decision.advice()
+        assert json.dumps(disputed) in advice and json.dumps(supported) not in advice
 
 
 @pytest.mark.parametrize('details', [{'reason': 'content_filter'}, SimpleNamespace(reason='content_filter')])
@@ -129,6 +157,85 @@ def test_MI_039_evidence_captures_observed_results_and_failures_without_transpor
     assert [item['observed'] for item in rows[4:6]] == ['Service fees', 'Rate table']
     assert rows[-1]['image_omitted'] is True and rows[-1]['observed'] == ''
     assert 'secret' not in json.dumps(rows)
+
+
+def test_MI_039_review_images_follow_successful_observations_until_eviction() -> None:
+    records = evidence.Evidence({**settings.DEFAULT_REVIEW, 'max_records': 2})
+    shot = {'screenshot': {'mime_type': 'image/png', 'bytes': b'explicit'}}
+    records.action('shot', 'screenshot', {}, {'status': 'success', 'execution_started': True, 'data': shot})
+    records.page(observation.PageObservation(snapshot='Shape', png=b'automatic'))
+    rows = records.snapshot('Describe the shape.', '')
+    assert [(row['id'], row['image_omitted']) for row in rows] == [(1, True), (2, True)]
+    assert [records.image(row['id']) for row in rows] == [b'explicit', b'automatic']
+    assert records.progress == 3
+
+    records.action('failed', 'screenshot', {}, {'status': 'incomplete', 'execution_started': True, 'data': shot})
+    assert records.image(1) is None and records.image(2) == b'automatic'
+    records.page(observation.PageObservation(png=b'failed', failure={'status': 'incomplete'}))
+    rows = records.snapshot('Describe the shape.', '')
+    assert [(row['id'], row['image_omitted']) for row in rows] == [(3, False), (4, False)]
+    assert all(records.image(index) is None for index in range(1, 5))
+
+
+@pytest.mark.parametrize('action', ['page_observation', 'screenshot'])
+def test_MI_039_latest_capture_remains_available_at_minimum_evidence_budget(action: str) -> None:
+    records = evidence.Evidence({**settings.DEFAULT_REVIEW, 'max_evidence_chars': 256})
+    records.page(observation.PageObservation(snapshot='Earlier page'))
+    if action == 'page_observation':
+        records.page(observation.PageObservation(snapshot='Sample square. ' * 100, png=b'purple'))
+    else:
+        records.action('long-id' * 100, action, {}, {'status': 'success', 'execution_started': True,
+                       'data': {'screenshot': {'mime_type': 'image/png', 'bytes': b'purple'}}})
+    rows = records.snapshot('What color is the square?', 'Purple.')
+    row, = rows
+    assert len(json.dumps(rows, ensure_ascii=False, separators=(',', ':'))) <= 256
+    assert row['truncated'] and row['earlier_records_omitted'] == 1 and row['id'] == 2
+    assert row.get('image_omitted') is True and records.image(row['id']) == b'purple'
+
+
+def test_MI_039_MI_040_only_distinct_successful_images_advance_progress() -> None:
+    records = evidence.Evidence()
+    records.page(observation.PageObservation(snapshot='Sample', png=b'purple'))
+    previous = records.progress
+    latest = records.page(observation.PageObservation(snapshot='Sample', png=b'orange'))
+    assert records.progress == previous + 1
+    assert records.image(latest) == b'orange'
+    records.action('repeat', 'screenshot', {}, {'status': 'success', 'execution_started': True,
+                   'data': {'screenshot': {'mime_type': 'image/png', 'bytes': b'orange'}}})
+    records.page(observation.PageObservation(png=b'blue', failure={'status': 'incomplete'}))
+    assert records.progress == previous + 1
+
+
+def test_MI_039_MI_044_review_images_expire_on_goal_change_and_unbind_but_survive_retry(
+    native_plugin: ModuleType,
+) -> None:
+    from hermes_cli.middleware import run_llm_execution_middleware
+    from hermes_cli.plugins import get_plugin_manager
+
+    plugin = get_plugin_manager()._plugins['signal-scout'].module
+    assert plugin is not None
+    owner = plugin.research_context.ResearchContext()
+    agent = Mock(session_id='revision', _vision_supported=False)
+    control = mission.MissionControl({'research_seconds': 60, 'research_model_requests': 2})
+    goal = plugin.research_context.Goal(1, 'Check the shape.')
+    control.goals = Mock()
+    control.goals.delivering.return_value = goal
+    request = {'messages': [{'role': 'user', 'content': goal.replacement()}]}
+    page = observation.PageObservation(snapshot='Shape', png=b'new')
+    with owner.bind(agent, max_attempts=2, control=control, observe_page=lambda: page):
+        records = owner.evidence
+        records.page(observation.PageObservation(snapshot='Color', png=b'old'))
+        assert records.image(1) == b'old'
+        for _ in range(2):
+            run_llm_execution_middleware(request, lambda _: 'answer', session_id=agent.session_id,
+                                         api_request_id='replacement')
+            rows = records.snapshot(goal.text, '')
+            assert [(row['id'], row['observed'], row['image_omitted']) for row in rows] == [
+                (1, 'Color', False), (2, 'Shape', True)]
+            assert records.image(1) is None and records.image(2) == b'new'
+            assert records.progress == 4
+    assert records.image(2) is None
+    assert not any(row['image_omitted'] for row in records.snapshot(goal.text, ''))
 
 
 def test_MI_039_only_validated_targets_reach_review(
