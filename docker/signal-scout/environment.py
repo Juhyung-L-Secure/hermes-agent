@@ -28,12 +28,15 @@ def command(argv: Sequence[str], *, cwd: str | Path | None = None, timeout: floa
 
 
 def publish(path: Path, value: Mapping[str, object]) -> None:
+    publish_bytes(path, (json.dumps(value, indent=2) + '\n').encode())
+
+
+def publish_bytes(path: Path, contents: bytes) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as handle:
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
         temporary = Path(handle.name)
         try:
-            json.dump(value, handle, indent=2)
-            handle.write('\n')
+            handle.write(contents)
             handle.flush()
             os.fsync(handle.fileno())
             temporary.replace(path)

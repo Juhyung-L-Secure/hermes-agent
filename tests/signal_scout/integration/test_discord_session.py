@@ -60,9 +60,11 @@ def _offline_launcher(pipe: Connection, settings: DiscordSettings, goal: str, co
 
 
 @pytest_asyncio.fixture
-async def session(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[DiscordSession]:
+async def session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator[DiscordSession]:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setattr(discord_session, "_launch", _offline_launcher)
     peer, launcher = multiprocessing.Pipe()
+    monkeypatch.setattr(launcher, "project", "offline", raising=False)
     views = []
     # The offline launcher passes the pipe through the environment argument.
     controller = discord_session.Controller(cast("ScoutEnvironment", launcher), SETTINGS, views.append)
@@ -89,6 +91,7 @@ async def _start(controller: Controller, peer: Connection) -> ControlSocket:
     assert isinstance(started, tuple)
     goal, channel, control, pid = started
     assert (goal, channel) == ("Read the timetable", "123456789")
+    assert control.mission_id == controller.view.run != control.nonce
     assert os.getsid(pid) == pid
     return control
 
@@ -117,6 +120,24 @@ async def test_MI_042_MI_043_stop_before_startup_and_shutdown_do_not_launch(sess
     await controller.close()
     assert [view.phase for view in views] == ["starting", "stopping", "cancelled"]
     assert controller.start("Third", run=run) == "Cannot start a mission. Check Scout status."
+    assert not peer.poll()
+
+
+@pytest.mark.asyncio
+async def test_RP_044_early_stop_records_cancellation_without_a_child(
+    session: DiscordSession, tmp_path: Path,
+) -> None:
+    controller, peer, _ = session
+    assert controller.start("First", run="") == "Starting Scout."
+    run = controller.view.run
+    assert controller.stop(run=run) == "Stopping Scout."
+    await controller.close()
+    directory = tmp_path / "signal-scout/mission-reviews/offline" / run
+    receipt = json.loads((directory / "receipt.json").read_bytes())
+    assert receipt["mission_id"] == run
+    assert receipt["state"] == "partial" and receipt["outcome"] == "cancelled"
+    assert receipt["cleanup"] == "not_started" and receipt["cancellation"] == "requested"
+    assert receipt["hashes"] == {} and receipt["finished_at"] >= receipt["started_at"]
     assert not peer.poll()
 
 
@@ -277,13 +298,16 @@ async def test_MI_043_failed_start_releases_socket_and_does_not_adopt_other_miss
     assert controller.stop(run=controller.view.run) == "Cannot stop this mission. Check Scout status."
 
 
-@pytest.mark.parametrize("controlled", [False, True])
+@pytest.mark.parametrize("controlled,failed_cleanup", [(False, False), (True, False), (True, True)])
 def test_MI_043_RP_039_RP_040_only_controlled_scout_gets_private_socket_and_attach_nonce(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, controlled: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, controlled: bool, failed_cleanup: bool
 ) -> None:
+    """RP_044"""
     browser = SimpleNamespace(
         run="owned", project="fixture", compose=["compose"], __enter__=lambda: None, scout_environment=dict,
-        config={"browser": {"mode": "headless"}, "scout_mission": {"research_seconds": 100, "finalization_seconds": 10}})
+        image_id="sha256:" + "f" * 64,
+        config={"browser": {"mode": "headless"}, "agent": {"reasoning_effort": "low"},
+                "model": {"default": "offline"}, "scout_mission": {"research_seconds": 100, "finalization_seconds": 10}})
     monkeypatch.setattr(mission_run, "BrowserRun", lambda *a, **kw: browser)
     monkeypatch.setattr(mission_run, "RecoveryServer", lambda _: SimpleNamespace(
         start=lambda: None, scout_options=lambda: ["--volume", "/private:/tmp/scout-recovery:ro"]))
@@ -293,16 +317,29 @@ def test_MI_043_RP_039_RP_040_only_controlled_scout_gets_private_socket_and_atta
     attach.return_value.wait.return_value = 0
     owner = mission_run.MissionRun(mission_run.MissionRequest("Read the timetable"))
     states = iter([True, False])
-    monkeypatch.setattr(owner, "_scout", lambda: {"Id": "owned", "State": {"Running": next(states), "ExitCode": 0}})
-    monkeypatch.setattr(owner, "close", lambda: None)
-    control = mission_run.ControlSocket(tmp_path, "a" * 32) if controlled else None
-    assert owner.run(discord=SETTINGS, control=control) == 0
+    monkeypatch.setattr(owner, "_scout", lambda: {
+        "Id": "owned", "State": {"Running": next(states), "ExitCode": 0}, "Image": "sha256:" + "e" * 64,
+        "Mounts": [{"Type": "volume", "Destination": "/var/lib/scout", "Name": "fixture_run-auth"}]})
+    monkeypatch.setattr(owner, "close", Mock(side_effect=RuntimeError() if failed_cleanup else None))
+    mount = tmp_path / "mount"
+    mount.mkdir()
+    control = mission_run.ControlSocket(mount, "a" * 32, "b" * 32) if controlled else None
+    assert owner.run(discord=SETTINGS, control=control) == int(failed_cleanup)
     argv = command.call_args.args[0]
     assert [argv[i + 1] for i, option in enumerate(argv) if option == "--volume"] == [
-        "/private:/tmp/scout-recovery:ro", *([f"{tmp_path}:/tmp/scout-control:ro"] if controlled else [])]
+        "/private:/tmp/scout-recovery:ro", *([f"{mount}:/tmp/scout-control:ro"] if controlled else [])]
     assert attach.call_args.args[0] == ["docker", "attach", "--sig-proxy=false", "owned"]
-    assert SETTINGS.token not in str(argv) and "a" * 32 not in str(argv)
+    assert SETTINGS.token not in str(argv) and "a" * 32 not in str(argv) and "b" * 32 not in str(argv)
     payload = json.loads(attach.return_value.stdin.write.call_args.args[0])
     assert payload["discord"].pop("expires_at") > 0
     assert payload == {"text": "Read the timetable", "discord": {"channel": "123456789", "token": "offline-test-token"},
-                       **({"control": "a" * 32} if controlled else {})}
+                       **({"control": "a" * 32, "mission_id": "b" * 32} if controlled else {})}
+    launcher = tmp_path / "launcher.json"
+    if controlled:
+        result = json.loads(launcher.read_bytes())
+        assert result["cleanup"] == ("failed" if failed_cleanup else "succeeded")
+        assert result["images"] == {"scout": "sha256:" + "e" * 64, "browser": "sha256:" + "f" * 64}
+        assert result["settings"]["model"] == "offline" and result["volume"] == "fixture_run-auth"
+        assert SETTINGS.token not in launcher.read_text() and not list(mount.iterdir())
+    else:
+        assert not launcher.exists()

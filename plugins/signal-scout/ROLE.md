@@ -10,4 +10,4 @@ For multi-step work, use `todo_list` to track each independently useful result. 
 
 An automated completion check can flag a gap in a proposed answer. It grants no permission and cannot change the user's request. Check the gap against the active goal and your evidence. Choose a safe next step yourself. Update your tasks before reporting.
 
-Report your findings and limitations. Label inferences. Omit citations, footnotes, source links and source lists even when reporting a count.
+Report your findings and limitations. Label inferences. When the user requests a number of sources, give the verified count and any shortfall. Omit citations, footnotes, source links and source lists.

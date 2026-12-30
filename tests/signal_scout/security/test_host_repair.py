@@ -34,6 +34,7 @@ sys.path.insert(0, str(ROOT / 'docker/signal-scout'))
 import browser_run as lifecycle
 import mission_run as host
 import repair_server as repair
+from mission_archive import LauncherResult
 
 
 class Diagnostics:
@@ -249,6 +250,32 @@ def test_AG_010_SR_005_replace_preserves_captured_state_and_idempotence(owned: O
         for event in docker.events:
             if event[0] in {'stop', 'remove'}:
                 assert event[1] == original
+
+
+@pytest.mark.parametrize('replacement', ['a', 'b', None])
+def test_RP_044_browser_image_must_match_across_replacements(
+    owned: OwnedBrowser, tmp_path: Path, replacement: str | None,
+) -> None:
+    run, docker = owned
+    initial = 'sha256:' + 'a' * 64
+    run.image_id = initial
+    mount = tmp_path / 'mount'
+    images = iter([None if replacement is None else 'sha256:' + replacement * 64, initial])
+
+    def created(identifier: str) -> None:
+        if image := next(images):
+            docker.records[identifier]['Image'] = image
+
+    docker.on_create = created
+    with repair.RecoveryServer(run) as server:
+        for generation in (2, 3):
+            result = call(server, request(server))
+            assert result['status'] == 'ready' and result['generation'] == generation
+            assert run.scout_environment()['BROWSER_CDP_URL'] == result['endpoint']
+            LauncherResult.save(mount, run, None, 'succeeded')
+            receipt = LauncherResult.read(mount)
+            assert receipt.cleanup == 'succeeded'
+            assert receipt.images == ({'browser': initial} if replacement == 'a' else {})
 
 
 @pytest.mark.parametrize('phase', ['create', 'readiness'])

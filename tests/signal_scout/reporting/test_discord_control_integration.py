@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
+import subprocess
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -37,8 +41,13 @@ async def _board(peer: OfflineDiscord, description: str) -> bytes:
 
 @pytest.mark.asyncio
 async def test_MI_042_MI_043_MI_044_RP_030_RP_039_RP_040_RP_041_RP_042_change_then_stop(
-    cli_stack: CliStack, cli_images: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+    cli_stack: CliStack, cli_images: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str],
+    tmp_path: Path,
 ) -> None:
+    """RP_043 RP_044"""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     stack, _, counts, _ = cli_stack
     environment = replace(stack.environment, compose_files=(*stack.browser_compose_files, cli_images),
                           config_path=stack.browser_config_path)
@@ -81,7 +90,8 @@ async def test_MI_042_MI_043_MI_044_RP_030_RP_039_RP_040_RP_041_RP_042_change_th
 
         views.clear()
         assert await peer.command("start", "CLI fixture cancel") == "Starting Scout."
-        assert owner.view.run != first_run
+        second_run = owner.view.run
+        assert second_run != first_run
         assert owner.stop(run=first_run) == "Cannot stop this mission. Check Scout status."
         output = errors = ""
 
@@ -125,3 +135,33 @@ async def test_MI_042_MI_043_MI_044_RP_030_RP_039_RP_040_RP_041_RP_042_change_th
     assert deliveries == {"completed": 1, "cancelled": 1}, launches
     _assert_discord(posts[:1], completed, "completed", first_console, channel="11")
     _assert_discord(posts[1:], cancelled, "cancelled", second_console, channel="11")
+
+    root = tmp_path / "signal-scout/mission-reviews" / environment.project
+    assert set(saved) == {first_run, second_run} == {p.name for p in root.iterdir()}
+    for identifier, outcome in ((first_run, "completed"), (second_run, "cancelled")):
+        folder = root / identifier
+        receipt = json.loads((folder / "receipt.json").read_bytes())
+        assert (receipt["state"], receipt["outcome"], receipt["cleanup"]) == ("complete", outcome, "succeeded")
+        assert receipt["images"]["scout"].startswith("sha256:") and receipt["images"]["browser"].startswith("sha256:")
+        assert receipt["settings"]["browser_mode"] == "headless"
+        assert receipt["hashes"] == {name: hashlib.sha256((folder / name).read_bytes()).hexdigest()
+                                     for name in ("events.jsonl", "summary.json")}
+        assert all(SETTINGS.token.encode() not in path.read_bytes() for path in folder.iterdir())
+        lines = (folder / "events.jsonl").read_text()
+        assert lines == saved[identifier]["events.jsonl"]
+        events = [json.loads(line) for line in lines.splitlines()]
+        assert [event["seq"] for event in events] == list(range(1, len(events) + 1))
+        assert events[-1]["kind"] == "end" and events[-1]["outcome"] == outcome
+        assert {event["mission_id"] for event in events} == {identifier}
+        assert [event["goal_revision"] for event in events if event["kind"] == "goal_applied"] == (
+            [0, 1] if identifier == first_run else [0])
+    summary = json.loads((root / first_run / "summary.json").read_bytes())
+    assert (summary["goal"], summary["effective_goal"], summary["goal_revision"]) == ("CLI fixture control", revised, 1)
+    assert summary["findings"] == result["findings"]
+    reader = Path(__file__).resolve().parents[3] / ".agents/skills/improve-scout/scripts/archive.py"
+    output = await asyncio.to_thread(
+        subprocess.run, [sys.executable, "-I", str(reader), "latest", "--project", environment.project],
+        capture_output=True, check=True, timeout=10,
+    )
+    latest = json.loads(output.stdout)
+    assert (latest["mission_id"], latest["outcome"], latest["review"]) == (second_run, "cancelled", None)

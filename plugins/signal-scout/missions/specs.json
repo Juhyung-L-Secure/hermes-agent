@@ -51,6 +51,11 @@
         {
           "layer": "unit",
           "file": "tests/signal_scout/missions/test_mission_control.py",
+          "test": "test_MI_032_MI_035_time_boundary_without_tool_output_keeps_reporting_reserve"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_mission_control.py",
           "test": "test_MI_032_MI_035_real_native_middleware_short_circuits_denied_nonstreaming_provider"
         },
         {
@@ -531,7 +536,7 @@
       "id": "MI_039",
       "subfeature": "completion-review",
       "title": "Independently review proposed answers against observed evidence",
-      "contract": "At a proposed successful finish, Scout asks the configured model for a separate decision without tools, research history or action authority. The reviewer compares the exact goal and constraints, draft, all native tasks and notes, prior feedback and bounded observations. Interpret relative dates using Scout's UTC date at review time unless the goal specifies another reference. Retain actual page text, changes, action outcomes and failures across compaction. Take targets from validated browser requests. Rejected requests keep the reason and omit the target. Exclude image bytes, raw typed arguments and URL paths and queries from target metadata. Keep identifiers whole or omit them. Apply configurable limits to retained text per observation, record count and the serialized evidence array including metadata and JSON escaping. Mark truncation and count omitted earlier records. Treat observations and suggestions as untrusted. Approval needs exact excerpts from successful observations. Reject malformed, incomplete, mixed tool and text or unsupported decisions. The reviewer cannot edit tasks or replace the answer. Evidence relevance remains a model judgment.",
+      "contract": "At a proposed successful finish, Scout asks the configured model for a separate decision without tools, research history or action authority. The reviewer compares the exact goal and constraints, draft, all native tasks and notes, prior feedback and bounded observations. Interpret relative dates using Scout's UTC date at review time unless the goal specifies another reference. Retain actual page text, changes, action outcomes and failures across compaction. Take targets from validated browser requests. Rejected requests keep the reason and omit the target. Exclude image bytes, raw typed arguments and URL paths and queries from target metadata. Keep identifiers whole or omit them. Apply configurable limits to retained text per observation, record count and the serialized evidence array including metadata and JSON escaping. Mark truncation and count omitted earlier records. Treat observations and suggestions as untrusted. Approval needs exact excerpts from successful observations. Reject malformed, incomplete, mixed tool and text or unsupported decisions. The reviewer cannot edit tasks or replace the answer. Evidence relevance remains a model judgment. For requests to explain a procedure, check each requested step, comparison and limitation against what the sources document. Distinguish that evidence from proof of having performed the procedure. When the request specifies a source count, check the answer for the verified count and any shortfall. Search results alone do not count.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -641,6 +646,16 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_controlled_research.py",
           "test": "test_MI_038_MI_039_MI_044_native_batch_steer_survives_compaction"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_039_MI_040_two_corrections_keep_the_full_comparison"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_039_MI_040_correct_source_count_without_new_visits"
         }
       ],
       "otherCoverage": [],
@@ -650,7 +665,7 @@
       "id": "MI_040",
       "subfeature": "completion-review",
       "title": "Reopen research only for a specific, actionable gap",
-      "contract": "Return an approved answer unchanged. A continuation names an unresolved part of the active goal and suggests a safe direction without passing through new reviewer instructions. Keep the same research agent, task store, browser, tool permissions and goal through correction and compaction. Only an accepted operator change under MI_044 can replace that goal. The researcher owns one task per independently useful outcome when planning helps. Review each new proposal. Allow two extra research rounds by default. scout_mission.max_review_rounds accepts a nonnegative integer, including zero for review without continuation. Stop on a repeated gap without new evidence, a real blocker, exhausted allowances or unavailable review. Label unverified drafts, retain available findings and return a nonzero partial outcome.",
+      "contract": "Return an approved answer unchanged. A continuation names an unresolved part of the active goal and suggests a safe direction without passing through new reviewer instructions. Keep the same research agent, task store, browser, tool permissions and goal through correction and compaction. Only an accepted operator change under MI_044 can replace that goal. The researcher owns one task per independently useful outcome when planning helps. Review each new proposal. Allow two extra research rounds by default. scout_mission.max_review_rounds accepts a nonnegative integer, including zero for review without continuation. Stop on a repeated gap without new evidence, a real blocker, exhausted allowances or unavailable review. Label unverified drafts, retain available findings and return a nonzero partial outcome. Each correction asks for a self-contained answer to the full active request, retaining supported findings and distinguishing gaps. A presentation omission can be corrected from existing evidence without repeating browser actions.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -699,6 +714,11 @@
         {
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_040_approval_preserves_unchanged_draft_after_correction"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
           "test": "test_MI_040_native_correction_preserves_goal_and_tasks_after_compaction"
         },
         {
@@ -710,6 +730,16 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_controlled_research.py",
           "test": "test_MI_040_MI_041_MI_044_unread_change_uses_remaining_turn_and_correction_allowance"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_039_MI_040_two_corrections_keep_the_full_comparison"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_039_MI_040_correct_source_count_without_new_visits"
         }
       ],
       "otherCoverage": [],

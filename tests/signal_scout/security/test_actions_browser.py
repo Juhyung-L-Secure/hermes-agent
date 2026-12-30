@@ -203,6 +203,68 @@ with Browser(config) as browser:
 ''', timeout=120)
 
 
+def test_BR_009_page_changes_resolve_each_live_control_once(fixture_web: WebFixture) -> None:
+    stack, _, _, _ = fixture_web
+    proof = stack.browser_probe(SETUP + r'''
+from collections import Counter
+from unittest.mock import patch
+
+commands = Counter()
+native = g._CDP.command
+
+def command(cdp, method, *args, **kwargs):
+    commands[method] += 1
+    return native(cdp, method, *args, **kwargs)
+
+config['browser']['page_update_timeout'] = 60
+with Browser(config) as browser, patch.object(g._CDP, 'command', command):
+    gate = browser.session()
+    opened = gate.request({'action': 'navigate', 'args': {'url': 'http://public.test/observation-controls'}})
+    assert opened['status'] == 'success', opened
+    assert gate.take_page_observation().snapshot is None
+    commands.clear()
+    assert gate.take_page_observation() is None
+    baseline = commands.copy()
+    counts = {}
+    for distinct in (19, 239):
+        browser.command('eval', """(count => {
+            window.clicks = [];
+            const buttons = Array.from({length: count}, (_, index) => {
+                const button = document.createElement('button');
+                button.textContent = 'Pick';
+                button.onclick = event => clicks.push([index, event.isTrusted]);
+                document.body.append(button);
+                return button;
+            });
+            for (let i = count; i < 239; ++i) {
+                buttons[i % count].setAttribute('data-step-' + i, '');
+            }
+            return true;
+        })(""" + str(distinct) + ")")
+        commands.clear()
+        page = gate.take_page_observation()
+        counts[distinct] = commands - baseline
+        assert page is not None and page.failure is None and page.note is None, page
+        assert page.snapshot is None and page.png is None
+        assert len(page.changes) == 239
+        refs = [reference(change, 'Pick') for change in page.changes[:distinct]]
+        assert len(set(refs)) == distinct
+        for index, change in enumerate(page.changes):
+            prefix = 'Added' if index < distinct else f'Changed attribute data-step-{index} on'
+            assert change == f'{prefix} button "Pick" [{refs[index % distinct]}]', change
+        for change in (page.changes[0], page.changes[-1]):
+            clicked = gate.request({'action': 'click', 'args': {'ref': reference(change, 'Pick')}})
+            assert clicked['status'] == 'success' and 'snapshot' not in clicked['data'], clicked
+        assert browser.command('eval', 'window.clicks')['result'] == [[0, True], [238 % distinct, True]]
+        assert gate.take_page_observation() is None
+    print(json.dumps(counts))
+    for distinct, extra in counts.items():
+        assert extra['Accessibility.getFullAXTree'] == 0
+        assert extra['DOM.describeNode'] <= distinct and extra.total() <= 3 * distinct, counts
+''', timeout=180)
+    print(proof)
+
+
 @pytest.mark.parametrize('retries', [0,1,4])
 def test_AG_008_stalled_image_returns_ready_before_image_completion(
     fixture_web: WebFixture, retries: int

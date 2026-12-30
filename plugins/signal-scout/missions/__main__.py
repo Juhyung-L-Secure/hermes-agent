@@ -68,7 +68,8 @@ def research(
     provider, model = config["model"]["provider"], config["model"]["default"]
     control = MissionControl(config["scout_mission"])
     with control_stream(request.control) as stream, plugin.reporting.MissionReports(
-            request.text, config['scout_reporting'], console, delivery=delivery, stream=stream) as reports:
+            request.text, config['scout_reporting'], console, delivery=delivery, stream=stream,
+            mission_id=request.mission_id) as reports:
         agent = None
         result: ConversationResult = {}
         failure_reason = None
@@ -134,11 +135,14 @@ def main(argv: Sequence[str] | None = None) -> MissionOutcome:
     args = parser.parse_args(argv)
     os.umask(0o077)
     data = json.load(sys.stdin)
-    if not isinstance(data, dict) or "text" not in data or data.keys() - {"text", "discord", "control"}:
+    if not isinstance(data, dict) or "text" not in data or data.keys() - {"text", "discord", "control", "mission_id"}:
         raise ValueError("Invalid Scout research request.")
     if "control" in data and (not isinstance(data["control"], str) or not re.fullmatch("[0-9a-f]{32}", data["control"])):
         raise ValueError("Invalid Scout control request.")
-    request = MissionRequest(data["text"], data.get("control"))
+    if "mission_id" in data and ("control" not in data or not isinstance(data["mission_id"], str)
+            or not re.fullmatch("[0-9a-f]{32}", data["mission_id"]) or data["mission_id"] == data["control"]):
+        raise ValueError("Invalid Scout mission identifier.")
+    request = MissionRequest(data["text"], data.get("control"), data.get("mission_id"))
     config = load_settings()
     configure_logging("scout", config)
     delivery = None

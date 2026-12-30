@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, TypeAlias
 
 import pytest
 
-from tests.signal_scout.support.unit_browser import AbortableTransport, navigation, transport
+from tests.signal_scout.support.unit_browser import AbortableTransport, is_action_failure, navigation, transport
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -140,6 +140,204 @@ def test_BR_007_invalid_requests_do_not_borrow_and_idle_events_evict_detached_se
     assert [message['method'] for message in wire.sent].count('Target.attachToTarget') == 2
     assert [message['id'] for message in wire.sent] == [1, 2, 3, 4, 5]
     gate._disconnect()
+
+
+class FrameWire(Wire):
+    def __init__(self, trigger: str) -> None:
+        super().__init__()
+        self.trigger = trigger
+        self.loader = 'original'
+        self.child = False
+        self.root = 'attached-owned-page'
+        self.captured = False
+        self.late: JsonObject | None = None
+        self.timeouts = 0
+
+    def recv(self, **kwargs: object) -> str:
+        if not self.pending:
+            self.timeouts += 1
+            raise TimeoutError('No reply from detached session')
+        return super().recv(**kwargs)
+
+    def frame_tree(self, session: str | None) -> JsonObject:
+        if session == 'attached-remote':
+            return {'frame': {'id': 'child', 'parentId': 'root', 'loaderId': 'inner'}}
+        children = [{'frame': {'id': 'sibling', 'loaderId': 'local'}}]
+        if self.trigger == 'after_child' and self.child:
+            children.insert(0, {'frame': {'id': 'child', 'loaderId': 'inner'}})
+        return {'frame': {'id': 'root', 'loaderId': self.loader}, 'childFrames': children}
+
+    def send(self, raw: str) -> None:
+        if self.late:
+            self.pending.append(self.late)
+            self.late = None
+        super().send(raw)
+        command = self.sent[-1]
+        method, params, session = command['method'], command['params'], command.get('sessionId')
+        reply = self.pending[-1]['result']
+        if method == 'Input.dispatchMouseEvent' and params['type'] == 'mouseReleased':
+            self.loader, self.child = 'next', True
+            if self.trigger == 'root_drain':
+                self.pending.append({'method': 'Target.detachedFromTarget', 'params': {'sessionId': session}})
+            destination = {'frameId': 'root', 'loaderId': self.loader}
+            for name, values in (
+                ('Page.frameStartedNavigating', destination),
+                ('Page.frameNavigated', {'frame': {'id': 'root', 'loaderId': self.loader}}),
+                ('Page.lifecycleEvent', {**destination, 'name': 'DOMContentLoaded'}),
+            ):
+                self.pending.append({'sessionId': session, 'method': name, 'params': values})
+        elif method in {'Page.reload', 'Target.activateTarget'}:
+            self.loader, self.child = 'next', True
+            if method == 'Target.activateTarget':
+                self.root = 'attached-' + params['targetId']
+        elif method == 'Target.getTargets':
+            reply['targetInfos'] = [{'targetId': tab, 'type': 'page'} for tab in ('owned-page', 'second')]
+            if self.child:
+                reply['targetInfos'].append({'targetId': 'remote', 'type': 'iframe'})
+        elif method == 'Page.getFrameTree':
+            reply['frameTree'] = self.frame_tree(session)
+        elif method == 'Page.createIsolatedWorld':
+            reply['executionContextId'] = 1
+            if self.trigger == 'after_child' and self.captured and params['frameId'] == 'sibling':
+                self.pending.insert(0, {'method': 'Target.detachedFromTarget', 'params': {'sessionId': 'attached-remote'}})
+        elif method == 'Runtime.evaluate':
+            if params['expression'] == 'document':
+                reply['result'] = {'objectId': 'doc'}
+            elif '__scoutPageChanges' in params['expression']:
+                reply['result'] = {'value': {'id': 'new', 'blank': False, 'sequence': 0, 'records': []}}
+            else:
+                reply['result'] = {'value': {'url': 'https://public.test/next', 'readyState': 'complete'}}
+        elif method == 'DOM.describeNode':
+            reply['node'] = {'backendNodeId': 1}
+        elif method == 'Accessibility.getFullAXTree':
+            if session == 'attached-remote':
+                self.captured = True
+            reply['nodes'] = [{'nodeId': '1', 'frameId': params['frameId'], 'backendDOMNodeId': 2,
+                               'role': {'value': 'button'}, 'name': {'value': params['frameId']}}]
+        if session == 'attached-remote' and self.child:
+            self.interrupt(method)
+
+    def interrupt(self, method: str) -> None:
+        event = {'method': 'Target.detachedFromTarget', 'sessionId': self.root}
+        if self.trigger == 'unrelated':
+            self.pending.insert(0, {'method': 'Target.targetDestroyed', 'sessionId': self.root, 'params': {'targetId': 'foreign'}})
+            for params in ({'sessionId': 'old', 'targetId': 'remote'}, {}, {'sessionId': 42}):
+                self.pending.insert(0, {**event, 'params': params})
+            return
+        if self.trigger == 'before_world':
+            self.pending.append({**event, 'params': {'sessionId': 'attached-remote'}})
+        elif self.trigger in {method, 'root_pending', 'Inspector.detached', 'Target.targetDestroyed'}:
+            self.late = self.pending.pop()
+            if self.trigger == 'Inspector.detached':
+                self.pending.append({'method': self.trigger, 'sessionId': 'attached-remote',
+                                     'params': {'reason': 'Render process gone.'}})
+            elif self.trigger == 'Target.targetDestroyed':
+                self.pending.append({'method': self.trigger, 'sessionId': self.root, 'params': {'targetId': 'remote'}})
+            else:
+                session = self.root if self.trigger == 'root_pending' else 'attached-remote'
+                self.pending.append({**event, 'params': {'sessionId': session}})
+        else:
+            return
+        self.child = False
+
+
+def _observe_action(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, trigger: str, action: str = 'click',
+) -> BrowserResult:
+    gate = boundary.session
+    del gate._execute, gate._snapshot, gate._run
+    gate._cdp = None
+    wire = FrameWire(trigger)
+    monkeypatch.setattr(cdp_module, 'connect', lambda *args, **kwargs: wire)
+    monkeypatch.setattr(lifetime._RequestBrowser, 'verify_control', lambda _: None)
+    monkeypatch.setattr(gate, '_scroll', lambda *_: None)
+    monkeypatch.setattr(gate, '_point', lambda *_: (20, 30))
+    assert '- button "root" [@s1]' in gate.request({'action': 'snapshot', 'args': {}})['data']['snapshot']
+    args = {'click': {'ref': '@s1'}, 'switch_tab': {'target_id': 'second'}, 'reload': {}}[action]
+    result = gate.request({'action': action, 'args': args})
+    gate._disconnect()
+    effects = [item['params'].get('type', item['method']) for item in wire.sent
+               if item['method'] in {'Page.reload', 'Target.activateTarget', 'Input.dispatchMouseEvent'}]
+    assert effects == {'click': ['mousePressed', 'mouseReleased'], 'reload': ['Page.reload'],
+                       'switch_tab': ['Target.activateTarget']}[action]
+    assert wire.timeouts == 0
+    if trigger == 'before_world':
+        assert [item['method'] for item in wire.sent if item.get('sessionId') == 'attached-remote'] == ['Page.getFrameTree']
+    if trigger == 'unrelated':
+        assert [item['params']['targetId'] for item in wire.sent if item['method'] == 'Target.attachToTarget'] == [
+            'owned-page', 'remote']
+    return result
+
+
+@pytest.mark.parametrize('trigger', ['Page.getFrameTree', 'Page.createIsolatedWorld', 'Accessibility.getFullAXTree',
+                                     'before_world', 'unrelated', 'Inspector.detached', 'Target.targetDestroyed',
+                                     'after_child'])
+def test_BR_007_AE_007_AG_008_acknowledged_click_observes_only_attached_frames(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, trigger: str,
+) -> None:
+    result = _observe_action(boundary, monkeypatch, trigger)
+    data = result['data']
+    assert result['execution_started'] and data['target_id'] == 'owned-page'
+    assert data['observation']['state'] == 'ready' and data['observation']['commands_acknowledged'] is True
+    assert data['triage']['browser_use'] == 'ready'
+    assert '- button "root"' in data['snapshot'] and '- button "sibling"' in data['snapshot']
+    if trigger == 'after_child':
+        assert result['status'] == 'success' and 'failure' not in data
+        assert data['snapshot'].startswith('[Scout inspection incomplete:') and '"child"' not in data['snapshot']
+        return
+    if trigger == 'unrelated':
+        assert result['status'] == 'success' and data['observation']['action_completed'] is True
+        assert '- button "child"' in data['snapshot'] and 'incomplete' not in data['snapshot']
+        return
+    assert result['status'] == 'incomplete' and data['observation']['action_completed'] is False
+    assert data['snapshot'].startswith('[Scout inspection incomplete:') and '"child"' not in data['snapshot']
+    failure = data['failure']
+    assert is_action_failure(failure) and failure['kind'] == 'frame_unavailable'
+    assert failure['phase'] == 'observation' and failure['action_acknowledged'] is True
+    assert failure['effect_commands_sent'] == failure['effect_commands_acknowledged'] == 2
+    assert data['operation']['command'] == failure['command']
+    command = dict(failure['command'])
+    expected = {'before_world': 'Page.createIsolatedWorld', 'Inspector.detached': 'Page.getFrameTree',
+                'Target.targetDestroyed': 'Page.getFrameTree'}
+    assert command['method'] == expected.get(trigger, trigger)
+    assert command['sent'] is (trigger != 'before_world')
+    assert not command['response_received'] and not command['acknowledged']
+
+
+@pytest.mark.parametrize('trigger', ['root_drain', 'root_pending'])
+def test_BR_007_AG_008_selected_session_loss_cannot_certify_a_click(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, trigger: str,
+) -> None:
+    result = _observe_action(boundary, monkeypatch, trigger)
+    assert result['status'] == 'incomplete' and 'observation' not in result['data']
+    failure = result['data']['failure']
+    assert is_action_failure(failure) and failure['kind'] == 'inspection_failed'
+    assert failure['phase'] == 'observation' and failure['action_acknowledged'] is True
+    assert failure['effect_commands_acknowledged'] == 2
+
+
+@pytest.mark.parametrize('action', ['reload', 'switch_tab'])
+@pytest.mark.parametrize('trigger', ['Page.getFrameTree', 'Page.createIsolatedWorld', 'root_pending'])
+def test_AG_004_AE_007_selected_page_capture_stops_on_detach(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, action: str, trigger: str,
+) -> None:
+    result = _observe_action(boundary, monkeypatch, trigger, action)
+    data = result['data']
+    assert result['status'] == 'incomplete' and result['execution_started']
+    failure = data['failure']
+    assert is_action_failure(failure) and failure['action_acknowledged'] is True
+    assert failure['phase'] == 'observation' and failure['effect_commands_acknowledged'] == 1
+    if trigger == 'root_pending':
+        assert failure['kind'] == 'inspection_failed'
+        return
+    assert failure['kind'] == 'frame_unavailable'
+    assert data['target_id'] == ('second' if action == 'switch_tab' else 'owned-page')
+    assert data['snapshot'].startswith('[Scout inspection incomplete:') and '"child"' not in data['snapshot']
+    assert '- button "root"' in data['snapshot'] and '- button "sibling"' in data['snapshot']
+    assert data['triage']['browser_use'] == 'ready'
+    assert data['operation']['command'] == failure['command']
+    command = dict(failure['command'])
+    assert command['method'] == trigger and command['sent'] and not command['response_received']
 
 
 def test_BR_007_command_timeout_captures_then_discards_before_next_request(

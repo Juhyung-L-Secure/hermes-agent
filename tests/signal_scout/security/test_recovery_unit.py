@@ -13,7 +13,6 @@ if TYPE_CHECKING:
     from scout_runtime.browser.lifetime import _Transport
     from scout_runtime.browser.session import BrowserSession
 
-    from tests.signal_scout.support.model import JsonObject
     from tests.signal_scout.support.unit_browser import BrowserBoundary, InvokeEffect
 
 
@@ -82,8 +81,10 @@ def test_AG_006_acknowledged_typing_survives_release_timeout(
     boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from types import MethodType
+    from tests.signal_scout.support.unit_browser import transport
 
     gate = boundary.session
+    gate._cdp, sent = transport([{'id': 1, 'sessionId': 'owned-session', 'result': {}}])
     frame = SimpleNamespace(session='owned-session', parent=None)
     binding = SimpleNamespace(tab='owned-page', label_for=None)
     monkeypatch.setitem(gate._refs, '@s1', binding)
@@ -95,29 +96,12 @@ def test_AG_006_acknowledged_typing_survives_release_timeout(
     monkeypatch.setattr(gate, '_call', lambda *_, **__: None)
     monkeypatch.setattr(gate, '_focus', lambda *_: (binding, None))
     monkeypatch.setattr(gate, '_inspect_snapshot', lambda _: '- heading "Current state"')
-    inserted = []
-    def command(method: str, params: JsonObject | None = None, session: str | None = None) -> None:
-        params = {} if params is None else params
-        if method == 'Input.insertText':
-            inserted.append(params['text'])
-        elif method == 'Runtime.releaseObject':
-            from tests.signal_scout.support.unit_browser import transport
-            cdp, _ = transport()
-            try:
-                cdp.command(method, params, session)
-            except TimeoutError:
-                pass
-            gate._cdp = cdp
-            assert gate._authority is not None
-            index = gate._authority.admit(1, method, importlib.import_module('plugins.signal-scout.scout_runtime.browser.facts').Intent.READ)
-            gate._authority.record(index, sent=True)
-            raise TimeoutError('controlled release reply timeout')
-    monkeypatch.setattr(gate, '_command', command)
-    gate._authority = importlib.import_module('plugins.signal-scout.scout_runtime.browser.lifetime').RequestAuthority('typing')
     result = gate.dispatch({'action': 'type', 'args': {'ref': '@s1', 'text': 'exact text'}})
-    assert inserted == ['exact text']
+    assert [(item['method'], item['params']) for item in sent] == [
+        ('Input.insertText', {'text': 'exact text'}), ('Runtime.releaseObject', {'objectId': 'owned-object'})]
     assert result['status'] == 'incomplete'
     assert is_action_failure(result['data']['failure'])
+    assert result['data']['failure']['kind'] == 'command_timeout'
     assert result['data']['failure']['action_acknowledged'] is True
     assert 'method' in result['data']['failure']['command']
     assert result['data']['failure']['command']['method'] == 'Runtime.releaseObject'

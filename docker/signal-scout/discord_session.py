@@ -16,6 +16,7 @@ import tempfile
 from typing import TYPE_CHECKING, Never
 
 from mission_run import ControlSocket, MissionRequest, MissionRun
+from mission_archive import Checkout, LauncherResult, MissionArchive, unique_fields
 
 if TYPE_CHECKING:
     from multiprocessing.process import BaseProcess
@@ -58,18 +59,11 @@ def _launch(environment: "ScoutEnvironment", settings: "DiscordSettings", goal: 
         raise SystemExit(1) from None
 
 
-def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    value = dict(pairs)
-    if len(value) != len(pairs):
-        raise ValueError
-    return value
-
-
 async def _frame(reader: asyncio.StreamReader) -> dict[str, object]:
     line = await reader.readline()
     if not line.endswith(b"\n") or len(line) > _MAX_FRAME:
         raise ValueError
-    value = json.loads(line.decode(), object_pairs_hook=_object)
+    value = json.loads(line.decode(), object_pairs_hook=unique_fields)
     if not isinstance(value, dict):
         raise ValueError
     return value
@@ -105,9 +99,11 @@ class Controller:
         self, environment: "ScoutEnvironment", settings: "DiscordSettings", notify: Callable[[View], None],
     ) -> None:
         self._environment, self._settings, self._notify = environment, settings, notify
+        self._startup = Checkout.read()
         self.view = View()
         self._closed = False
         self._task: asyncio.Task[None] | None = None
+        self._exports: set[asyncio.Task[None]] = set()
         self._child: BaseProcess | None = None
         self._writer: asyncio.StreamWriter | None = None
 
@@ -123,6 +119,7 @@ class Controller:
             return "Enter a research request."
         self._pending: str | None = None
         self._terminal: str | None = None
+        self._report_ready = False
         self._task_revision = -1
         self._task = asyncio.create_task(self._run())
         self._publish(View("starting", goal, run=secrets.token_hex(16)))
@@ -158,9 +155,13 @@ class Controller:
         if self._task is not None:
             self.stop(run=self.view.run)
             await asyncio.shield(self._task)
+        if self._exports:
+            await asyncio.gather(*self._exports)
 
     async def _run(self) -> None:
         phase = "failed"
+        result = LauncherResult(cleanup="not_started")
+        archive = await asyncio.to_thread(MissionArchive.begin, self._environment, self.view, self._startup)
         try:
             if self.view.phase == "stopping":
                 phase = "cancelled"
@@ -175,10 +176,19 @@ class Controller:
                         path.chmod(0o666)
                         listener.listen()
                         listener.setblocking(False)
-                        phase = await self._serve(listener, ControlSocket(mount, secrets.token_hex(16)))
+                        result = LauncherResult()
+                        control = ControlSocket(mount, secrets.token_hex(16), self.view.run)
+                        phase = await self._serve(listener, control)
+                        result = await asyncio.to_thread(LauncherResult.read, mount)
         except (OSError, RuntimeError, ValueError):
             phase = "failed"
-        self._publish(replace(self.view, phase=phase))
+        final = replace(self.view, phase=phase)
+        if archive:
+            export = asyncio.create_task(asyncio.to_thread(
+                archive.finish, result, final, self._report_ready, self.view.phase == "stopping", self._settings.token))
+            self._exports.add(export)
+            export.add_done_callback(self._exports.discard)
+        self._publish(final)
 
     async def _serve(self, listener: socket.socket, control: ControlSocket) -> str:
         child = multiprocessing.get_context("spawn").Process(
@@ -234,6 +244,8 @@ class Controller:
     def _accept(self, event: Mapping[str, object]) -> None:
         view = self.view
         match event:
+            case {"report_ready": report} if len(event) == 1 and report == view.run:
+                self._report_ready = True
             case {"phase": str() as phase} if len(event) == 1 and phase in _TERMINAL:
                 self._terminal = phase
             case {"phase": str() as phase} if len(event) == 1 and phase in _RESEARCH:

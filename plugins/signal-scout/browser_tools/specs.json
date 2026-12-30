@@ -435,12 +435,22 @@
       "id": "BR_007",
       "subfeature": "native-browser-routing",
       "title": "Reuse healthy browser connections between completed actions",
-      "contract": "Sequential normally completed browser requests in the same owned browser generation reuse their healthy private browser connection and valid attached page sessions. Each request retains its own command authority, result and observation. Reuse does not replay an action, skip current target or ownership checks, or let earlier request cleanup or cancellation affect a later request. Connections with command timeout or transport/protocol failure are discarded after any existing bounded diagnostic capture; request expiry, cancellation, browser replacement and mission teardown invalidate and close their owned connection. A later eligible request may connect again under the existing recovery and browser permission policy. Browser actions, feedback, configured deadlines and recovery limits retain their existing meaning. Idle and bootstrap connections release their sockets and readers promptly at shutdown, including when incoming events have paused a receiver. A missing close reply does not consume another browser command deadline.",
+      "contract": "Sequential normally completed browser requests in the same owned browser generation reuse their healthy private browser connection and valid attached page sessions. Each request retains its own command authority, result and observation. A detach notice retires only the named session. Unrelated notices and late replies leave the current command and any replacement session intact. Reuse does not replay an action, skip current target or ownership checks, or let earlier request cleanup or cancellation affect a later request. Connections with command timeout or transport/protocol failure are discarded after any existing bounded diagnostic capture; request expiry, cancellation, browser replacement and mission teardown invalidate and close their owned connection. A later eligible request may connect again under the existing recovery and browser permission policy. Browser actions, feedback, configured deadlines and recovery limits retain their existing meaning. Idle and bootstrap connections release their sockets and readers promptly at shutdown, including when incoming events have paused a receiver. A missing close reply does not consume another browser command deadline.",
       "requiredCoverage": [
         "unit",
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse.py",
+          "test": "test_BR_007_AE_007_AG_008_acknowledged_click_observes_only_attached_frames"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse.py",
+          "test": "test_BR_007_AG_008_selected_session_loss_cannot_certify_a_click"
+        },
         {
           "layer": "unit",
           "file": "tests/signal_scout/browser_tools/test_idle_crash.py",
@@ -734,12 +744,22 @@
       "id": "AE_007",
       "subfeature": "action-evidence",
       "title": "Partial frame inspection and unavailable-target recovery",
-      "contract": "When inspecting embedded pages, Scout skips missing or detached branches and reports incomplete inspection. An explicit screenshot captures the visible viewport, including visible embedded content, without inspecting child documents or reporting their inspection status. Required original target/frame/focus/identity failure rejects without proposed effect or substitution and permits healthy continuation. Scan omissions cannot contaminate later actions. Unknown/protocol/control failures use deterministic triage rather than location-dependent fatal classification. Capture ownership/protection faults restrict persistent browser permission even if other snapshot content is available. Frame inspection never invokes an action approval model. BR_008 owns the automatic image for a newly observed selected document.",
+      "contract": "When inspecting embedded pages, Scout skips missing or detached branches and reports incomplete inspection. After Chrome acknowledges an action, including reload or tab switching, Scout stops waiting for a frame read as soon as Chrome detaches the session or destroys its target. An interrupted read keeps the acknowledgment and marks the action incomplete. Scout retains verified page content with a notice about the missing branch. A detached branch contributes no references even if its reads finished before the final check. Losing the selected session invalidates the observation even while Scout reads another frame. Scout never repeats the input. An explicit screenshot captures the visible viewport, including visible embedded content, without inspecting child documents or reporting their inspection status. Required original target/frame/focus/identity failure rejects without proposed effect or substitution and permits healthy continuation. Scan omissions cannot contaminate later actions. Unknown/protocol/control failures use deterministic triage rather than location-dependent fatal classification. Capture ownership/protection faults restrict persistent browser permission even if other snapshot content is available. Frame inspection never invokes an action approval model. BR_008 owns the automatic image for a newly observed selected document.",
       "requiredCoverage": [
         "unit",
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse.py",
+          "test": "test_AG_004_AE_007_selected_page_capture_stops_on_detach"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse.py",
+          "test": "test_BR_007_AE_007_AG_008_acknowledged_click_observes_only_attached_frames"
+        },
         {
           "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_interactions_integration.py",
@@ -941,6 +961,11 @@
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse.py",
+          "test": "test_AG_004_AE_007_selected_page_capture_stops_on_detach"
+        },
         {
           "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_idle_crash_integration.py",
@@ -1332,6 +1357,16 @@
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse.py",
+          "test": "test_BR_007_AE_007_AG_008_acknowledged_click_observes_only_attached_frames"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_connection_reuse.py",
+          "test": "test_BR_007_AG_008_selected_session_loss_cannot_certify_a_click"
+        },
         {
           "layer": "unit",
           "file": "tests/signal_scout/security/test_navigation_recovery.py",
@@ -1979,7 +2014,7 @@
       "id": "BR_009",
       "subfeature": "action-evidence",
       "title": "Deliver ordered changes for the current page",
-      "contract": "During research, Scout observes changes to the selected live document between model calls. The automatic page check has its own browser.page_update_timeout, initially 10 seconds, subject to the overall request deadline. Changing the document wait leaves an explicit page update limit intact. Configurations without this setting retain their existing browser.observation_timeout for both operations. The next logical model request receives the pending changes as readable browser data in arrival order, with one entry per observed change. New or changed controls in the main document, including controls inside a newly added menu, carry usable references when Scout can identify the live elements. A removed or unavailable element stays descriptive. An update must never bind a reference to a lookalike. Updates can be used directly for interaction without another full snapshot. A confirmed document switch discards pending changes from the previous document. A new baseline covers changes already reflected in it and leaves later changes pending. Changes arriving after the request's batch was taken belong to the following request. Retries reuse the batch for the input being resent. A retry of unchanged input leaves later changes pending for a new inference. Browser data keeps the untrusted content boundary and does not rewrite already sent messages or create an extra model call. If observation becomes unavailable, Scout discloses the gap and refreshes the view when possible. A retired browser generation cannot publish changes as current.",
+      "contract": "During research, Scout observes changes to the selected live document between model calls. The automatic page check has its own browser.page_update_timeout, initially 10 seconds, subject to the overall request deadline. Changing the document wait leaves an explicit page update limit intact. Configurations without this setting retain their existing browser.observation_timeout for both operations. The next logical model request receives the pending changes as readable browser data in arrival order, with one entry per observed change. New or changed controls in the main document, including controls inside a newly added menu, carry usable references when Scout can identify the live elements. A removed or unavailable element stays descriptive. An update must never bind a reference to a lookalike. Updates can be used directly for interaction without another full snapshot. A confirmed document switch discards pending changes from the previous document. A new baseline covers changes already reflected in it and leaves later changes pending. Changes arriving after the request's batch was taken belong to the following request. Retries reuse the batch for the input being resent. A retry of unchanged input leaves later changes pending for a new inference. Browser data keeps the untrusted content boundary and does not rewrite already sent messages or create an extra model call. If observation becomes unavailable, Scout discloses the gap and refreshes the view when possible. A retired browser generation cannot publish changes as current. Repeated mentions of one live control in a single update must preserve each change without repeating the full browser lookup for every mention. Distinct controls remain independently actionable even when their descriptions match.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -2039,6 +2074,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_native_integration.py",
           "test": "test_BR_008_BR_009_AG_006_native_research_discards_late_viewport"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/security/test_actions_browser.py",
+          "test": "test_BR_009_page_changes_resolve_each_live_control_once"
         }
       ],
       "otherCoverage": [],

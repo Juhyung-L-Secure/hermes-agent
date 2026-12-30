@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import logging
 from typing import TYPE_CHECKING, cast
 
@@ -125,8 +125,14 @@ _OBSERVER = r'''
     };
     globalThis.__scoutPageChanges = (after = Infinity) => {
         collect(observer.takeRecords());
+        const controls = new Map();
+        const changedControl = node => {
+            if (!live(node)) return null;
+            if (!controls.has(node)) controls.set(node, [controls.size, plain(describe(node)).slice(0, 512)]);
+            return controls.get(node);
+        };
         const changes = records.filter(([number]) => number > after).map(([number, text, nodes, direct]) =>
-            [number, text, nodes.map(node => live(node) ? plain(describe(node)).slice(0, 512) : null), direct]);
+            [number, text, nodes.map(changedControl), direct]);
         return {id: `${id}:${occurrence}`, sequence, records: changes, blank: location.href === 'about:blank'};
     };
 })()
@@ -141,6 +147,8 @@ class PageObservation:
     note: str | None = None
     failure: "BrowserResult | None" = None
     viewport: "Viewport | None" = None
+    target_id: str | None = None
+    link_fingerprints: tuple[bytes, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True)
@@ -159,20 +167,34 @@ class _Cursor:
 
 
 @dataclass(frozen=True)
+class _Control:
+    identity: int
+    label: str
+
+
+@dataclass(frozen=True)
 class _Change:
     number: int
     text: str
-    controls: tuple[str | None, ...]
+    controls: tuple[_Control | None, ...]
     direct: bool
+
+
+def _changed_control(value: object) -> _Control | None:
+    if value is None:
+        return None
+    if (not isinstance(value, list) or len(value) != 2 or type(value[0]) is not int
+            or not 0 <= value[0] < 256 or not isinstance(value[1], str) or len(value[1]) > 512):
+        raise BrowserFailure('Invalid selected page control.')
+    return _Control(value[0], value[1])
 
 
 def _change(record: object, number: int) -> _Change:
     if (not isinstance(record, list) or len(record) != 4 or type(record[0]) is not int
             or record[0] != number or not isinstance(record[1], str) or len(record[1]) > 512
-            or not isinstance(record[2], list) or len(record[2]) > 256 or type(record[3]) is not bool or any(
-                label is not None and (not isinstance(label, str) or len(label) > 512) for label in record[2])):
+            or not isinstance(record[2], list) or len(record[2]) > 256 or type(record[3]) is not bool):
         raise BrowserFailure('Invalid selected page observation.')
-    return _Change(number, record[1], tuple(record[2]), record[3])
+    return _Change(number, record[1], tuple(_changed_control(item) for item in record[2]), record[3])
 
 
 def _read(session: "BrowserSession", root: "_Frame", after: int | None = None) -> tuple[str, int, list[_Change], bool]:
@@ -242,23 +264,22 @@ def _control(session: "BrowserSession", root: "_Frame", key: _DocumentKey,
 
 
 def _describe(session: "BrowserSession", records: list[_Change], current: list[_Change],
-              bindings: "dict[tuple[int, int], _Binding]") -> tuple[str, ...]:
+              bindings: "dict[int, _Binding]") -> tuple[str, ...]:
     if not bindings:
         return tuple(change.text for change in records)
     refs = {binding: ref for ref, binding in session._refs.items()}
-    live = {(change.number, i) for change in current for i, label in enumerate(change.controls) if label is not None}
+    live = {(change.number, i) for change in current for i, control in enumerate(change.controls) if control is not None}
     descriptions = []
     for change in records:
         text = change.text
-        for i, label in enumerate(change.controls):
-            slot = change.number, i
-            if slot not in live or slot not in bindings:
+        for i, control in enumerate(change.controls):
+            if control is None or (change.number, i) not in live or control.identity not in bindings:
                 continue
-            ref = session._reference(bindings[slot], refs)
+            ref = session._reference(bindings[control.identity], refs)
             if change.direct:
                 text = f'{text[:-1]} [{ref}]'
             else:
-                text += f'\n- {label} [{ref}]'
+                text += f'\n- {control.label} [{ref}]'
         descriptions.append(text)
     return tuple(descriptions)
 
@@ -293,7 +314,7 @@ def collect_page(session: "BrowserSession") -> PageObservation | None:
             and cursor.document.target == document.target and cursor.document.key.session != key.session):
         notes.append('The browser connection changed between observations. The view has been refreshed.')
 
-    snapshot = None
+    page = None
     png = None
     new_page = not unchanged and (cursor is not None or not blank)
     viewport = new_page or (unchanged and cursor.pending_viewport)
@@ -308,15 +329,13 @@ def collect_page(session: "BrowserSession") -> PageObservation | None:
             page = session._page(target, observed_root=root)
             if page.key != key or page.ready_state == 'loading':
                 raise BrowserFailure('Selected page is changing.')
-            snapshot = page.snapshot
         session._browser.verify_control()
 
     pending = records if unchanged and not missed else []
-    bindings: dict[tuple[int, int], _Binding] = {}
-    for change in pending:
-        for index, label in enumerate(change.controls):
-            if label is not None and (binding := _control(session, root, key, change.number, index)):
-                bindings[change.number, index] = binding
+    latest = {control.identity: (change.number, index) for change in pending
+              for index, control in enumerate(change.controls) if control is not None}
+    bindings = {control_id: binding for control_id, slot in latest.items()
+                if (binding := _control(session, root, key, *slot)) is not None}
 
     final_key, final_root = _root(session, target)
     final_identity, _, current, _ = _read(session, final_root, after if bindings else None)
@@ -326,7 +345,9 @@ def collect_page(session: "BrowserSession") -> PageObservation | None:
         session._view.verify(session, current=(final_key, final_root))
     changes = _describe(session, pending, current, bindings)
     session._page_cursor = _Cursor(document, sequence)
-    if snapshot is not None or png or changes or notes:
+    if page is not None or png or changes or notes:
         note = ' '.join(notes) or None
-        return PageObservation(snapshot, png, changes, note, viewport=cast("View", session._view).public() if png else None)
+        return PageObservation(page.snapshot if page else None, png, changes, note, target_id=target,
+                               link_fingerprints=page.link_fingerprints if page else (),
+                               viewport=cast("View", session._view).public() if png else None)
     return None

@@ -84,6 +84,7 @@ class _HostConfig(TypedDict):
 
 class _Mount(TypedDict):
     Type: str
+    Name: NotRequired[str]
     Source: str
     Destination: str
     RW: bool
@@ -156,6 +157,7 @@ class BrowserRun:
         self.project = self.model["name"]
         self.run = uuid.uuid4().hex
         self.container: str | _PendingCreate | None = None
+        self.image_id: str | None = None
         self.endpoint: str | None = None
         self.generation = 1
         self.lock: int | None = None
@@ -441,6 +443,8 @@ class BrowserRun:
                         raise OwnershipError('Browser control ownership verification failed.')
                     phase = 'repair_publish'
                     publish(endpoint)
+                    if info.get('Image') != self.image_id:
+                        self.image_id = None
                     diagnostics.owner = _DiagnosticOwner(self, candidate)
                     return 'ready', None
                 time.sleep(min(0.05, self._remaining(deadline, cancelled)))
@@ -506,7 +510,8 @@ class BrowserRun:
             self._diagnostics.start()
             deadline = time.monotonic() + self.config["scout_lifecycle"]["startup_timeout"]
             while time.monotonic() < deadline:
-                if not self.inspect_owned()["State"]["Running"]:
+                info = self.inspect_owned()
+                if not info["State"]["Running"]:
                     raise RuntimeError("Browser startup failed.")
                 result = subprocess.run(["docker", "exec", identifier, "python3", "-m", "scout_runtime.browser.chromium", "--status"],
                                         capture_output=True, text=True,
@@ -514,6 +519,7 @@ class BrowserRun:
                 if result.returncode == 0:
                     record = json.loads(result.stdout)
                     self.endpoint = record["endpoint"]
+                    self.image_id = info.get("Image")
                     return self
                 time.sleep(0.05)
             raise RuntimeError("Browser startup timeout.")

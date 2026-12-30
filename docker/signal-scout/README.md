@@ -15,6 +15,7 @@ Run commands from repository root. Requires Linux Docker Engine, Compose with na
 | `browser_smoke.py` | Operator smoke command using the shared browser lifecycle |
 | `mission_run.py` | Foreground mission ownership and native headed browser launch |
 | `discord_control.py`, `discord_session.py`, `discord_board.py` | Discord commands, the owned launcher and the live task image |
+| `mission_archive.py` | Private local evidence for each Discord launch and read-only collection for foreground trials |
 | `../../plugins/signal-scout/scout_runtime/network/` | Direct `scout_runtime.network.firewall` and `scout_runtime.network.proxy` module entrypoints |
 | `chromium-seccomp.json` | Browser container namespace sandbox syscall profile |
 | `../../plugins/signal-scout/scout_runtime/` | Importable browser/network runtime, settings/readiness, mission data, and logging |
@@ -52,6 +53,8 @@ docker compose -f docker/signal-scout/compose.yaml build scout browser proxy
 ```
 
 One command owns one foreground mission. Normal stderr shows browser startup, model steps, proposed actions and activities, browser results, native recoverable warnings, and the outcome. Stdout contains a final answer on success or a labeled partial report on incomplete research. Exit codes are `0` for completed research with a nonempty answer, `1` for execution or cleanup failure, `2` for invalid input, and `130` for handled Ctrl+C. Closing the last Chromium window can trigger automatic browser replacement while a mission is running. Use Ctrl+C in the mission terminal to stop Scout. This stops the owned browser, closes diagnostic observers and restores helpers to their initial state while retaining auth and log volumes.
+
+For `improve-scout` trials, the launcher enforces the trial deadline even if the supervisor exits. If the launcher detects expiry first, it cancels the mission and returns `124`. Resource creation and cleanup can take longer than the trial limit. If the supervisor disappears before recording the exit code and cleanup result, those fields remain unknown.
 
 The researcher uses `browser_scout`, `todo_list`, and `scout_report_blocker` to browse, track tasks, and report obstacles. It can also list and read [behavior guides](../../plugins/signal-scout/README.md#research-guidance-lifecycle) with `skills_list` and `skill_view`. Scout loads the required `signal-scout:browser-research` skill before inference. A missing or disabled research guide stops startup.
 
@@ -122,6 +125,8 @@ python -m pm.build_env --source . --out "$HOME/.local/share/scout-discord" --gro
 
 For a [named worker](#use-a-named-development-worker), add `--environment /absolute/path/to/environment.json` to the second command. Run one controller for the bot. Keep that process running while you want to receive commands. It registers the server's `/scout` commands. A connected bot can be idle between missions.
 
+When upgrading to private mission reviews, let the current mission finish and stop the controller. Rebuild the Scout images and restart the controller from the same checkout. Older Scout images reject the mission ID that the updated controller sends.
+
 | Command | Result |
 | --- | --- |
 | `/scout status` | Check the current phase and task progress. |
@@ -132,6 +137,33 @@ For a [named worker](#use-a-named-development-worker), add `--environment /absol
 The buttons on the board use the same commands. Start and Change open a form. Enter the complete new goal when changing direction. A queued change can wait for a tool batch to finish. Check the board for the active goal. A task can be marked done before the completion review accepts the research.
 
 The board updates in place when Scout changes its task list. It can skip intermediate edits when Discord is slow. The periodic dashboard and final Markdown still go to the report channel. The controller only operates missions it starts. It cannot take over an independently launched CLI mission or resume a mission after a host crash.
+
+### Review a Discord launch locally
+
+The controller saves each launch under `$XDG_STATE_HOME/signal-scout/mission-reviews/PROJECT/MISSION_ID`. The default state directory is `~/.local/state`. The main project is `signal-scout-bootstrap`. For a worker, use the exact project from `worker_env.py prepare`.
+
+Ask the nominated worker to `$improve-scout review new Discord missions`, or inspect one launch offline from the checkout.
+
+```bash
+.venv/bin/python -I .agents/skills/improve-scout/scripts/archive.py latest --project signal-scout-bootstrap
+.venv/bin/python -I .agents/skills/improve-scout/scripts/archive.py MISSION_ID --project PROJECT --steps 1 3
+```
+
+The controller creates a private folder before launch. After cleanup, a network-disabled collector uses the observed Scout image to read just that mission's directory. It accepts only regular files up to 8 MiB each. A missing ownership confirmation, mismatched request, or damaged record leaves a gap. The board can show the final result while the export finishes.
+
+| Local file | How to read it |
+| --- | --- |
+| `receipt.json` | `starting` means the export has yet to finish or the host stopped. The controller replaces the receipt last with `complete` or `partial`, file hashes, and any gaps. Check the launch outcome, cancellation, and cleanup separately. The host cannot confirm report delivery. |
+| `summary.json` | Bounded excerpts from the original request, applied request, tasks, findings, stop reason, and limitations. Links and suspected secrets are filtered. Check `omissions` for redacted or unavailable fields. |
+| `events.jsonl` | Ordered mission events. An interrupted mission may have only a prefix. A queued goal changes the evaluation only after Scout applies it. |
+
+Keep these files private. Excerpts can contain sensitive information and untrusted text. The launcher's OS account owns the folders (`0700`) and files (`0600`). Workers on that account share its permissions. Allow the nominated worker to read only the selected exports. The controller never posts these files to Discord. They stay local until you remove them. Check the controller's stderr for storage errors. The original reports stay on Scout's private volume.
+
+### Verify which revision ran
+
+The receipt records the host revision when Git reports the same revision and dirty flag at controller startup and mission launch. `host_dirty` covers tracked and untracked Python sources under `docker/signal-scout` and `plugins/signal-scout`. Restart the controller after changing its code. The receipt also records the observed Scout and browser image IDs, the model, reasoning effort, browser mode, and mission limits when known. If a replacement browser has a different or unknown image ID, the receipt omits the browser ID for the whole mission.
+
+To confirm an image fix, keep a separate private build receipt with the successful build and verification results. Record the full Git `revision`, the build tree's `dirty` flag, and the `images` object with the exact `scout` and `browser` IDs from the [worker verifier](../../.agents/skills/verify-scout/SKILL.md). Keep any source diff and its hash with the build receipt. Use a clean, verified revision and match both IDs to the launch. If the build record is missing or the IDs differ, deployment remains unconfirmed.
 
 ## Ownership and lifetime
 
@@ -212,6 +244,8 @@ Scout filters advertising requests in both browser modes, including when the ope
 The browser image includes a fixed [uBlock Origin Lite release](https://github.com/uBlockOrigin/uBOL-home/releases). To update the filter lists, update the Chromium archive and its SHA-256 digest in the Dockerfile, rebuild the images, and rerun the `SR_025` tests. Changing the setting alone needs no rebuild.
 
 Command timeouts are integers from 1 through 120 seconds. Proxy/lifecycle timeouts range from 1 through 300 seconds. Log size ranges from 1 through 1024 MiB, backup count from 1 through 20, and level is DEBUG, INFO, WARNING, or ERROR.
+
+Scout limits each Codex model call attempt to 30 seconds, even when the model is still responding. To change this limit, edit `HERMES_CODEX_HARD_TIMEOUT_SECONDS` in [services/scout.yaml](services/scout.yaml). Each retry gets its own timer.
 
 Hermes `agent.api_max_retries` counts total native application attempts. Value 1 means no retry; value 6 allows initial request plus 5 retries. Scout retains native retries and backoff, and uses mission-scoped middleware plus the native classified-error hook to stop after the configured total, including responses that native validation rejects after transport returns. Exhaustion logs its application-attempt count and ends the mission with failure. Permanent authentication/configuration errors retain native classification. Retry preserves the pending request, conversation prefix and completed browser effects. SDK retries can produce additional wire requests; the application budget does not claim a wire-attempt limit.
 

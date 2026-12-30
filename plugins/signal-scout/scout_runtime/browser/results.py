@@ -93,6 +93,7 @@ class RecoveryDetails(TypedDict, total=False):
 class BrowserData(TypedDict, total=False):
     action_reference: str
     snapshot: str
+    link_fingerprints: tuple[bytes, ...]
     note: str
     target_id: str
     requested_url: str

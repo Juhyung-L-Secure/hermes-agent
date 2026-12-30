@@ -10,6 +10,8 @@ services:
       dockerfile: docker/signal-scout/Dockerfile
       target: runtime
     user: "10000:10000"
+    environment:
+      HERMES_CODEX_HARD_TIMEOUT_SECONDS: "30"
     init: true
     read_only: true
     cap_drop: [ALL]

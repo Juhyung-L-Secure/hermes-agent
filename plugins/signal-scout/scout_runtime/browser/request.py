@@ -1,6 +1,7 @@
 from collections.abc import Mapping
 from copy import deepcopy
 from enum import Enum
+import hashlib
 import re
 from typing import NotRequired, TypedDict, cast
 from urllib.parse import urlsplit
@@ -19,7 +20,9 @@ class BrowserRequest(TypedDict):
 def validated_request_target(action: str, args: dict[str, str]) -> dict[str, str]:
     match action:
         case "navigate":
-            return {"requested_host": urlsplit(args["url"]).hostname or ""}
+            url = args["url"]
+            return {"requested_host": urlsplit(url).hostname or "",
+                    "requested_fingerprint": hashlib.sha256(url.encode()).hexdigest()}
         case "click" | "type":
             return {"ref": args["ref"]}
         case "keypress":

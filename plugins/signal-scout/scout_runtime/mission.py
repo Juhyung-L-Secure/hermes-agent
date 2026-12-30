@@ -18,6 +18,7 @@ MissionMode = Literal['research', 'report_only', 'stopped']
 class MissionRequest:
     text: str
     control: str | None = field(default=None, repr=False)
+    mission_id: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.text, str) or not self.text.strip():
@@ -69,7 +70,7 @@ class MissionControl:
             self.mode = 'stopped'
             self.hard_stopped = True
             self.reason = 'Browser execution containment failed.'
-        if self.mode == 'research' and self.clock() - self.started >= self.policy['research_seconds']:
+        if self.mode == 'research' and self.remaining_research_seconds() <= 0:
             self.require_report('Research time allowance reached.')
         if self.mode == 'report_only' and self.remaining_report_seconds() <= 0:
             self.mode = 'stopped'
@@ -80,8 +81,11 @@ class MissionControl:
             self.require_report('Research model request allowance reached.')
         return self.mode == 'research'
 
+    def _remaining_seconds(self, started: float, seconds: float) -> float:
+        return max(0, started + seconds - self.clock())
+
     def remaining_research_seconds(self) -> float:
-        return max(0, self.policy['research_seconds'] - (self.clock() - self.started))
+        return self._remaining_seconds(self.started, self.policy['research_seconds'])
 
     def before_model_request(self, request_id: str, *, reclassify: bool = False, research_only: bool = False) -> bool:
         self.check()
@@ -99,7 +103,7 @@ class MissionControl:
         return True
 
     def remaining_report_seconds(self) -> float:
-        return max(0, self.policy['finalization_seconds'] - (self.clock() - cast(float, self.reporting_started)))
+        return self._remaining_seconds(cast(float, self.reporting_started), self.policy['finalization_seconds'])
 
     def expire_report(self) -> None:
         self.mode = 'stopped'

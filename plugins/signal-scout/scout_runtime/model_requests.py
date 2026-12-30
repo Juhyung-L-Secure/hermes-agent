@@ -21,6 +21,13 @@ _Decision = TypeVar('_Decision')
 AttemptKey = tuple[str, str, int]
 
 
+@dataclass(frozen=True)
+class Delivery:
+    request: "ModelRequest"
+    observations: tuple[tuple[int, bool], ...] = ()
+    proposed_revision: int | None = None
+
+
 class _Prepare(Protocol):
     def __call__(self, request: "ModelRequest", **context: object) -> "ModelRequest | None": ...
 
@@ -28,7 +35,7 @@ class _Prepare(Protocol):
 class _Observe(Protocol):
     def __call__(
         self, request: "ModelRequest", *, api_request_id: str, collect: bool,
-    ) -> "ModelRequest | None": ...
+    ) -> Delivery | None: ...
 
 
 @dataclass(eq=False)
@@ -121,12 +128,13 @@ def _execute(
     if control is not None and not control.before_model_request(api_request_id):
         binding.agent.interrupt(hard_cancel=True)
         return None
+    observed = Delivery(request)
     if binding.observe is not None:
         control = cast("MissionControl", control)
         observed = binding.observe(request, api_request_id=api_request_id, collect=control.mode == 'research')
         if observed is None:
             return None
-        request = observed
+        request = observed.request
         if not control.before_model_request(api_request_id, reclassify=True):
             binding.agent.interrupt(hard_cancel=True)
             return None
@@ -136,13 +144,17 @@ def _execute(
         with _binding_lock:
             binding.dispatched.add(key)
         if binding.reports is not None:
-            binding.reports.model(key, 'started')
+            binding.reports.model(key, 'started', phase=control.mode if control else 'research',
+                                  observations=observed.observations, proposed_revision=observed.proposed_revision)
         try:
-            return next_call(request)
+            response = next_call(request)
         except Exception:
             if binding.reports is not None:
-                binding.reports.model(key, 'failed')
+                binding.reports.dispatch_failed(key)
             raise
+        if binding.reports is not None:
+            binding.reports.observe(event=lambda log: log.reported(key, response))
+        return response
 
     try:
         if control is not None and control.mode == 'report_only':
@@ -165,9 +177,10 @@ def _execute(
 
 
 def _on_error(
-    *, session_id: str = '', api_request_id: str = '', retryable: bool | None = None, **_: object,
+    *, session_id: str = '', api_request_id: str = '', retryable: bool | None = None,
+    reason: str | None = None, **_: object,
 ) -> None:
-    _report_response(session_id, api_request_id, 'failed')
+    _report_response(session_id, api_request_id, 'failed', failure=reason or 'provider', retryable=retryable)
     attempt = _request_attempt.get()
     _request_attempt.set(None)
     if (attempt is None or attempt.session_id != session_id
@@ -186,7 +199,10 @@ def _on_error(
                      session_id, api_request_id, attempt.number, exc_info=attempt.exc_info)
 
 
-def _report_response(session_id: str, request_id: str, state: str, usage: object = None) -> None:
+def _report_response(
+    session_id: str, request_id: str, state: str, usage: object = None, *,
+    failure: str | None = None, retryable: bool | None = None,
+) -> None:
     attempt = _request_attempt.get()
     with _binding_lock:
         binding = _binding
@@ -196,7 +212,7 @@ def _report_response(session_id: str, request_id: str, state: str, usage: object
             key = (session_id, request_id, attempt.number)
             if key in binding.dispatched:
                 if binding.reports is not None:
-                    binding.reports.model(key, state, usage)
+                    binding.reports.model(key, state, usage, failure=failure, retryable=retryable)
                 if state == 'completed' and binding.control is not None and binding.control.goals is not None:
                     binding.control.goals.received()
 
@@ -245,7 +261,7 @@ def _review_call(
 
 def review_response(
     agent: "NativeAgent", control: "MissionControl", reports: "MissionReports | None", request: "ModelRequest",
-    request_id: str, max_attempts: int, *, decode: Callable[[object], _Decision],
+    request_id: str, max_attempts: int, *, decode: Callable[[object], _Decision], evidence_ids: tuple[int, ...],
 ) -> _Decision | None:
     """Run one tool-free review. Provider and decision failures spend the same attempts."""
     from agent.retry_utils import jittered_backoff
@@ -256,17 +272,20 @@ def review_response(
             return None
         key = agent.session_id, request_id, number
         if reports is not None:
-            reports.model(key, 'started')
+            reports.model(key, 'started', phase='review', observations=tuple((item, False) for item in evidence_ids))
         decision = usage = None
+        cause = retryable = None
         try:
             response = _review_call(agent, control, request, remaining)
             if reports is not None:
+                reports.observe(event=lambda log: log.reported(key, response))
                 usage = agent._usage_summary_for_api_request_hook(response)
             if not agent._get_transport().validate_response(response):
                 raise ReviewFailure('invalid provider response', retryable=True)
             decision = decode(response)
             return decision
         except ReviewFailure as failure:
+            cause, retryable = failure.category, failure.retryable
             logger.warning('Scout completion review attempt %s of %s failed (%s).',
                            number, max_attempts, failure.category)
             if not failure.retryable or number == max_attempts:
@@ -274,7 +293,8 @@ def review_response(
             delay = failure.delay
         finally:
             if reports is not None:
-                reports.model(key, 'completed' if decision is not None else 'failed', usage)
+                reports.model(key, 'completed' if decision is not None else 'failed', usage,
+                              failure=cause, retryable=retryable)
         if agent.is_interrupted or control.check() != 'research':
             return None
         if delay is None:

@@ -42,6 +42,8 @@ class GoalChanges:
             self._stream.listen(self._submit)
 
     def _publish(self, **event: "Unpack[ControlEvent]") -> None:
+        if self._reports is not None and 'rejected' in event:
+            self._reports.observe(event=lambda log: log.goal('goal_rejected', event['rejected']))
         if self._stream is not None:
             self._stream.publish(**event)
 
@@ -53,6 +55,8 @@ class GoalChanges:
                 self._publish(rejected=revision)
                 return
             self._pending = Goal(revision, text)
+            if self._reports is not None:
+                self._reports.observe(event=lambda log: log.goal('goal_queued', revision))
             if self._phase == 'running':
                 self._ticket = revision
                 self._agent.steer(self._pending.replacement(), ticket=revision)
@@ -101,6 +105,7 @@ class GoalChanges:
             self._pending = None
             if self._reports is not None:
                 self._reports.effective_goal = self.active.text
+                self._reports.observe(event=lambda log: log.goal('goal_applied', self.active.revision))
             self._publish(applied=self.active.revision)
 
     def close(self) -> None:

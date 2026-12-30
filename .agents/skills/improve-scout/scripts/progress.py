@@ -478,7 +478,8 @@ def launch(directory: Path, run: Run, args: argparse.Namespace) -> int:
             request.flush()
             with redirect_stdout(None):
                 code = trial.run(Path(run["plan"]["environment"]), Path(request.name), directory / item["id"],
-                                 seconds, monitor=monitor, deadline=run["plan"]["deadline"], stop_requested=stop.exists)
+                                 seconds, monitor=monitor, deadline=run["plan"]["deadline"], stop_requested=stop.exists,
+                                 no_discord=repair is not None or args.no_discord)
     except KeyboardInterrupt:
         code = 130
     except Exception:
@@ -632,6 +633,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     command("stop").add_argument("reason")
     mission = command("trial")
     mission.add_argument("--seconds", type=positive, required=True, help="Timeout for this mission.")
+    mission.add_argument("--no-discord", action="store_true", help="Keep this trial local. Automatic for repair checks.")
     mission.add_argument("--benchmark", help="Select a planned case during an active repair only.")
     grade = command("review")
     grade.add_argument("id")

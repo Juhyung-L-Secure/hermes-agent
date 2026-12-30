@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from .settings import DEFAULT_REVIEW, ReviewSettings
 
 if TYPE_CHECKING:
+    from ..reporting import MissionReports
     from .browser.observation import PageObservation
     from .browser.results import BrowserData, BrowserResult
 
@@ -123,8 +124,10 @@ def _minimal_latest_outcome(source: EvidenceRecord, limit: int) -> EvidenceRecor
 
 
 class Evidence:
-    def __init__(self, limits: ReviewSettings = DEFAULT_REVIEW) -> None:
+    def __init__(self, limits: ReviewSettings = DEFAULT_REVIEW, *, reports: "MissionReports | None" = None) -> None:
         self._limits = limits
+        self.reports = reports
+        self.calls: dict[str, int] = {}
         self._records: deque[EvidenceRecord] = deque(maxlen=limits['max_records'])
         self._count = 0
         self._observed: set[bytes] = set()
@@ -148,11 +151,18 @@ class Evidence:
         ))
 
     def action(self, identifier: str, action: str, target: dict[str, str], result: "BrowserResult") -> None:
+        if (reports := self.reports) is not None:
+            key = self._count + 1
+            reports.observe(event=lambda log: log.action(identifier, action, target, result, key,
+                                                         goal=reports.effective_goal))
+            self.calls[identifier] = key
         data = result['data']
         page = data.get('observation')
         details = _EvidenceDetails(execution_started=result['execution_started'], image_omitted='screenshot' in data)
         if not _URL_IN_ID.search(identifier):
             details['call_id'] = identifier
+        if 'requested_host' in target:
+            target = {'requested_host': target['requested_host']}
         if target and not any(_URL_IN_ID.search(value) for value in target.values()):
             details['target'] = target
         if (tab := data.get('target_id')) and not _URL_IN_ID.search(tab):
@@ -162,16 +172,20 @@ class Evidence:
         self._add(action=action, status=result['status'], reason=result.get('reason'),
                   lines=_observations(data), **details)
 
-    def page(self, page: "PageObservation") -> None:
+    def page(self, page: "PageObservation") -> int:
         has_image = page.png is not None
         status = 'success' if page.snapshot or page.changes or has_image else 'unavailable'
+        status = page.failure['status'] if page.failure else status
+        if self.reports is not None:
+            self.reports.observe(event=lambda log: log.observation(self._count + 1, page, status))
         self._add(
             action='page_observation',
             lines=(page.snapshot or '', *page.changes),
             image_omitted=has_image,
             reason=page.failure.get('reason') if page.failure else page.note,
-            status=page.failure['status'] if page.failure else status,
+            status=status,
         )
+        return self._count
 
     def _reserve_recent_records(self) -> list[tuple[EvidenceRecord, str]]:
         remaining = self._limits['max_evidence_chars'] - len('[]')

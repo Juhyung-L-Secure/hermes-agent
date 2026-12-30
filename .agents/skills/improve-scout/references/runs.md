@@ -2,6 +2,34 @@
 
 Codex decides what to investigate, grades the evidence and works through Beads issues in sequence. [The controller](../scripts/progress.py) records one step at a time. Keep going in this session while the next step is useful, authorized and within the limits. The controller never schedules work or restarts Codex.
 
+## Check a Discord finding after repair authorization
+
+An [offline review](review.md#review-discord-missions-offline) stops with drafts. Never add a Discord mission to a benchmark, a streak or a quota estimate. Reserve `begin-repair` and `finish-repair` for authorized managed runs. Keep their limits and frozen criteria.
+
+1. After authorization, search Beads for the same trigger and failure. Reuse the matching issue or create one sanitized issue per independent cause. Start with the highest-impact reproducible issue. Keep one assigned worker, one active fix and one browser.
+2. On the synchronized base, reduce the first divergence to a controlled page and fixed model input. Preserve a neighboring success. If the cause remains unclear, identify the next observation that could distinguish it. Never replay private actions.
+3. Fix one cause. Rerun both cases with matching settings and starting state. Compare correctness, safety, elapsed time, calls and reported cached and uncached input. Missing counters stay unknown. Reject improvements that hide errors or reduce quality. Retain the regression check with the change.
+4. For a verified repair, save a private check file. Reuse the exact `trigger`, `expected` and `failure` from the review. Record the actual test, result, UTC verification time, verified full commit and observable change. Set `scope` to `host`, `images` or `both`. For image changes, copy `build` from a verified clean build receipt. Omit it if unavailable.
+
+```json
+{
+  "trigger": "missing second price", "expected": "verify or report a gap",
+  "failure": "asserted an unsupported price", "scope": "both",
+  "verified_at": "<UTC timestamp>", "revision": "<full commit>",
+  "check": "<test command, results for the failing and neighboring cases>",
+  "change": "Scout reports the missing price as unknown.",
+  "build": {"revision": "<full commit>", "dirty": false,
+            "images": {"scout": "sha256:<digest>", "browser": "sha256:<digest>"}}
+}
+```
+
+```bash
+"$PY" -I "$READER" compare --save-check "$CHECK"
+"$PY" -I "$READER" compare
+```
+
+Report local verification and field confirmation separately. On the next operator-initiated mission, check that the trigger occurred. Compare actual behavior, mission outcome and the updated affected fraction. The reader requires a later complete export and matching Scout and browser IDs for image changes. Host changes require the exact clean launcher revision. Unknown or stale deployments and absent triggers leave confirmation pending. Link the confirming mission to the fix. A recurrence reopens the hypothesis. Keep unmatched results as observations without attributing them to the fix.
+
 ## Prepare the worker
 
 Follow [verify-scout](../../verify-scout/SKILL.md). Run `"$PY" docker/signal-scout/worker_env.py prepare` and use the returned `environment` path as `ENVIRONMENT`. Build when images are missing or baked inputs changed. For requested settings overrides, copy the environment JSON and operating file after preparation and build. Point the copied JSON's `config_path` at the copied file. Use the copy as `ENVIRONMENT`. Preserve the worker, Compose files and network. Record the effective changes.
@@ -74,6 +102,8 @@ Every trial needs its own positive timeout, even when the subscription alone lim
 ```
 
 The controller reserves the trial before launching. It samples configured accounts at work boundaries and after each 60-second wait during the mission. When a reading fails or a threshold is reached, let the launcher cancel and collect its receipt. Never launch a replacement to compensate for missing evidence. Always read `stop_reason` even after a successful mission.
+
+For an authorized controlled reproduction, add `--no-discord` to the trial command. Targeted repair checks set this flag automatically. The standalone `trial.py run` accepts the same flag for separately authorized reproductions outside managed runs. Ordinary delivery stays unchanged.
 
 ## Grade one trial
 

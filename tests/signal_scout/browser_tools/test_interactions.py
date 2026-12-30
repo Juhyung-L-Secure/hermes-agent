@@ -48,7 +48,7 @@ def test_AE_001_checked_state_changes_reach_review_without_rebinding(boundary: B
     request = {'action': 'snapshot', 'args': {}}
     for state in ('mixed', 'true', 'false'):
         node['properties'] = [{'name': 'checked', 'value': {'type': 'tristate', 'value': state}}]
-        evidence.action(state, request, gate.dispatch(request))
+        evidence.action(state, 'snapshot', {}, gate.dispatch(request))
     goal, draft = 'Check the updates setting.', 'Updates are off.'
     case = review.ReviewCase(goal, draft, {}, evidence.snapshot(goal, draft))
     packet = json.loads(review.messages(case)[-1]['content'])
