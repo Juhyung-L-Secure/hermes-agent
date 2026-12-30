@@ -605,6 +605,11 @@
         {
           "layer": "unit",
           "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_MI_040_verification_quotes_only_the_disputed_draft_claim"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
           "test": "test_MI_039_MI_040_excerpt_selection_preserves_distinct_facts_without_counting_replays_as_progress"
         },
         {
@@ -665,7 +670,7 @@
       "id": "MI_040",
       "subfeature": "completion-review",
       "title": "Reopen research only for a specific, actionable gap",
-      "contract": "Return an approved answer unchanged. A continuation names an unresolved part of the active goal and suggests a safe direction without passing through new reviewer instructions. Keep the same research agent, task store, browser, tool permissions and goal through correction and compaction. Only an accepted operator change under MI_044 can replace that goal. The researcher owns one task per independently useful outcome when planning helps. Review each new proposal. Allow two extra research rounds by default. scout_mission.max_review_rounds accepts a nonnegative integer, including zero for review without continuation. Stop on a repeated gap without new evidence, a real blocker, exhausted allowances or unavailable review. Label unverified drafts, retain available findings and return a nonzero partial outcome. Each correction asks for a self-contained answer to the full active request, retaining supported findings and distinguishing gaps. A presentation omission can be corrected from existing evidence without repeating browser actions.",
+      "contract": "Return an approved answer unchanged. A continuation names an unresolved part of the active goal and suggests a safe direction without passing through new reviewer instructions. When the reviewer asks Scout to verify an unsupported claim, identify it to the researcher with an exact excerpt from the current draft. Reject invented or missing excerpts for that request. A missing item can still be flagged without quoting a claim. Changing the excerpt alone does not count as new evidence. Keep the same research agent, task store, browser, tool permissions and goal through correction and compaction. Only an accepted operator change under MI_044 can replace that goal. The researcher owns one task per independently useful outcome when planning helps. Review each new proposal. Allow two extra research rounds by default. scout_mission.max_review_rounds accepts a nonnegative integer, including zero for review without continuation. Stop on a repeated gap without new evidence, a real blocker, exhausted allowances or unavailable review. Label unverified drafts, retain available findings and return a nonzero partial outcome. Each correction asks for a self-contained answer to the full active request, retaining supported findings and distinguishing gaps. A presentation omission can be corrected from existing evidence without repeating browser actions.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -675,6 +680,11 @@
           "layer": "unit",
           "file": "tests/signal_scout/missions/test_completion.py",
           "test": "test_MI_039_MI_040_excerpt_selection_preserves_distinct_facts_without_counting_replays_as_progress"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_039_MI_040_verification_quotes_only_the_disputed_draft_claim"
         },
         {
           "layer": "unit",
@@ -700,6 +710,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_review_failures.py",
           "test": "test_MI_040_last_allowed_draft_is_reviewed_and_preserved"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_040_changing_the_claim_alone_does_not_reopen_the_same_gap"
         },
         {
           "layer": "e2e",

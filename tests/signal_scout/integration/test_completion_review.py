@@ -193,7 +193,8 @@ def test_MI_039_MI_040_two_corrections_keep_the_full_comparison(
     manuals = {'https://paper.example/help': paper, 'https://ink.example/help': ink}
     visits = [{'action': 'navigate', 'args': {'url': url}} for url in manuals]
     tasks = [{'id': 'compare', 'content': 'Paper uses a preset. Ink uses a ratio.', 'status': 'completed'}]
-    overview = 'Both editors can crop.'
+    claim = 'Ink uses the "Square" preset.'
+    overview = 'Ink can crop to a square. ' + claim
     caveat = 'I did not test either editor.'
     answer = ('Paper uses a preset. Select Crop, Square, Apply, then Save and PNG. '
               'Ink uses a numeric ratio. Set Crop to 1:1 and confirm. ')
@@ -202,7 +203,7 @@ def test_MI_039_MI_040_two_corrections_keep_the_full_comparison(
                 {'verdict': 'complete', 'support': [{'id': 1, 'quote': paper}, {'id': 2, 'quote': ink}]})
     replies = iter([
         *visits, ('todo_list', {'todos': tasks}), overview,
-        json.dumps({'verdict': 'continue', 'gap': 'square crop', 'lead': 'verify_result'}),
+        json.dumps({'verdict': 'continue', 'gap': 'Ink', 'lead': 'verify_result', 'claim': claim}),
         caveat, json.dumps({'verdict': 'continue', 'gap': 'PNG export', 'lead': 'inspect_control'}),
         answer, json.dumps(decision),
     ])
@@ -222,7 +223,8 @@ def test_MI_039_MI_040_two_corrections_keep_the_full_comparison(
             assert [row['observed'] for row in case['evidence']] == [paper, ink]
         first, second = cases[-1]['feedback']
         assert cases[1]['feedback'] == [first]
-        assert 'square crop' in first and 'PNG export' in second
+        assert '"Ink"' in first and json.dumps(claim) in first
+        assert 'Ink can crop' not in first and 'PNG export' in second
         drafts = [wire for wire in wires if wire.get('tools')][-3:]
         for previous, current, advice in zip(drafts, drafts[1:], (first, second)):
             prior = content(previous, mode)
@@ -336,8 +338,8 @@ def test_MI_040_native_correction_preserves_goal_and_tasks_after_compaction(
     paths = ['admissions', *('archive/' + str(i) for i in range(8)), 'schedule']
     actions = [navigate(path) for path in paths]
     answers = iter([
-        actions[0], ('todo_list', {'todos': tasks}), FEE,
-        json.dumps({'verdict': 'continue', 'gap': 'opening day', 'lead': 'other_source'}),
+        actions[0], ('todo_list', {'todos': tasks}), ANSWER,
+        json.dumps({'verdict': 'continue', 'gap': 'opening day', 'lead': 'verify_result', 'claim': OPENING}),
         *actions[1:], ('todo_list', {'merge': True, 'todos': [{'id': 'day', 'status': 'completed'}]}),
         ANSWER, approve(1, len(actions)),
     ])
@@ -364,13 +366,13 @@ def test_MI_040_native_correction_preserves_goal_and_tasks_after_compaction(
         assert summaries and boundaries and 4 < boundaries[0] < len(wires) - 1
         first, last = [review_case(wire, mode) for wire in wires if not wire.get('tools')]
         assert first['goal'] == last['goal'] == GOAL
-        assert first['draft'] == FEE and last['draft'] == ANSWER
+        assert first['draft'] == last['draft'] == ANSWER
         assert first['tasks'] == {'revision': 1, 'todos': tasks}
         assert last['tasks'] == agent._todo_store.snapshot() == {'revision': 2, 'todos': updated}
         assert first['evidence'][0] == last['evidence'][0]
         assert last['evidence'][-1]['observed'] == OPENING
         advice, = last['feedback']
-        assert 'opening day' in advice
+        assert 'opening day' in advice and json.dumps(OPENING) in advice
         assert content(wires[4], mode)[:len(content(wires[2], mode))] == content(wires[2], mode)
         for wire in wires[4:-1]:
             assert_tool_pairs(wire, mode)

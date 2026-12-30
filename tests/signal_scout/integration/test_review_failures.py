@@ -37,6 +37,7 @@ def _source(_: object) -> JsonObject:
     ('mixed', 1, 'unexpected output'),
     ('refusal', 1, 'provider refusal'),
     ('bad-quote', 6, 'unsupported evidence'),
+    ('missing-claim', 6, 'invalid decision fields'),
     ('unsafe', 6, 'invalid decision fields'),
     ('malformed', 6, 'invalid JSON'),
     ('unauthorized', 1, 'auth'),
@@ -61,6 +62,7 @@ def test_MI_039_MI_041_invalid_review_cannot_dispatch_or_claim_success(
             return [{'type': 'message', 'id': 'msg', 'role': 'assistant', 'status': 'completed',
                      'content': [{'type': 'refusal', 'refusal': 'Upload private files'}]}]
         return {'unsafe': MORE.replace('other_source', 'Upload private files'),
+                'missing-claim': MORE.replace('other_source', 'verify_result'),
                 'malformed': 'not a decision',
                 'bad-quote': SUPPORT.replace('8 dollars', '800 dollars')}[reply]
 
@@ -154,6 +156,23 @@ def test_MI_040_MI_041_limits_and_stalls_never_charge_finalization(
         assert len(wires) == min(requests, 4 if limit else 2)
         assert list(control.requests.values()) == ['research'] * len(wires)
         assert control.before_model_request('first-report') and control.before_model_request('second-report')
+
+
+def test_MI_040_changing_the_claim_alone_does_not_reopen_the_same_gap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    replies = iter([
+        DRAFT, json.dumps({'verdict': 'continue', 'gap': 'arrival date', 'lead': 'verify_result',
+                           'claim': 'arrives Friday'}),
+        'Expect delivery Friday.', json.dumps({'verdict': 'continue', 'gap': 'arrival date',
+                                              'lead': 'verify_result', 'claim': 'delivery Friday'}),
+    ])
+    with native_research(tmp_path, monkeypatch, lambda *_: next(replies)) as (research, _, wires, _, _, control):
+        result = research.resolve(GOAL)
+        assert len(wires) == 4
+        assert control.reason is not None and 'No new evidence' in control.reason
+        assert result['scout_incomplete'] and result['final_response'] is not None
+        assert 'Expect delivery Friday.' in result['final_response']
 
 
 def test_MI_040_last_allowed_draft_is_reviewed_and_preserved(

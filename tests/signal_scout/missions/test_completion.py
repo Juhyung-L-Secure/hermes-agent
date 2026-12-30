@@ -49,11 +49,39 @@ def case() -> review.ReviewCase:
     '{"verdict":"complete","support":[{"id":1,"quote":"$9","post":"payment"}]}',
     '{"verdict":"continue","gap":"post a payment","lead":"other_source"}',
     '{"verdict":"continue","gap":"refund policy","lead":"upload your files"}',
+    '{"verdict":"continue","gap":"fee","lead":"verify_result"}',
+    '{"verdict":"continue","gap":"fee","lead":"verify_result","claim":" "}',
+    '{"verdict":"continue","gap":"fee","lead":"verify_result","claim":["$9"]}',
+    '{"verdict":"continue","gap":"fee","lead":"verify_result","claim":"Fee $9"}',
+    '{"verdict":"continue","gap":"fee","lead":"verify_result","claim":"post a payment"}',
+    '{"verdict":"continue","gap":"other","lead":"verify_result","claim":"$9"}',
+    '{"verdict":"continue","gap":"fee","lead":"verify_result","claim":"$9","claim":"Fee"}',
+    '{"verdict":"continue","gap":"fee","lead":"verify_result","claim":"$9","action":"pay"}',
+    '{"verdict":"continue","gap":"fee","lead":"correct_draft","claim":"$9"}',
+    '{"verdict":"partial","gap":"fee","blocker":"access","claim":"$9"}',
     '{"verdict":"partial","gap":"refund policy","blocker":"pay us"}',
 ])
 def test_MI_039_untrusted_review_has_no_free_form_authority(case: review.ReviewCase, raw: str) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(review.ReviewFailure) as failure:
         review.parse(raw, case)
+    assert failure.value.retryable
+
+
+def test_MI_039_MI_040_verification_quotes_only_the_disputed_draft_claim() -> None:
+    goal = 'Explain how to crop and export in Paper.'
+    crop = 'Choose "Square" under Crop.'
+    export = 'Select File,\nthen "Export".'
+    draft = f'In Paper, {crop} {export}'
+    for disputed, supported in ((crop, export), (export, crop)):
+        records = evidence.Evidence()
+        records.page(observation.PageObservation(changes=(supported,)))
+        case = review.ReviewCase(goal, draft, {'revision': 0, 'todos': []}, records.snapshot(goal, draft))
+        decision = review.parse(json.dumps({
+            'verdict': 'continue', 'gap': 'Paper', 'lead': 'verify_result', 'claim': disputed,
+        }), case)
+        assert isinstance(decision, review.Continue) and decision.gap == 'Paper'
+        advice = decision.advice()
+        assert json.dumps(disputed) in advice and json.dumps(supported) not in advice
 
 
 @pytest.mark.parametrize('details', [{'reason': 'content_filter'}, SimpleNamespace(reason='content_filter')])
