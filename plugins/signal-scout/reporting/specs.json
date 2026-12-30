@@ -274,7 +274,7 @@
       "id": "RP_038",
       "subfeature": "completion-review",
       "title": "Account for completion decisions and reviewer usage",
-      "contract": "Show completion decisions and extra research rounds against their configured limit in both report formats. Include review calls, retries, technical failures and observed token usage in the existing totals. Missing measurements remain explicit. Keep incomplete outcomes distinct from successful missions. Do not publish raw review payloads or evidence excerpts as review diagnostics.",
+      "contract": "Show completion decisions and extra research rounds against their configured limit in both report formats. Include text and visual review calls, retries, technical failures and observed token usage in the existing totals. An image check contributes to the same review decision and does not count as a research correction. Missing measurements remain explicit. Keep incomplete outcomes distinct from successful missions. Do not publish raw review payloads or evidence excerpts as review diagnostics.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -314,6 +314,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_controlled_research.py",
           "test": "test_MI_039_MI_043_MI_044_RP_030_RP_038_change_during_review_discards_old_approval"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_039_MI_041_native_review_inspects_only_the_selected_capture"
         }
       ],
       "otherCoverage": [],
@@ -559,7 +564,7 @@
       "id": "RP_043",
       "subfeature": "mission-review",
       "title": "Follow the steps of a saved mission",
-      "contract": "A reviewer can follow a mission in order and relate active goals and tasks, tool actions and their results, page evidence offered to the model, retries, available usage and completion decisions. Refused actions, unknown effects and missing evidence remain distinguishable from success. The record excludes secrets, typed input, unrestricted page content, screenshots and model conversations. Recording does not add model or browser work. Recording failures leave the mission and its usual reports usable and gaps visible. For direct navigation, distinguish an exact destination match in the active request, a prior visit or an earlier observed link when evidence permits. Leave the origin unknown otherwise. Expose only the match category, never the address or an inference about intent.",
+      "contract": "A reviewer can follow a mission in order and relate active goals and tasks, tool actions and their results, page evidence offered to the model, retries, available usage and completion decisions. Identify the observation IDs of screenshots sent to the reviewer on each request. Refused actions, unknown effects and missing evidence remain distinguishable from success. The record excludes secrets, typed input, unrestricted page content, screenshots and model conversations. Recording does not add model or browser work. Recording failures leave the mission and its usual reports usable and gaps visible. For direct navigation, distinguish an exact destination match in the active request, a prior visit or an earlier observed link when evidence permits. Leave the origin unknown otherwise. Expose only the match category, never the address or an inference about intent.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -644,6 +649,11 @@
           "layer": "unit",
           "file": "tests/signal_scout/missions/test_completion.py",
           "test": "test_RP_043_validated_timeout_keeps_the_match_without_confirming_a_visit"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_completion_review.py",
+          "test": "test_MI_039_MI_041_native_review_inspects_only_the_selected_capture"
         }
       ],
       "otherCoverage": [],

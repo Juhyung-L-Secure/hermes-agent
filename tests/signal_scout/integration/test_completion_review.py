@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import json
+from base64 import b64decode
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -29,6 +30,9 @@ ANSWER = 'Admission costs $8. The exhibit opens on Friday.'
 FEE = 'Admission costs $8.'
 OPENING = 'The exhibit opens on Friday.'
 MODES = ['codex_responses', 'chat_completions']
+BLUE = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC'
+WHITE = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC'
+SCREENSHOT = {'action': 'screenshot', 'args': {}}
 
 
 def navigate(path: str) -> JsonObject:
@@ -40,25 +44,38 @@ def observed(snapshot: str) -> JsonObject:
             'data': {'snapshot': snapshot, 'target_id': 'museum'}}
 
 
+def museum_result(proposal: JsonObject) -> JsonObject:
+    if proposal == SCREENSHOT:
+        return {'status': 'success', 'execution_started': False, 'reason': None,
+                'data': {'target_id': 'museum', 'screenshot': {'bytes': b64decode(WHITE), 'mime_type': 'image/png'},
+                         'viewport': {'view': '@v0123456789abcdef', 'width': 1, 'height': 1}}}
+    return observed(FEE)
+
+
 def approve(fee: int, opening: int) -> str:
     return json.dumps({'verdict': 'complete', 'support': [
         {'id': fee, 'quote': FEE}, {'id': opening, 'quote': OPENING}]})
 
 
-def review_case(request: JsonObject, mode: str) -> JsonObject:
+def review_user(request: JsonObject, mode: str) -> JsonObject:
     assert not request.get('tools') and not request.get('previous_response_id')
     records = content(request, mode)
     if mode == 'chat_completions':
         instructions, user = records
         assert instructions['role'] in {'system', 'developer'}
-        payload = user['content']
     else:
         user, = records
         assert request['instructions']
-        part, = user['content']
+    assert user['role'] == 'user'
+    return user
+
+
+def review_case(request: JsonObject, mode: str) -> JsonObject:
+    payload = review_user(request, mode)['content']
+    if mode == 'codex_responses':
+        part, = payload
         assert part['type'] == 'input_text'
         payload = part['text']
-    assert user['role'] == 'user'
     return json.loads(payload)
 
 
@@ -68,6 +85,119 @@ def instructions(request: JsonObject) -> str:
 
 def latest_user(request: JsonObject, mode: str) -> str:
     return [text for role, _, text in research_texts(request, mode) if role == 'user'][-1]
+
+
+@pytest.mark.parametrize('mode', MODES)
+@pytest.mark.parametrize(('selected', 'image', 'claim'), [
+    pytest.param(2, BLUE, 'The first panel was blue.', id='automatic'),
+    pytest.param(3, WHITE, 'The last panel was white.', id='explicit'),
+])
+def test_MI_039_MI_041_native_review_inspects_only_the_selected_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, selected: int, image: str, claim: str
+) -> None:
+    """RP_038 RP_043"""
+    reporting = importlib.import_module('plugins.signal-scout.reporting')
+    page = importlib.import_module('plugins.signal-scout.scout_runtime.browser.observation')
+    observations = iter([None, page.PageObservation(snapshot='Exhibit poster', png=b64decode(BLUE)), None])
+    goal = 'Check admission and describe one panel color on the animated poster.'
+    draft = FEE + ' ' + claim
+    approval = json.dumps({'verdict': 'complete', 'support': [
+        {'id': 1, 'quote': FEE}, {'id': selected, 'visual': claim}]})
+    answers = iter([navigate('poster'), SCREENSHOT, draft,
+                    json.dumps({'verdict': 'inspect', 'id': selected, 'claim': claim})])
+    with reporting.MissionReports(goal, settings(), Console()) as reports, native_research(
+            tmp_path, monkeypatch, lambda *_: next(answers, approval), mode=mode, reports=reports, vision=True,
+            browser_result=museum_result, observe_page=lambda: next(observations)) as (
+                research, _, wires, _, _, control):
+        control.policy['max_review_rounds'] = 0
+        result = research.resolve(goal)
+        assert isinstance(control.browser, FakeSession)
+        assert control.browser.requests == [navigate('poster'), SCREENSHOT]
+        first = review_case(wires[3], mode)
+        assert [item['id'] for item in first['evidence'] if item.get('image_omitted')] == [2, 3]
+        assert first['draft'] == draft and first['goal'] == goal
+        assert all(value not in json.dumps(wires[3]) for value in (BLUE, WHITE))
+        assert result['completed'] is True and result['final_response'] == draft
+        assert list(control.requests.values()) == ['research'] * 5
+        assert len(wires) == 5
+        case, label, attachment = review_user(wires[-1], mode)['content']
+        assert json.loads(case['text']) == first
+        assert f'observation {selected}' in label['text'] and claim in label['text']
+        url = 'data:image/png;base64,' + image
+        if mode == 'codex_responses':
+            assert attachment['type'] == 'input_image' and attachment['image_url'] == url
+        else:
+            assert attachment['type'] == 'image_url' and attachment['image_url']['url'] == url
+        assert reports.finish('completed', answer=result['final_response'])
+
+    document = json.loads((reports.directory / 'report.json').read_text())
+    dashboard = document['dashboard']
+    assert dashboard['completion_review'] == {'decisions': ['complete'], 'extra_rounds': 0, 'limit': 0}
+    assert dashboard['operational_health']['model_calls'] == 5
+    total = sum(len(json.dumps(wire)) // 4 + 10 if wire.get('stream') else 1010 for wire in wires)
+    assert dashboard['token_usage']['mission'] == {'status': 'reported', 'reported_tokens': total}
+    events = timeline(reports.directory)
+    first_call, second_call = [row for row in events if row['kind'] == 'dispatch' and row['phase'] == 'review']
+    assert first_call['review_round'] == second_call['review_round'] == 1
+    assert first_call['image_ids'] == [] and second_call['image_ids'] == [selected]
+    assert first_call['request_id'] != second_call['request_id']
+    verdict, = [row for row in events if row['kind'] == 'review']
+    assert verdict['support_ids'] == [1, selected] and verdict['request_id'] == second_call['request_id']
+    assert all(value not in json.dumps([document, events]) for value in (BLUE, WHITE))
+
+
+@pytest.mark.parametrize('budget', [3, 10], ids=['no-followup-budget', 'repeated-inspect'])
+def test_MI_039_MI_041_visual_review_preserves_an_unverified_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, budget: int
+) -> None:
+    draft = 'The panel is white.'
+    inspect = json.dumps({'verdict': 'inspect', 'id': 1, 'claim': draft})
+    answers = iter([SCREENSHOT, draft])
+    with native_research(tmp_path, monkeypatch, lambda *_: next(answers, inspect), vision=True,
+                         browser_result=museum_result) as (research, _, wires, _, _, control):
+        control.policy['research_model_requests'] = budget
+        result = research.resolve('What color is the panel?')
+        assert result['scout_incomplete'] and result['final_response'] is not None
+        assert 'Unverified draft.' in result['final_response'] and draft in result['final_response']
+        assert isinstance(control.browser, FakeSession)
+        assert control.browser.requests == [SCREENSHOT]
+        assert review_case(wires[2], 'codex_responses')['draft'] == draft
+        if budget == 3:
+            assert len(wires) == 3 and 'request allowance' in result['final_response']
+            assert list(control.requests.values()) == ['research'] * 3
+        else:
+            # native_research grants six attempts for a logical model request.
+            assert wires[3:] == [wires[3]] * 6
+            assert WHITE in json.dumps(wires[3])
+            assert list(control.requests.values()) == ['research'] * 4
+        assert control.before_model_request('first-report') and control.before_model_request('second-report')
+
+
+def test_MI_040_replayed_image_does_not_reopen_the_same_gap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The captured panel is white. Both drafts give unsupported colors.
+    first = 'The panel is blue.'
+    second = 'The panel is red.'
+    replies: list[PlanReply] = [SCREENSHOT]
+    for draft in (first, second):
+        replies.extend([
+            draft, json.dumps({'verdict': 'inspect', 'id': 1, 'claim': draft}),
+            json.dumps({'verdict': 'continue', 'gap': 'color', 'lead': 'verify_result', 'claim': draft}),
+        ])
+    with native_research(tmp_path, monkeypatch, lambda index, _: replies[index - 1], vision=True,
+                         browser_result=museum_result) as (research, _, wires, _, _, control):
+        result = research.resolve('What color is the panel?')
+        assert isinstance(control.browser, FakeSession)
+        assert control.browser.requests == [SCREENSHOT]
+        assert len(wires) == len(control.requests) == 7
+        assert all(WHITE in json.dumps(wires[index]) for index in (3, 6))
+        assert wires[4]['tools'] == wires[0]['tools'] and first in latest_user(wires[4], 'codex_responses')
+        case = review_case(wires[5], 'codex_responses')
+        assert case['draft'] == second and len(case['feedback']) == 1 and first in case['feedback'][0]
+        assert control.reason is not None and 'No new evidence' in control.reason
+        assert result['scout_incomplete'] and result['final_response'] is not None
+        assert 'Unverified draft.' in result['final_response'] and second in result['final_response']
 
 
 @pytest.mark.parametrize('mode', MODES)

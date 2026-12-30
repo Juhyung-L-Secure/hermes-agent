@@ -17,7 +17,10 @@ from tests.signal_scout.integration.test_completion_review import (
     GOAL,
     MODES,
     OPENING,
+    SCREENSHOT,
+    WHITE,
     approve,
+    museum_result,
     navigate,
     observed,
     review_case,
@@ -51,6 +54,43 @@ class Stream:
 
     def publish(self, **event: object) -> None:
         self.events.append(event)
+
+
+@pytest.mark.parametrize('change_at', [3, 4], ids=['during-selection', 'during-image-review'])
+def test_MI_039_MI_041_MI_044_replaced_goal_cannot_replay_an_earlier_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change_at: int
+) -> None:
+    stream = Stream()
+    revised = 'Check the panel again and report its current color.'
+    claim = 'The panel is white.'
+    inspect = json.dumps({'verdict': 'inspect', 'id': 1, 'claim': claim})
+    answers = iter([SCREENSHOT, claim, SCREENSHOT, claim])
+
+    def plan(index: int, body: JsonObject) -> PlanReply:
+        if body.get('tools'):
+            return next(answers)
+        if index == change_at:
+            stream.change(1, revised)
+            if change_at == 4:
+                return 'malformed image verdict'
+        # Even identical pixels in a new capture cannot substitute for the stale ID.
+        return inspect
+
+    with native_research(tmp_path, monkeypatch, plan, vision=True, browser_result=museum_result) as (
+            research, _, wires, _, _, control):
+        result = research.resolve('What color is the panel?', stream=stream)
+        image_calls = [i for i, wire in enumerate(wires, 1) if not wire.get('tools') and WHITE in json.dumps(wire)]
+        assert image_calls == ([4] if change_at == 4 else [])
+        assert wires[change_at]['tools'] and revised in json.dumps(wires[change_at])
+        assert result['scout_incomplete'] and result['final_response'] is not None
+        assert 'Unverified draft.' in result['final_response'] and claim in result['final_response']
+        assert isinstance(control.browser, FakeSession)
+        assert control.browser.requests == [SCREENSHOT, SCREENSHOT]
+        assert len(control.requests) == change_at + 3
+        original, current = [review_case(wires[i], 'codex_responses') for i in (2, change_at + 2)]
+        assert current['goal'] == revised
+        assert [row['id'] for row in original['evidence'] if row.get('image_omitted')] == [1]
+        assert [row['id'] for row in current['evidence'] if row.get('image_omitted')] == [2]
 
 
 def test_RP_037_RP_041_live_native_tasks_include_clears_and_ignore_stale_revisions() -> None:

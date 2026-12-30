@@ -261,18 +261,23 @@ def _review_call(
 
 def review_response(
     agent: "NativeAgent", control: "MissionControl", reports: "MissionReports | None", request: "ModelRequest",
-    request_id: str, max_attempts: int, *, decode: Callable[[object], _Decision], evidence_ids: tuple[int, ...],
+    request_id: str, max_attempts: int, *, decode: Callable[[object], _Decision],
+    observations: tuple[tuple[int, bool], ...],
 ) -> _Decision | None:
     """Run one tool-free review. Provider and decision failures spend the same attempts."""
     from agent.retry_utils import jittered_backoff
 
+    def can_review() -> bool:
+        return (not agent.is_interrupted and control.check() == 'research'
+                and (control.goals is None or control.goals.transition('reviewing')))
+
     for number in range(1, max_attempts + 1):
         remaining = control.remaining_research_seconds()
-        if remaining <= 0 or agent.is_interrupted or control.check() != 'research':
+        if remaining <= 0 or not can_review():
             return None
         key = agent.session_id, request_id, number
         if reports is not None:
-            reports.model(key, 'started', phase='review', observations=tuple((item, False) for item in evidence_ids))
+            reports.model(key, 'started', phase='review', observations=observations)
         decision = usage = None
         cause = retryable = None
         try:
@@ -295,7 +300,7 @@ def review_response(
             if reports is not None:
                 reports.model(key, 'completed' if decision is not None else 'failed', usage,
                               failure=cause, retryable=retryable)
-        if agent.is_interrupted or control.check() != 'research':
+        if not can_review():
             return None
         if delay is None:
             delay = jittered_backoff(number, base_delay=2, max_delay=60)
@@ -303,6 +308,6 @@ def review_response(
             return None
         until = time.monotonic() + delay
         while (wait := until - time.monotonic()) > 0:
-            if agent.is_interrupted or control.check() != 'research':
+            if not can_review():
                 return None
             time.sleep(min(0.2, wait))

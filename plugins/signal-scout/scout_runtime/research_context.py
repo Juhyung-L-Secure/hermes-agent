@@ -310,6 +310,7 @@ class ResearchContext:
         finally:
             self._binding = None
             self._pending = None
+            self.evidence.discard_images()
             if agent.event_callback is event:
                 agent.event_callback = previous_callback
             if agent.tool_complete_callback is complete:
@@ -374,7 +375,8 @@ class ResearchContext:
             goal = history.goal.text
             case = review.ReviewCase(goal, draft, bound.agent._todo_store.snapshot(),
                                      self.evidence.snapshot(goal, draft), tuple(history.feedback))
-            decision = review.review(bound.agent, control, bound.reports, case, max_attempts=bound.max_attempts)
+            decision = review.review(bound.agent, control, bound.reports, case,
+                                     max_attempts=bound.max_attempts, image=self.evidence.image)
             progress = self.evidence.progress
             reason = history.stop_reason(decision, case, progress, rounds, control)
             continuation = decision if not reason and isinstance(decision, review.Continue) else None
@@ -445,6 +447,7 @@ class ResearchContext:
             goals = self._bound.control.goals
             self._proposed_revision = None
             if goals is not None and (goal := goals.delivering()):
+                self.evidence.begin_revision(goal.revision)
                 self._proposed_revision = goal.revision
                 self._incoming = goal.replacement()
                 self._advice = None
