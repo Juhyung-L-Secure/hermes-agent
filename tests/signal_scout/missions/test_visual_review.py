@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import json
+from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import Mock
 
@@ -73,8 +74,13 @@ def test_MI_039_MI_041_visual_support_requires_the_attached_image_and_a_draft_ex
 
 @pytest.mark.parametrize(('vision', 'available'), [(False, True), (True, False), (True, True)])
 def test_MI_039_MI_041_text_only_or_stripped_request_cannot_verify_pixels(
-    case: review.ReviewCase, vision: bool, available: bool,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: review.ReviewCase, vision: bool, available: bool,
 ) -> None:
+    monkeypatch.setattr(review, '_GUIDANCE', tmp_path)
+    reviewer = tmp_path / 'reviewer'
+    reviewer.mkdir()
+    for stage in ('criteria', 'select', 'visual'):
+        (reviewer / f'{stage}.md').write_text(f'{stage}-marker', encoding='utf-8')
     if not available:
         case.evidence.pop(0)
     agent = Mock(api_mode='chat_completions', is_interrupted=False, _get_transport=ChatCompletionsTransport)
@@ -91,4 +97,6 @@ def test_MI_039_MI_041_text_only_or_stripped_request_cannot_verify_pixels(
     offered = vision and available
     assert ('screenshot unavailable' if offered else 'invalid decision fields') in decision.reason
     assert image.called is offered and agent._interruptible_api_call.call_count == 1
-    assert ('"verdict":"inspect"' in agent._build_api_kwargs.call_args_list[0].args[0][0]['content']) is offered
+    instructions = agent._build_api_kwargs.call_args_list[0].args[0][0]['content']
+    assert 'criteria-marker' in instructions and 'visual-marker' not in instructions
+    assert ('select-marker' in instructions) is offered

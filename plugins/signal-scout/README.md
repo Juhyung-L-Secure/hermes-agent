@@ -94,6 +94,8 @@ The browsing guide normally favors Google query fields and observed links. Direc
 
 When Hermes proposes a final answer, Scout asks the configured model to review it in a separate request without tools. The reviewer compares the active request with the draft, the full Hermes task list and observations from the browser. A task marked complete can still lack evidence. For example, finding a filter and clicking it does not establish that the displayed results changed.
 
+The [review criteria](guidance/reviewer/criteria.md) explain how to judge an answer. Scout adds [image selection instructions](guidance/reviewer/select.md) when the reviewer can request a screenshot and [visual checks](guidance/reviewer/visual.md) when it sends that screenshot. These documents stay outside the skill catalog.
+
 Scout records the target from the validated browser request. A navigation contributes the hostname, and typing contributes the field reference. Rejected actions contribute their reason without a target. Scout omits typed arguments.
 
 The first review request contains only text. If a claim depends on what the page looked like, a reviewer with vision support can quote the claim from the draft and ask for one screenshot by observation ID. For example, the text may identify a color picker without revealing the color of its swatch.
@@ -111,6 +113,8 @@ Changing the goal from Discord keeps the same researcher, browser, history and r
 | Complete | Scout delivers the researcher's answer. |
 | Continue | Hermes receives the missing requirement and a suggested next step. It keeps the browser, conversation and task list. Hermes decides how to investigate and updates its own tasks. |
 | Partial | Scout reports the shortfall and exits with an incomplete result. |
+
+For a correction, Scout sends the researcher the [shared instructions](guidance/corrections/common.md), the relevant excerpt and one [selected direction](guidance/corrections/). For example, edit the review criteria to change when an omission needs a rewrite. Edit [the rewrite instructions](guidance/corrections/correct_draft.md) to change what the researcher does next. Python checks which decisions are allowed and verifies the quoted excerpts. If Scout cannot read the instructions needed for that step, it preserves the draft as unverified.
 
 The reviewer runs only at an attempted finish. Review and follow-up work share the mission's research limits. `scout_mission.max_review_rounds` allows two additional research rounds by default. Set it to zero to review the first answer without reopening research. If the same gap comes back without new evidence, Scout stops. A changed screenshot can supply new evidence even when the text stays the same. Reusing an identical image adds no evidence. A failed review cannot certify an answer. Cancellation and browser containment failures take precedence.
 

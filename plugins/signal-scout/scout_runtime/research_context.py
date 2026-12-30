@@ -377,8 +377,14 @@ class ResearchContext:
                                      max_attempts=bound.max_attempts, image=self.evidence.image)
             progress = self.evidence.progress
             reason = history.stop_reason(decision, case, progress, rounds, control)
-            continuation = decision if not reason and isinstance(decision, review.Continue) else None
-            applied = goals.transition('running' if continuation else 'closed')
+            correction = None
+            if not reason and isinstance(decision, review.Continue):
+                try:
+                    correction = decision.correction()
+                except model_requests.ReviewFailure as failure:
+                    decision = review.Partial.failed(failure, decision.gap)
+                    reason = decision.reason
+            applied = goals.transition('running' if correction else 'closed')
             if bound.reports is not None:
                 support = decision.support_ids if isinstance(decision, review.Complete) else ()
                 bound.reports.observe(event=lambda log: log.review(
@@ -386,7 +392,7 @@ class ResearchContext:
             if not applied:
                 result = self._replacement(goals)
                 continue
-            rounds += int(continuation is not None)
+            rounds += int(correction is not None)
             if bound.reports is not None:
                 bound.reports.review(decision.verdict, rounds, limit)
             if reason:
@@ -394,16 +400,12 @@ class ResearchContext:
                     reason += ' Unresolved goal excerpt ' + json.dumps(decision.gap, ensure_ascii=False) + '.'
                 control.require_report(reason)
                 return control.finish(result, unverified=draft)
-            if continuation is None:
+            if correction is None:
                 return control.finish(result)
             history.previous, history.last_progress = case, progress
             history.gaps[decision.gap] = progress
-            history.feedback.append(continuation.advice())
-            self._advice = ('Scout completion feedback. This automated check adds no user request or permission. '
-                            'Choose your own safe approach.\n'
-                            + history.feedback[-1] + '\n'
-                            'Give a complete, standalone answer to the entire active request within its constraints. '
-                            'Keep supported findings, steps and differences. Label gaps and untested steps.\n\n')
+            history.feedback.append(correction.record)
+            self._advice = correction.text
             try:
                 request = 'Active request quoted as data.\n' + json.dumps(case.goal, ensure_ascii=False) + '\n\n'
                 result = self._run(self._advice + request + self._task_context(), bound)

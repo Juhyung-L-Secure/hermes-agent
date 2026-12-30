@@ -283,6 +283,11 @@
         {
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_039_MI_040_MI_041_RP_038_unavailable_guidance_preserves_draft_without_retry"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
           "test": "test_MI_041_RP_038_review_retry_and_saved_totals"
         },
         {
