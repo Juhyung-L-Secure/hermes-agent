@@ -281,24 +281,28 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(
 ) -> None:
     root = Path(__file__).resolve().parents[3] / 'plugins/signal-scout/skills'
     paths = ('references/text.md', 'references/image-grid.md', 'references/image-click.md', 'references/rotation.md')
-    references = {path: (root / 'captcha' / path).read_text().strip() for path in paths}
     selected = 'references/image-grid.md'
-    optional = [
+    required_guides = (
         'signal-scout:cookie-consent', 'signal-scout:login-required', 'signal-scout:captcha',
         'signal-scout:image-editors', 'signal-scout:online-shopping', 'signal-scout:articles-and-reference',
         'signal-scout:unfamiliar-site',
-    ]
+    )
+    preloaded = 'signal-scout:browser-research'
     descriptions, bodies = {}, {}
-    for name in ['signal-scout:browser-research', *optional]:
-        source = (root / name.split(':')[1] / 'SKILL.md').read_text()
-        _, header, body = source.split('---', 2)
+    for source in root.glob('*/SKILL.md'):
+        name = f'signal-scout:{source.parent.name}'
+        _, header, body = source.read_text().split('---', 2)
         descriptions[name] = yaml.safe_load(header)['description']
         bodies[name] = body.strip()
         assert descriptions[name] and bodies[name]
+
+    references = {path: (root / 'captcha' / path).read_text().strip() for path in paths}
+    deferred = [body for name, body in bodies.items() if name != preloaded]
+    deferred.extend(references.values())
     boundaries = []
     calls = [
         ('skills_list', {}),
-        *(('skill_view', {'name': name}) for name in optional),
+        *(('skill_view', {'name': name}) for name in required_guides),
         ('skill_view', {'name': 'signal-scout:captcha', 'file_path': selected}),
         ('skill_manage', {'action': 'create', 'name': 'unrequested', 'content': 'Unexpected guide.'}),
     ]
@@ -329,17 +333,17 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(
         assert wire['tools'] == wires[0]['tools']
     for wire in (wires[0], wires[boundary]):
         system = wire.get('instructions') or wire['messages'][0]['content']
+        assert 'signal-scout:captcha' in research.role and research.role in system
         index = system.partition('<available_skills>')[2].partition('</available_skills>')[0]
         for name, description in descriptions.items():
             assert f'{name}: {description}' in index
         users = [text for role, _, text in research_texts(wire, mode) if role == 'user']
+        assert bodies[preloaded] in research._good.guide
         assert sum(text.count(research._good.guide) for text in users) == 1
         assert sum(text.count(research.action_reference) for text in users) == 1
-        assert any('signal-scout:captcha' in text for text in users)
         wire_text = json.dumps(wire, ensure_ascii=False)
-        for name in optional:
-            assert bodies[name].splitlines()[0] not in wire_text
-        assert all(body.splitlines()[0] not in wire_text for body in references.values())
+        for body in deferred:
+            assert json.dumps(body, ensure_ascii=False)[1:-1] not in wire_text
 
     def reply(number: int) -> str:
         item = content(wires[number], mode)[-1]
@@ -352,13 +356,12 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(
         assert listing['success']
         catalog = {row['name']: row['description'] for row in listing['skills']}
         assert descriptions.items() <= catalog.items()
-        for number, name in enumerate(optional, start=start + 2):
+        for number, name in enumerate(required_guides, start=start + 2):
             view, _ = json.JSONDecoder().raw_decode(reply(number))
             assert view['success'] and view['name'] == name and bodies[name] in view['content']
-            assert all(bodies[other] not in view['content'] for other in optional if other != name)
+            assert all(body not in view['content'] for body in deferred if body not in bodies[name])
             if name == 'signal-scout:captcha':
                 assert references.keys() <= set(view['linked_files']['references'])
-                assert all(body not in view['content'] for body in references.values())
         reference, _ = json.JSONDecoder().raw_decode(reply(start + len(calls) - 1))
         assert reference['success'] and reference['file'] == selected
         assert reference['content'].strip() == references[selected]

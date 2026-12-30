@@ -29,13 +29,13 @@ _Result = TypeVar("_Result")
 _SCHEMA = {
     "name": "browser_scout",
     "description": (
-        "Use the run-owned browser with the exact args shown. To search, use type {ref,text} "
-        "to replace a field's contents, then keypress {key} with Enter while it has focus. "
-        "Use click {ref} for links and controls, navigate {url} for known URLs, "
+        "Use the run-owned browser with the exact args shown. type {ref,text} replaces "
+        "a field's contents. keypress {key} sends a key to the focused element. "
+        "Use click {ref} for links and controls, navigate {url} for an absolute HTTP(S) URL, "
         "scroll {direction:up|down} to move the viewport, "
         "and switch_tab {target_id} to select an existing tab. "
         "Use {} for back, reload, snapshot, screenshot, get_images, list_tabs, close and restart. "
-        "Prefer element refs. For vision actions use the latest viewport PNG and its view ID. "
+        "Vision actions require the latest viewport PNG and its view ID. "
         "Use mouse_move_xy, mouse_click_xy or mouse_down {view,x,y} in zero-based PNG pixels. "
         "Add {to_x,to_y} for mouse_drag_xy or signed CSS pixels {delta_x,delta_y} for mouse_wheel. "
         "Use strings for all args. One gesture per PNG. During a hold use mouse_move_xy and mouse_up {view}. "

@@ -12,6 +12,7 @@ from threading import Event
 from typing import TYPE_CHECKING, Any, NotRequired, TypeAlias, TypedDict, Unpack
 
 import httpx
+import yaml
 
 if TYPE_CHECKING:
     from httpx._client import UseClientDefault
@@ -227,9 +228,13 @@ def _send(self: httpx.Client, request: httpx.Request, **kwargs: Unpack[SendOptio
         assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0), "Research inherited a process alarm"
         prompt, items = _prompt_and_input(body)
         index = prompt.partition("<available_skills>")[2].partition("</available_skills>")[0]
-        for skill in ("browser-research", "cookie-consent", "login-required", "captcha",
-                      "image-editors", "online-shopping", "articles-and-reference", "unfamiliar-site"):
-            assert f"signal-scout:{skill}: " in index, skill
+        plugin_root = Path("/opt/hermes/plugins/signal-scout")
+        assert (plugin_root / "ROLE.md").read_text(encoding="utf-8-sig").strip() in prompt
+        assert "signal-scout:browser-research: " in index
+        for path in (plugin_root / "skills").glob("*/SKILL.md"):
+            _, header, _ = path.read_text().split("---", 2)
+            description = yaml.safe_load(header)["description"]
+            assert f"signal-scout:{path.parent.name}: {description}" in index
         initial = json.dumps(items, ensure_ascii=False)
         for scenario in ("success", "exhaust", "fatal", "interrupted", "blocked", "cancel", "headed",
                          "startupfail", "budgetsuccess", "budgetexhaust", "reporting", "control"):

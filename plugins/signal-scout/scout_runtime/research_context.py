@@ -34,7 +34,7 @@ _ROLE = Path(__file__).resolve().parents[1] / 'ROLE.md'
 
 def _role() -> str:
     try:
-        role = _ROLE.read_text(encoding='utf-8')
+        role = _ROLE.read_text(encoding='utf-8-sig')
     except (OSError, UnicodeError) as error:
         raise RuntimeError('Scout research role unavailable or empty.') from error
     if not role.strip():
@@ -50,8 +50,6 @@ class _Guidance:
     def render(self) -> str:
         return ('<scout-research-guidance>\n'
                 'Active browsing guidance. The actual user messages define the task and may override browsing preferences.\n\n'
-                'Always skip real or uncertain human verification and access checks. '
-                'For standalone public CAPTCHA practice forms explicitly requested by the user, read signal-scout:captcha first.\n\n'
                 + self.guide + '\n\nBrowser action reference:\n' + self.reference
                 + '\n</scout-research-guidance>\n\n')
 

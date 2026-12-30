@@ -58,7 +58,7 @@ Embedded checker, SC_001 through SC_006, and one-off migration helper retired. [
 
 ## Research guidance lifecycle
 
-Foreground research loads Scout's shared [role](ROLE.md), the complete browser-research skill, and the browser action reference before resolving the model provider. The role defines Scout's identity and its browser, task list, and reporting responsibilities. It stays fixed in the system instructions. The research guide and action reference stay in conversation context.
+Before the first model call, Scout loads three documents. The [role](ROLE.md) defines Scout's authority, shared browser habits, task tracking and reporting. It stays fixed in the system instructions. The [research guide](skills/browser-research/SKILL.md) explains how to find and assess sources. The [action reference](browser_tools/action-reference.md) gives the syntax and examples for browser commands. Both stay in conversation context.
 
 Hermes includes the names and descriptions of available skills in the system instructions, including after compaction. Scout can call `skills_list` to see the catalog and `skill_view` with a full name such as `signal-scout:cookie-consent` to read the procedure. It can reopen a guide if the conversation summary omits the details. Scout cannot edit skills.
 
@@ -78,7 +78,7 @@ Scout reads `signal-scout:captcha` before working on a standalone public practic
 
 The guide links to separate notes for [text](skills/captcha/references/text.md), [image grids](skills/captcha/references/image-grid.md), [points within one image](skills/captcha/references/image-click.md) and [rotation](skills/captcha/references/rotation.md). Hermes lists the paths when Scout opens the guide. Scout can read one file with `skill_view(name="signal-scout:captcha", file_path="references/rotation.md")` and reopen it after compaction.
 
-To add a behavior, create `skills/<name>/SKILL.md` with a matching `name` and a short `description` of when to use it. Put the procedure in the body. Rebuild the Scout image and start a new mission. The plugin registers each packaged skill at startup.
+To add an optional behavior that uses existing tools, create `skills/<name>/SKILL.md`. Give it a matching `name` and a short `description` that tells Scout when to open it. Put the procedure in the body. Rebuild the Scout image and start a new mission. The [plugin](__init__.py) registers each packaged skill at startup. Put rules Scout must know before it chooses a guide in the shared role.
 
 The mission enables Hermes's native `todo_list` tool so Scout can maintain its task list. The periodic dashboard and final report show the latest accepted task descriptions and statuses. The optional [Discord controller](../../docker/signal-scout/README.md#control-a-mission-from-discord) also renders changes as a live task board.
 
