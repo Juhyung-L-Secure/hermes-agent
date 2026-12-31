@@ -429,13 +429,13 @@ def test_IM_002_first_stop_owns_cancellation_and_cleanup(
     assert "private probe failure" not in (out / "receipt.json").read_text()
 
 
-def _supervise_trial(request: Path, out: Path) -> None:
+def _supervise_trial(request: Path, out: Path, seconds: int) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.syspath_prepend(str(SCRIPTS))
         import trial
 
         environment = _offline_runtime(trial, patch, request.parent)
-        sys.exit(trial.run(environment, request, out, 3, no_discord=True))
+        sys.exit(trial.run(environment, request, out, seconds, no_discord=True))
 
 
 @pytest.mark.platforms("linux")
@@ -445,6 +445,9 @@ def test_IM_002_IM_003_trial_deadline_survives_supervisor_loss(
 ) -> None:
     from tests.e2e.core.cli_tmux._classic import adopt_tmux_orphans
 
+    # The launcher and each fake Docker command start separate interpreters before attachment.
+    seconds = 10
+    cleanup_grace = 10
     request, out = tmp_path / "question", tmp_path / "trial"
     request.write_text("雪" * 40_000 if blocked_input else "Read a page.")
     launcher = tmp_path / "docker/signal-scout/mission_run.py"
@@ -488,7 +491,7 @@ elif command == "attach":
     if ident == "a" * 64 and not {blocked_input!r}:
         assert json.load(sys.stdin) == {{"text": "Read a page."}}
     Path("ready-" + ident).write_text(str(os.getppid()))
-    wait_until(Path("stop-" + ident).exists, timeout=15)
+    wait_until(Path("stop-" + ident).exists, timeout={seconds + 2 * cleanup_grace})
 elif command in ("stop", "rm"):
     Path(command + "-" + ident).touch()
 else:
@@ -496,20 +499,21 @@ else:
 """)
     docker.chmod(0o700)
     owned, peer = "a" * 64, "b" * 64
-    supervisor = multiprocessing.get_context("spawn").Process(target=_supervise_trial, args=(request, out))
+    supervisor = multiprocessing.get_context("spawn").Process(target=_supervise_trial, args=(request, out, seconds))
     ready = tmp_path / f"ready-{owned}"
     with adopt_tmux_orphans(), subprocess.Popen([docker, "attach", peer], cwd=tmp_path) as sibling:
-        started = time.monotonic()
+        earliest_expiry = time.monotonic() + seconds
         supervisor.start()
         try:
             wait_until((tmp_path / f"ready-{peer}").exists)
-            wait_until(lambda: ready.exists() and ready.stat().st_size, what="owned mission attach")
+            wait_until(lambda: ready.exists() and ready.stat().st_size, timeout=seconds, what="owned mission attach")
             receipt = (out / "receipt.json").read_bytes()
             supervisor.kill()
             supervisor.join(timeout=5)
             assert supervisor.exitcode == -signal.SIGKILL
-            wait_until((tmp_path / f"stop-{owned}").exists, timeout=5, what="trial cancellation")
-            assert time.monotonic() >= started + 3
+            remaining = max(0, earliest_expiry - time.monotonic())
+            wait_until((tmp_path / f"stop-{owned}").exists, timeout=remaining + cleanup_grace, what="trial cancellation")
+            assert time.monotonic() >= earliest_expiry
             assert sibling.poll() is None
             assert not (tmp_path / f"stop-{peer}").exists()
         finally:

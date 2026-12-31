@@ -90,7 +90,7 @@ def fixture_web(scout_stack: ScoutStack, tmp_path_factory: pytest.TempPathFactor
         override.write_text(override_contents.replace('  outbound:\n', '  outbound: !override\n', 1))
         scout_stack.compose_command = compose + ['-f', str(override)]
         scout_stack.browser_compose_files = (*original_files, override)
-        scout_stack.compose('up', '-d', '--force-recreate', '--wait', '--no-build', '--pull', 'never', 'proxy', 'firewall')
+        scout_stack.recreate_helpers()
         def records(value: dict[str, list[str]]) -> None:
             scout_stack.exec_proxy(f"from pathlib import Path; Path('{BASE}/records.json').write_text({json.dumps(value)!r})")
         for _ in range(50):
@@ -116,7 +116,7 @@ def fixture_web(scout_stack: ScoutStack, tmp_path_factory: pytest.TempPathFactor
     finally:
         scout_stack.browser_compose_files = original_files
         scout_stack.compose_command = original_command
-        scout_stack.compose('up', '-d', '--force-recreate', '--wait', '--no-build', '--pull', 'never', 'proxy', 'firewall')
+        scout_stack.recreate_helpers()
         if created:
             info = json.loads(docker('network', 'inspect', network_id))[0]
             assert info['Id'] == network_id and info['Labels'].get('io.signal-scout.fixture') == owner

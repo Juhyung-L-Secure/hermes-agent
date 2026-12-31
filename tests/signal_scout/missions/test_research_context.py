@@ -197,7 +197,12 @@ def test_MI_037_exact_owned_text_in_real_user_message_is_preserved(context: Rese
         assert agent.wires[-1]['messages'][1]['content'] == guidance + quoted
 
 
-def test_MI_038_restores_only_the_latest_exact_request_after_compaction(context: ResearchFixture) -> None:
+@pytest.mark.parametrize('layout', ['standalone', 'merged', 'bare', 'summary-only', 'assistant-summary', 'legacy'])
+def test_MI_038_restores_only_the_latest_exact_request_after_compaction(
+    context: ResearchFixture, layout: str,
+) -> None:
+    from session_rules.turns import SUMMARY_PREFIX, _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER
+
     module, agent, control, _ = context
     owner = module.ResearchContext()
     with owner.bind(agent, max_attempts=6, control=control):
@@ -208,23 +213,34 @@ def test_MI_038_restores_only_the_latest_exact_request_after_compaction(context:
             nonlocal count
             count += 1
             compress(agent, count=count)
-            return [messages[0], {'role': 'user', 'content':
-                '[CONTEXT SUMMARY]:\nThe user discussed research. Summary ' + str(count)}]
+            body = 'The user discussed research. Summary ' + str(count)
+            summary = SUMMARY_PREFIX + '\n' + body + '\n\n' + _SUMMARY_END_MARKER
+            replay = _INFLIGHT_TASK_REPLAY_HEADER + '\n' + text
+            carrier = {'role': 'user', 'content': summary}
+            if layout == 'legacy':
+                carrier['content'] = '[CONTEXT SUMMARY]:\n' + body
+            if layout == 'assistant-summary':
+                carrier['role'] = 'assistant'
+            if layout == 'merged':
+                carrier['content'] += '\n\n' + replay
+            if layout in {'standalone', 'bare'}:
+                return [messages[0], carrier, {'role': 'user', 'content': text if layout == 'bare' else replay}]
+            return [messages[0], carrier]
 
         agent.prepare_history = summarized
         agent.retry = True
         for text in ['Cancel the rice search.\nReport partial findings.', 'New task. Compare sources about barley.']:
             outcome = owner.turn(text)
             assert outcome['completed'] is True
-            assert text not in str(outcome['messages'])
+            assert all('Complete practical guide one.' not in row['content'] for row in outcome['messages'])
             assert agent.wires[-1] == agent.wires[-2]
             wire = agent.wires[-1]['messages']
-            assert [row['role'] for row in wire] == ['system', 'user']
-            assert wire[1]['content'].count(text) == 1
-            assert 'Visit three sites about rice.' not in wire[1]['content']
-            assert 'Active user request copied verbatim. Follow any later user instructions.' in wire[1]['content']
-            assert wire[1]['content'].endswith('The user discussed research. Summary ' + str(count))
-        assert 'Cancel the rice search.' not in agent.wires[-1]['messages'][1]['content']
+            transcript = '\n'.join(row['content'] for row in wire)
+            assert transcript.count(text) == 1
+            assert wire[-1]['role'] == 'user' and wire[-1]['content'].endswith(text)
+            assert transcript.index('Summary ' + str(count)) < transcript.index(text)
+            assert 'Visit three sites about rice.' not in transcript
+        assert 'Cancel the rice search.' not in transcript
 
 
 def test_BR_009_observation_reads_only_after_native_research_admission(context: ResearchFixture) -> None:

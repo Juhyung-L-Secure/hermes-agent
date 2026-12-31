@@ -3,9 +3,10 @@ from __future__ import annotations
 import importlib
 import json
 from base64 import b64decode
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -20,6 +21,8 @@ from tests.signal_scout.reporting.test_reports import Console, settings, timelin
 from tests.signal_scout.support.model import FakeSession
 
 if TYPE_CHECKING:
+    from scout_runtime.research_context import ResearchContext
+
     from tests.signal_scout.integration.test_research_context_delivery import PlanReply
     from tests.signal_scout.support.model import JsonObject
     from tests.signal_scout.support.unit_browser import BrowserBoundary
@@ -87,6 +90,17 @@ def latest_user(request: JsonObject, mode: str) -> str:
     return [text for role, _, text in research_texts(request, mode) if role == 'user'][-1]
 
 
+def use_guidance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, research: ResearchContext, resources: dict[str, str],
+) -> None:
+    root = tmp_path / 'guidance'
+    for name, text in resources.items():
+        path = root / f'{name}.md'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8')
+    monkeypatch.setattr(importlib.import_module(research.__module__).review, '_GUIDANCE', root)
+
+
 @pytest.mark.parametrize('mode', MODES)
 @pytest.mark.parametrize(('selected', 'image', 'claim'), [
     pytest.param(2, BLUE, 'The first panel was blue.', id='automatic'),
@@ -109,6 +123,11 @@ def test_MI_039_MI_041_native_review_inspects_only_the_selected_capture(
             tmp_path, monkeypatch, lambda *_: next(answers, approval), mode=mode, reports=reports, vision=True,
             browser_result=museum_result, observe_page=lambda: next(observations)) as (
                 research, _, wires, _, _, control):
+        use_guidance(tmp_path, monkeypatch, research, {
+            'reviewer/criteria': '# Criteria {"literal":true}',
+            'reviewer/select': 'select-marker',
+            'reviewer/visual': 'visual-marker',
+        })
         control.policy['max_review_rounds'] = 0
         result = research.resolve(goal)
         assert isinstance(control.browser, FakeSession)
@@ -120,6 +139,10 @@ def test_MI_039_MI_041_native_review_inspects_only_the_selected_capture(
         assert result['completed'] is True and result['final_response'] == draft
         assert list(control.requests.values()) == ['research'] * 5
         assert len(wires) == 5
+        select, visual = map(instructions, wires[3:])
+        assert all('# Criteria {"literal":true}' in text for text in (select, visual))
+        assert 'select-marker' in select and 'visual-marker' not in select
+        assert 'visual-marker' in visual and 'select-marker' not in visual
         case, label, attachment = review_user(wires[-1], mode)['content']
         assert json.loads(case['text']) == first
         assert f'observation {selected}' in label['text'] and claim in label['text']
@@ -200,6 +223,34 @@ def test_MI_040_replayed_image_does_not_reopen_the_same_gap(
         assert 'Unverified draft.' in result['final_response'] and second in result['final_response']
 
 
+@pytest.mark.parametrize('action', [['click'], {'name': 'click'}, 'invalid'])
+def test_RP_033_RP_039_RP_043_invalid_browser_action_preserves_report_and_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: BrowserBoundary, action: object,
+) -> None:
+    reporting = importlib.import_module('plugins.signal-scout.reporting')
+    delivery = Mock()
+    monkeypatch.setattr(boundary.session, '_dispatch', lambda _: observed(ANSWER))
+    replies = iter([{'action': action, 'args': {}}, {'action': 'snapshot', 'args': {}}, ANSWER, approve(2, 2)])
+    with reporting.MissionReports(GOAL, settings(interval_seconds=900), Console(), delivery=delivery) as reports, \
+            native_research(tmp_path, monkeypatch, lambda *_: next(replies), reports=reports,
+                            browser_result=boundary.session.request) as (research, _, wires, _, _, _):
+        result = research.resolve(GOAL)
+        assert len(wires) == 4 and result['completed'] and result['final_response'] == ANSWER
+        assert reports.finish('completed', answer=result['final_response'])
+    report = json.loads((reports.directory / 'report.json').read_text())
+    assert report['findings'] == ANSWER and report['dashboard']['operational_health']['technical_errors'] == 0
+    text = (reports.directory / 'report.md').read_text()
+    assert ANSWER in text
+    delivery.offer.assert_called_once_with(text, 'completed')
+    events = timeline(reports.directory)
+    failed, success = [item for item in events if item['kind'] == 'action']
+    assert (failed['action'], failed['status'], failed['failure']) == ('unknown', 'rejected', 'request_format')
+    assert (success['action'], success['status']) == ('snapshot', 'success')
+    assert [(item['call_id'], item['status'], item['effect']) for item in events if item['kind'] == 'tool_result'] == [
+        (failed['call_id'], 'rejected', 'not_started'), (success['call_id'], 'success', success['effect'])]
+    assert events[-1]['kind'] == 'end' and events[-1]['dropped'] == 0
+
+
 @pytest.mark.parametrize('mode', MODES)
 def test_MI_039_RP_038_native_review_uses_isolated_evidence_and_reports_usage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, boundary: BrowserBoundary
@@ -223,9 +274,9 @@ def test_MI_039_RP_038_native_review_uses_isolated_evidence_and_reports_usage(
             browser_result=boundary.session.request, observe_page=lambda: next(observations)) as (
                 research, agent, wires, _, _, control):
         control.policy['max_review_rounds'] = 4
-        started = datetime.now(timezone.utc).date()
+        started = datetime.now(UTC).date()
         result = research.resolve(GOAL)
-        finished = datetime.now(timezone.utc).date()
+        finished = datetime.now(UTC).date()
         assert result['completed'] is True and result['final_response'] == ANSWER
         assert not result.get('scout_incomplete') and control.mode == 'research'
         assert list(control.requests.values()) == ['research'] * 5
@@ -280,6 +331,9 @@ def test_MI_039_RP_038_native_review_uses_isolated_evidence_and_reports_usage(
 def test_MI_039_rejects_mixed_tool_and_review(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: bool
 ) -> None:
+    """RP_038 RP_043"""
+    reporting = importlib.import_module('plugins.signal-scout.reporting')
+
     def plan(index: int, body: JsonObject) -> PlanReply:
         if index == 1:
             return navigate('schedule')
@@ -293,10 +347,12 @@ def test_MI_039_rejects_mixed_tool_and_review(
                 'name': 'browser_scout', 'arguments': json.dumps(navigate('purchase'))}}]
         return httpx.Response(200, json={
             'id': 'mixed', 'object': 'chat.completion', 'created': 1, 'model': body['model'],
+            'usage': {'total_tokens': 37},
             'choices': [{'index': 0, 'message': message, 'finish_reason': 'stop'}]})
 
-    with native_research(tmp_path, monkeypatch, plan, mode='chat_completions',
-                         browser_result=lambda _: observed(ANSWER)) as (research, _, wires, _, _, control):
+    with reporting.MissionReports(GOAL, settings(), Console()) as reports, native_research(
+            tmp_path, monkeypatch, plan, mode='chat_completions', reports=reports,
+            browser_result=lambda _: observed(ANSWER)) as (research, _, wires, _, _, control):
         result = research.resolve(GOAL)
         assert len(wires) == 3 and review_case(wires[-1], 'chat_completions')['draft'] == ANSWER
         assert isinstance(control.browser, FakeSession)
@@ -306,6 +362,15 @@ def test_MI_039_rejects_mixed_tool_and_review(
         assert ANSWER in result['final_response'] and 'private-refusal' not in result['final_response']
         assert control.reason is not None
         assert ('provider refusal' if refusal else 'unexpected output') in control.reason
+        assert reports.finish('incomplete', control.reason, result['final_response'])
+    events = timeline(reports.directory)
+    review, = [row for row in events if row['kind'] == 'response' and row['phase'] == 'review']
+    assert review['failure'] == ('provider_refusal' if refusal else 'unexpected_output')
+    assert review['total_tokens'] == 37 and 'input_tokens' not in review
+    document = (reports.directory / 'report.json').read_text()
+    assert 'private-refusal' not in document + json.dumps(events)
+    total = sum(row['total_tokens'] for row in events if row['kind'] == 'response')
+    assert json.loads(document)['dashboard']['token_usage']['mission'] == {'status': 'partial', 'reported_tokens': total}
 
 
 @pytest.mark.parametrize('mode', MODES)
@@ -342,10 +407,18 @@ def test_MI_039_MI_040_two_corrections_keep_the_full_comparison(
             tmp_path, monkeypatch, lambda *_: next(replies), mode=mode, reports=reports,
             browser_result=lambda action: observed(manuals[action['args']['url']])) as (
                 research, _, wires, _, _, control):
+        use_guidance(tmp_path, monkeypatch, research, {
+            'reviewer/criteria': 'reviewer-marker',
+            'corrections/common': 'advice-common',
+            'corrections/verify_result': 'advice-verify',
+            'corrections/inspect_control': 'advice-inspect',
+        })
         result = research.resolve(goal)
         assert isinstance(control.browser, FakeSession)
         assert control.browser.requests == visits
         reviews = [wire for wire in wires if not wire.get('tools')]
+        assert all('reviewer-marker' in instructions(wire) for wire in reviews)
+        assert 'advice-' not in json.dumps(reviews)
         cases = [review_case(wire, mode) for wire in reviews]
         assert [case['draft'] for case in cases] == [overview, caveat, answer]
         for case in cases:
@@ -353,20 +426,19 @@ def test_MI_039_MI_040_two_corrections_keep_the_full_comparison(
             assert [row['observed'] for row in case['evidence']] == [paper, ink]
         first, second = cases[-1]['feedback']
         assert cases[1]['feedback'] == [first]
-        assert '"Ink"' in first and json.dumps(claim) in first
-        assert 'Ink can crop' not in first and 'PNG export' in second
+        assert 'verify_result' in first and '"Ink"' in first and json.dumps(claim) in first
+        assert 'Ink can crop' not in first and 'inspect_control' in second and '"PNG export"' in second
         drafts = [wire for wire in wires if wire.get('tools')][-3:]
-        for previous, current, advice in zip(drafts, drafts[1:], (first, second)):
+        assert 'reviewer-marker' not in json.dumps(drafts)
+        for previous, current, record, direction in zip(drafts, drafts[1:], (first, second), ('verify', 'inspect')):
             prior = content(previous, mode)
             assert content(current, mode)[:len(prior)] == prior
             assert current['tools'] == wires[0]['tools']
             latest = latest_user(current, mode)
-            assert json.dumps(goal) in latest and advice in latest
-            assert 'Keep supported findings, steps' in latest
+            assert json.dumps(goal) in latest and record in latest
+            assert 'advice-common' in latest and f'advice-{direction}' in latest
+            assert latest.count('advice-') == 2
         assert first not in latest_user(drafts[-1], mode)
-        for wire in reviews:
-            policy = ' '.join(instructions(wire).split())
-            assert 'instructions alone does not authorize performing' in policy
         assert result['completed'] is (not missing_step)
         response = result['final_response']
         assert response is not None
@@ -425,13 +497,10 @@ def test_MI_039_MI_040_correct_source_count_without_new_visits(
         assert first['tasks']['todos'] == last['tasks']['todos'] == tasks
         assert first['evidence'] == last['evidence']
         assert [row['host'] for row in first['evidence']] == ['search.example', 'college.example', 'weather.example']
-        for wire in (wires[-3], wires[-1]):
-            policy = ' '.join(instructions(wire).split())
-            assert 'report the verified count and any shortfall' in policy
-        advice, = last['feedback']
+        record, = last['feedback']
         latest = latest_user(wires[-2], mode)
-        assert gap in advice and advice in latest and json.dumps(goal) in latest
-        assert 'using the observed facts without another visit' in latest
+        assert 'correct_draft' in record and json.dumps(gap) in record
+        assert record in latest and json.dumps(goal) in latest
         assert result['completed'] is (not shortfall)
         assert result['final_response'] is not None and count in result['final_response']
 
@@ -501,16 +570,22 @@ def test_MI_040_native_correction_preserves_goal_and_tasks_after_compaction(
         assert last['tasks'] == agent._todo_store.snapshot() == {'revision': 2, 'todos': updated}
         assert first['evidence'][0] == last['evidence'][0]
         assert last['evidence'][-1]['observed'] == OPENING
-        advice, = last['feedback']
-        assert 'opening day' in advice and json.dumps(OPENING) in advice
+        record, = last['feedback']
+        assert 'verify_result' in record and '"opening day"' in record and json.dumps(OPENING) in record
+        guidance = Path(__file__).resolve().parents[3] / 'plugins/signal-scout/guidance/corrections'
+        common = (guidance / 'common.md').read_text(encoding='utf-8-sig').strip()
+        direction = (guidance / 'verify_result.md').read_text(encoding='utf-8-sig').strip()
+        correction = f'{common}\n{record}\n{direction}'
         assert content(wires[4], mode)[:len(content(wires[2], mode))] == content(wires[2], mode)
         for wire in wires[4:-1]:
             assert_tool_pairs(wire, mode)
             assert wire['tools'] == wires[0]['tools']
-            text = '\n'.join(value for role, _, value in research_texts(wire, mode) if role in {'user', 'assistant'})
-            # Native summaries can also quote past requests in the historical task and verbatim messages.
-            assert text.splitlines().count(GOAL) == 1 and text.splitlines().count(advice) == 1
-            assert 'Skipped the members-only portal.' in text
+            texts = list(research_texts(wire, mode))
+            # Native summaries can quote the record in the historical task and verbatim messages.
+            assert sum(text.count(correction) for _, _, text in texts) == 1
+            active, = [text for role, _, text in texts if role == 'user' and correction in text]
+            assert json.dumps(GOAL) in active and json.dumps(first['tasks']) in active
+            assert [role for role, _, text in texts for line in text.splitlines() if line == GOAL] == ['user']
 
 
 def test_MI_040_native_interruption_bypasses_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

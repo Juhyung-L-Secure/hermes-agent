@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 from typing import IO, cast
 import uuid
 
@@ -17,8 +16,7 @@ from environment import ENGINE_LABEL, LABEL, ScoutEnvironment, command, locked, 
 
 def stop(environment: ScoutEnvironment) -> None:
     environment.verify_engine()
-    browser_lock = Path(tempfile.gettempdir()) / (environment.project + '.browser.lock')
-    with locked(environment.test_lock, blocking=False), locked(browser_lock, blocking=False):
+    with locked(environment.test_lock, blocking=False), locked(environment.browser_lock, blocking=False):
         identifiers = command(['docker', 'ps', '-aq', '--no-trunc', '--filter',
                                'label=com.docker.compose.project=' + environment.project]).splitlines()
         if not identifiers:
@@ -75,10 +73,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     environment.check_networks()
     if args.action == 'build':
-        result = subprocess.run(environment.compose + ['build', 'scout', 'browser', 'proxy'], cwd=environment.source_root)
+        # health: allow HX006 -- Foreground image builds wait for downloads until completion or operator cancellation.
+        result = subprocess.run(environment.compose + ['build', 'scout', 'browser', 'proxy'],
+                                cwd=environment.source_root, check=False)
     elif args.action == 'smoke':
         result = subprocess.run([sys.executable, str(environment.source_root / 'docker/signal-scout/browser_smoke.py'),
-                                 '--environment', str(environment.path), args.url], cwd=environment.source_root)
+                                 '--environment', str(environment.path), args.url], cwd=environment.source_root, check=False)
     else:
         if test_args[:1] == ['--']:
             test_args = test_args[1:]

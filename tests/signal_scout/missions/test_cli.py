@@ -5,12 +5,13 @@ import importlib
 import io
 import json
 import os
+import signal
+import subprocess
 import sys
-import tempfile
 import threading
 import uuid
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING, TextIO
 from unittest.mock import Mock
 
@@ -30,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "docker/signal-scout"))
 import mission_run as host
 import browser_run as lifecycle
+from environment import project_lock
 
 mission = importlib.import_module("plugins.signal-scout.scout_runtime.mission")
 console_module = importlib.import_module("plugins.signal-scout.missions.console")
@@ -130,7 +132,6 @@ def test_MI_032_BR_006_startup_uses_registered_adapter_and_one_reference_copy(
     native_plugin: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from contextlib import nullcontext
-    from types import SimpleNamespace
     from hermes_cli.plugins import get_plugin_manager
     from tools.schemas import get_tool_definitions
     from tools.todo_tool import TodoStore
@@ -265,7 +266,8 @@ def test_MI_034_network_cursor_current_only_append_replace_truncate_and_late_cre
     assert stream.getvalue() == "current\nTraceback detail\nreplacement\nshort\nnew-file\n"
 
 
-def bare_run(monkeypatch: pytest.MonkeyPatch) -> BrowserRun:
+def bare_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> BrowserRun:
+    monkeypatch.setenv("HOME", str(tmp_path))
     run = lifecycle.BrowserRun.__new__(lifecycle.BrowserRun)
     run.config = yaml.safe_load((ROOT / "docker/signal-scout/config.yaml").read_text())
     run.project = "scout-unit-" + uuid.uuid4().hex
@@ -282,10 +284,10 @@ def bare_run(monkeypatch: pytest.MonkeyPatch) -> BrowserRun:
 
 
 def test_MI_035_lock_rejects_second_owner_without_reading_or_restoring_helpers(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    run = bare_run(monkeypatch)
-    path = Path(tempfile.gettempdir()) / (run.project + ".browser.lock")
+    run = bare_run(monkeypatch, tmp_path)
+    path = project_lock(run.project, "browser")
     with path.open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         monkeypatch.setattr(lifecycle, "checked", lambda *_args, **_kwargs: pytest.fail("Rejected owner touched Docker"))
@@ -298,9 +300,9 @@ def test_MI_035_lock_rejects_second_owner_without_reading_or_restoring_helpers(
 @pytest.mark.parametrize("existing", ["browser", "scout"])
 @pytest.mark.parametrize('restore_helpers', [True, False])
 def test_MI_035_existing_resource_rejection_never_changes_helpers(
-    monkeypatch: pytest.MonkeyPatch, existing: str, restore_helpers: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, existing: str, restore_helpers: bool
 ) -> None:
-    run = bare_run(monkeypatch)
+    run = bare_run(monkeypatch, tmp_path)
     run.restore_helpers = restore_helpers
     calls = []
 
@@ -316,8 +318,10 @@ def test_MI_035_existing_resource_rejection_never_changes_helpers(
     assert len(calls) == (1 if existing == "browser" else 2)
 
 
-def test_MI_035_partial_helper_start_restores_state_before_unlock(monkeypatch: pytest.MonkeyPatch) -> None:
-    run = bare_run(monkeypatch)
+def test_MI_035_partial_helper_start_restores_state_before_unlock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    run = bare_run(monkeypatch, tmp_path)
     state = {"firewall": False, "proxy": True}
     events = []
 
@@ -354,19 +358,18 @@ def test_MI_035_partial_helper_start_restores_state_before_unlock(monkeypatch: p
 def test_MI_035_attach_status_cannot_override_native_exit_or_cleanup(
     monkeypatch: pytest.MonkeyPatch, running: bool, exit_code: int, cleanup_failed: bool, expected: int
 ) -> None:
-    from types import SimpleNamespace
-
     browser = SimpleNamespace(project="test", run="owned", compose=["compose"],
         config={"scout_mission": {"research_seconds": 100, "finalization_seconds": 10}, "browser": {"mode": "headless"}, "scout_lifecycle": {"shutdown_timeout": 5}},
-        scout_environment=lambda: {}, __enter__=lambda: None, close=lambda: None)
+        scout_environment=dict, __enter__=lambda: None, close=lambda: None)
     monkeypatch.setattr(host, "BrowserRun", lambda *_args, **_kwargs: browser)
     monkeypatch.setattr(host, 'RecoveryServer', lambda _: SimpleNamespace(
-        start=lambda: None, cancel=lambda: None, close=lambda: None, scout_options=lambda: []))
+        start=lambda: None, cancel=lambda: None, close=lambda: None, scout_options=list))
     owner = host.MissionRun(mission.MissionRequest("Research rice."))
     info = {"Id": "a" * 64, "State": {"Running": True, "ExitCode": 0}}
     state = iter([info, {"Id": "a" * 64, "State": {"Running": running, "ExitCode": exit_code}}, info])
-    monkeypatch.setattr(owner, "_scout", lambda: next(state))
-    monkeypatch.setattr(host.subprocess, "Popen", lambda *_args, **_kwargs: SimpleNamespace(stdin=io.StringIO(), wait=lambda **_: 0))
+    monkeypatch.setattr(owner, "_scout", lambda *_: next(state))
+    monkeypatch.setattr(host.subprocess, "Popen", lambda *_args, **_kwargs: SimpleNamespace(
+        stdin=io.StringIO(), communicate=Mock(), returncode=0, wait=lambda **_: 0))
     operations = []
 
     def checked(command: list[str], **_kwargs: object) -> str:
@@ -415,9 +418,6 @@ def test_MI_032_bootstrap_retains_explicit_native_bounds(
 def test_MI_035_creation_failure_and_deferred_cancel_clean_attempted_owner(
     monkeypatch: pytest.MonkeyPatch, fault: str, expected: int
 ) -> None:
-    import signal
-    from types import SimpleNamespace
-
     closed = []
     def enter() -> None:
         if fault == "cancel-browser":
@@ -425,10 +425,10 @@ def test_MI_035_creation_failure_and_deferred_cancel_clean_attempted_owner(
 
     browser = SimpleNamespace(project="test", run="owned", compose=["compose"],
         config={"scout_mission": {"research_seconds": 100, "finalization_seconds": 10}, "browser": {"mode": "headless"}, "scout_lifecycle": {"shutdown_timeout": 5}},
-        scout_environment=lambda: {}, __enter__=enter, close=lambda: closed.append("browser"))
+        scout_environment=dict, __enter__=enter, close=lambda: closed.append("browser"))
     monkeypatch.setattr(host, "BrowserRun", lambda *_args, **_kwargs: browser)
     monkeypatch.setattr(host, 'RecoveryServer', lambda _: SimpleNamespace(
-        start=lambda: None, cancel=lambda: None, close=lambda: None, scout_options=lambda: []))
+        start=lambda: None, cancel=lambda: None, close=lambda: None, scout_options=list))
     owner = host.MissionRun(mission.MissionRequest("Research rice."))
     looked_up = []
 
@@ -462,9 +462,9 @@ def test_MI_035_creation_failure_and_deferred_cancel_clean_attempted_owner(
 
 
 def test_MI_035_browser_create_then_start_failure_removes_only_exact_attempt(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    run = bare_run(monkeypatch)
+    run = bare_run(monkeypatch, tmp_path)
     state = {"firewall": False, "proxy": False}
     removed = []
     own, foreign = "a" * 64, "b" * 64
@@ -567,85 +567,144 @@ def test_MI_033_model_action_and_result_progress_at_error_level() -> None:
         'Scout blocker result unavailable.\n')
 
 
-@pytest.mark.parametrize("trial_deadline,remaining,expected", [(None, 3, 1), (2, 2, 124), (8, 3, 1)])
+@pytest.mark.parametrize("trial_deadline,remaining,expected", [(None, 2, 1), (2, 1, 124), (8, 2, 1)])
 def test_MI_035_host_absolute_deadline_bounds_attach_and_calls_owned_cleanup(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
     trial_deadline: float | None, remaining: int, expected: int,
 ) -> None:
-    from types import SimpleNamespace
-
     events = []
     browser = SimpleNamespace(project='test', run='owned', compose=['compose'],
         config={'scout_mission': {'research_seconds': 2, 'finalization_seconds': 1},
-                'browser': {'mode': 'headless'}}, scout_environment=lambda: {}, __enter__=lambda: None)
-    monkeypatch.setattr(host, 'BrowserRun', lambda *_args, **_kwargs: browser)
-    monkeypatch.setattr(host, 'RecoveryServer', lambda _: SimpleNamespace(start=lambda: None, scout_options=lambda: []))
+                'browser': {'mode': 'headless'}}, scout_environment=dict, __enter__=lambda: None)
+    clock = SimpleNamespace(monotonic=lambda: 0, time=lambda: 100)
+
+    def prepare(*args: object, **kwargs: object) -> SimpleNamespace:
+        clock.monotonic = lambda: 1
+        return browser
+
+    monkeypatch.setattr(host, 'BrowserRun', prepare)
+    monkeypatch.setattr(host, 'RecoveryServer', lambda _: SimpleNamespace(start=lambda: None, scout_options=list))
     monkeypatch.setattr(host, 'checked', lambda *_args, **_kwargs: '')
-    monkeypatch.setattr(host, 'time', SimpleNamespace(monotonic=lambda: 0, time=lambda: 100))
-    def wait(**kwargs: float) -> None:
-        events.append(('wait', kwargs))
-        raise host.subprocess.TimeoutExpired('docker attach', kwargs['timeout'])
+    monkeypatch.setattr(host, 'time', clock)
 
     def communicate(input: str, timeout: float) -> None:
         events.append(('expires_at', json.loads(input)['discord']['expires_at']))
-        wait(timeout=timeout)
+        events.append(('timeout', timeout))
+        raise subprocess.TimeoutExpired('docker attach', timeout)
 
     monkeypatch.setattr(host.subprocess, 'Popen', lambda *_args, **_kwargs: SimpleNamespace(
-        stdin=io.StringIO(), wait=wait, communicate=communicate))
+        stdin=io.StringIO(), communicate=communicate))
     owner = host.MissionRun(mission.MissionRequest('Research fixture.'))
-    monkeypatch.setattr(owner, '_scout', lambda: {'Id': 'a' * 64, 'State': {'Running': True}})
+    monkeypatch.setattr(owner, '_scout', lambda *_: {'Id': 'a' * 64, 'State': {'Running': True}})
     monkeypatch.setattr(owner, 'close', lambda: events.append(('cleanup', owner.name)))
-    discord = host.DiscordSettings("offline", "123") if trial_deadline is not None else None
+    discord = host.DiscordSettings("offline", "123")
     assert owner.run(discord=discord, trial_deadline=trial_deadline) == expected
-    if discord:
-        assert events.pop(0) == ('expires_at', 100 + remaining)
-    assert events == [('wait', {'timeout': remaining}), ('cleanup', 'test-mission-owned')]
+    assert events == [('expires_at', 100 + remaining), ('timeout', remaining),
+                      ('cleanup', 'test-mission-owned')]
     if expected == 1:
         assert 'Research incomplete. Absolute mission deadline reached.' in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("expiry", ["browser", "recovery", "scout"])
+@pytest.mark.parametrize("trial_deadline,expected", [(None, 1), (2, 124), (3, 124), (3.5, 1)])
+@pytest.mark.parametrize("expiry", ["browser", "recovery", "scout", "lookup", "inspect", "attach"])
 def test_IM_003_expiry_during_creation_cancels_before_more_work(
-    monkeypatch: pytest.MonkeyPatch, expiry: str,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], expiry: str,
+    trial_deadline: float | None, expected: int,
 ) -> None:
-    from types import SimpleNamespace
-
+    """MI_035"""
     created = []
     browser = SimpleNamespace(project="worker", run="owned", compose=["compose"],
-        config={"scout_mission": {"research_seconds": 100, "finalization_seconds": 10},
+        config={"scout_mission": {"research_seconds": 2, "finalization_seconds": 1},
                 "browser": {"mode": "headless"}, "scout_lifecycle": {"shutdown_timeout": 1}},
         __enter__=lambda: created.append("browser"), scout_environment=dict, close=Mock())
-    monkeypatch.setattr(host, "time", SimpleNamespace(monotonic=lambda: 5 if expiry in created else 0))
+    monkeypatch.setattr(host, "time", SimpleNamespace(monotonic=lambda: 4 if expiry in created else 0))
     monkeypatch.setattr(host, "BrowserRun", lambda *_args, **_kwargs: browser)
-    monkeypatch.setattr(host, "RecoveryServer", lambda _: SimpleNamespace(
-        start=lambda: created.append("recovery"), scout_options=list, cancel=Mock(), close=Mock()))
+    recovery = SimpleNamespace(start=lambda: created.append("recovery"), scout_options=list, cancel=Mock(), close=Mock())
+    monkeypatch.setattr(host, "RecoveryServer", lambda _: recovery)
     owner = host.MissionRun(host.MissionRequest("Research fixture."))
-    monkeypatch.setattr(owner, "_scout", lambda: (
-        {"Id": "a" * 64, "State": {"Running": True}} if "scout" in created else None))
-    monkeypatch.setattr(host.subprocess, "Popen", lambda *_a, **_kw: pytest.fail("Expired trial attached"))
+    identifier = "a" * 64
     cleanup = []
 
-    def checked(command: list[str], **_kwargs: object) -> str:
+    def attach(*args: object, **kwargs: object) -> SimpleNamespace:
+        created.append("attach")
+        return SimpleNamespace(stdin=io.StringIO(), communicate=lambda **_: pytest.fail("Expired mission sent input"),
+                               wait=lambda **_: 0)
+
+    def checked(command: list[str], timeout: float = host.DOCKER_COMMAND_TIMEOUT) -> str:
         if command[:2] == ["compose", "run"]:
+            if expiry == "scout" and timeout < 4:
+                raise subprocess.TimeoutExpired(command, timeout)
             created.append("scout")
+        elif command[1] in ("ps", "inspect"):
+            if "scout" not in created:
+                return ""
+            if not recovery.cancel.called:
+                assert timeout == (2 if trial_deadline == 2 else 3)
+                created.append("lookup" if command[1] == "ps" else "inspect")
+            if command[1] == "ps":
+                return identifier
+            return json.dumps([{"Id": identifier, "Name": "/" + owner.name, "State": {"Running": True},
+                                "Config": {"Labels": {"com.docker.compose.project": "worker",
+                                                      "com.docker.compose.service": "scout",
+                                                      "io.signal-scout.mission-run": "owned"}}}])
         else:
             cleanup.append(command)
         return ""
 
+    monkeypatch.setattr(host.subprocess, "Popen", attach)
     monkeypatch.setattr(host, "checked", checked)
-    assert owner.run(trial_deadline=5) == 124
-    stages = ["browser", "recovery", "scout"]
+    assert owner.run(trial_deadline=trial_deadline) == expected
+    stages = ["browser", "recovery", "scout", "lookup", "inspect", "attach"]
     assert created == stages[:stages.index(expiry) + 1]
-    assert cleanup == ([["docker", "stop", "-t", "1", "a" * 64], ["docker", "rm", "a" * 64]]
-                       if expiry == "scout" else [])
+    assert cleanup == ([["docker", "stop", "-t", "1", identifier], ["docker", "rm", identifier]]
+                       if "scout" in created else [])
+    browser.close.assert_called_once_with()
+    output = capsys.readouterr()
+    if expected == 1:
+        assert "Absolute mission deadline reached." in output.out
+    else:
+        assert "Scout trial deadline reached." in output.err
+
+
+@pytest.mark.platforms("posix")
+def test_MI_035_host_attach_stalled_input_expires_and_reaps_child(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    browser = SimpleNamespace(project="worker", run="owned", compose=["compose"],
+        config={"scout_mission": {"research_seconds": 1, "finalization_seconds": 1},
+                "browser": {"mode": "headless"}, "scout_lifecycle": {"shutdown_timeout": 1}},
+        __enter__=Mock(), scout_environment=dict, close=Mock())
+    monkeypatch.setattr(host, "BrowserRun", lambda *args, **kwargs: browser)
+    monkeypatch.setattr(host, "RecoveryServer", lambda _: SimpleNamespace(
+        start=Mock(), scout_options=list, cancel=Mock(), close=Mock()))
+    owner = host.MissionRun(host.MissionRequest("雪" * 400_000))
+    identifier = "a" * 64
+    monkeypatch.setattr(owner, "_scout", lambda *_: {"Id": identifier, "State": {"Running": True}})
+    cleanup = []
+    with subprocess.Popen(
+        [sys.executable, "-I", "-c", "import threading; threading.Event().wait(8)"],
+        stdin=subprocess.PIPE, text=True, start_new_session=True,
+    ) as child:
+        def checked(command: list[str], **kwargs: object) -> str:
+            if command[0] == "docker":
+                cleanup.append(command)
+                if command[1] == "stop":
+                    child.terminate()
+            return ""
+
+        monkeypatch.setattr(host, "checked", checked)
+        monkeypatch.setattr(host.subprocess, "Popen", lambda *args, **kwargs: child)
+        assert owner.run() == 1
+        assert child.returncode == -signal.SIGTERM
+        assert child.stdin is not None and child.stdin.closed
+    assert "Absolute mission deadline reached." in capsys.readouterr().out
+    assert cleanup == [["docker", "stop", "-t", "1", identifier], ["docker", "rm", identifier]]
     browser.close.assert_called_once_with()
 
 
 def test_MI_032_MI_035_host_reads_only_captured_configuration_after_browser_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from types import SimpleNamespace
-
     class CapturedBrowser:
         project, run, compose = 'test', 'owned', ['compose']
         def __enter__(self) -> None:
@@ -655,12 +714,13 @@ def test_MI_032_MI_035_host_reads_only_captured_configuration_after_browser_entr
             return {}
     browser = CapturedBrowser()
     monkeypatch.setattr(host, 'BrowserRun', lambda *_args, **_kwargs: browser)
-    monkeypatch.setattr(host, 'RecoveryServer', lambda _: SimpleNamespace(start=lambda: None, scout_options=lambda: []))
+    monkeypatch.setattr(host, 'RecoveryServer', lambda _: SimpleNamespace(start=lambda: None, scout_options=list))
     monkeypatch.setattr(host, 'checked', lambda *_args, **_kwargs: '')
-    monkeypatch.setattr(host.subprocess, 'Popen', lambda *_args, **_kwargs: SimpleNamespace(stdin=io.StringIO(), wait=lambda **_: 0))
+    monkeypatch.setattr(host.subprocess, 'Popen', lambda *_args, **_kwargs: SimpleNamespace(
+        stdin=io.StringIO(), communicate=Mock(), returncode=0))
     owner = host.MissionRun(mission.MissionRequest('Research fixture.'))
     states = iter([True, False])
-    monkeypatch.setattr(owner, '_scout', lambda: {'Id': 'a' * 64, 'State': {'Running': next(states), 'ExitCode': 0}})
+    monkeypatch.setattr(owner, '_scout', lambda *_: {'Id': 'a' * 64, 'State': {'Running': next(states), 'ExitCode': 0}})
     closed = []
     monkeypatch.setattr(owner, 'close', lambda: closed.append(owner.name))
     assert owner.run() == 0

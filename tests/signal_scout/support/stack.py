@@ -4,7 +4,8 @@ import importlib.util
 import json
 import subprocess
 import textwrap
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TypedDict
 
@@ -26,7 +27,7 @@ _spec = importlib.util.spec_from_file_location("scout_browser_run", ROOT / "dock
 assert _spec is not None and _spec.loader is not None
 lifecycle = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(lifecycle)
-from environment import ScoutEnvironment
+from environment import ScoutEnvironment, locked
 
 
 NETWORK_SETTINGS = "import importlib; scout_network=importlib.import_module('scout_runtime.settings').load_settings()['scout_network']; scout_network['gateway']=str(__import__('ipaddress').ip_network(scout_network['subnet'])[1])\n"
@@ -38,6 +39,13 @@ class Project(Protocol):
 
 class Proxy(Protocol):
     def exec_proxy(self, code: str) -> str: ...
+
+
+@contextmanager
+def helper_changes(environment: ScoutEnvironment) -> Generator[None, None, None]:
+    with locked(environment.browser_lock, blocking=False):
+        lifecycle.require_idle(environment.project)
+        yield
 
 
 class ScoutStack:
@@ -59,9 +67,14 @@ class ScoutStack:
         return json.loads(self.compose('config', '--format', 'json'))['services'][service]['image']
 
     def compose(self, *args: str, timeout: float = 90, compose_command: list[str] | None = None) -> str:
-        result = subprocess.run((compose_command or self.compose_command) + list(args), capture_output=True, text=True, timeout=timeout)
+        result = subprocess.run((compose_command or self.compose_command) + list(args), capture_output=True, text=True, timeout=timeout, check=False)
         assert result.returncode == 0, result.stderr[-4000:]
         return result.stdout.strip()
+
+    def recreate_helpers(self) -> None:
+        with helper_changes(self.environment):
+            self.compose('up', '-d', '--wait', '--no-build', '--pull', 'never', '--force-recreate',
+                         'proxy', 'firewall')
 
     def probe(
         self, code: str, *options: str, timeout: float = 90, compose_command: list[str] | None = None

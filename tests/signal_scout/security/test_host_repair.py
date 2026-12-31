@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from itertools import pairwise
 from pathlib import Path
 from subprocess import Popen
 from types import SimpleNamespace
@@ -627,7 +628,7 @@ def test_SR_005_real_diagnostics_keep_reconciled_and_no_browser_retry_tracebacks
     original_container = run.container
     run.config['scout_recovery']['max_replacements'] = 4
     run.config['scout_recovery']['attempt_timeout'] = 8
-    run.config['scout_lifecycle']['shutdown_timeout'] = 2
+    run.config['scout_lifecycle']['shutdown_timeout'] = 5
     monkeypatch.setitem(cast('dict[str, float]', run.config['scout_lifecycle']), 'control_connect_timeout', 0.2)
     native_popen = browser_diagnostics.subprocess.Popen
     observers, processes, tokens, sources, host_starts = [], [], [], [], []
@@ -734,7 +735,7 @@ def test_SR_005_real_diagnostics_keep_reconciled_and_no_browser_retry_tracebacks
         assert any(observer.owner.container is None and observer.worker is not None for observer in observers)
         assert len(host_starts) >= 3
         assert all(deadline is not None and started < deadline for _, _, deadline, started in host_starts)
-        assert all(left[2] < right[2] for left, right in zip(host_starts, host_starts[1:]))
+        assert all(left[2] < right[2] for left, right in pairwise(host_starts))
     finally:
         lookup_available = True
         docker.on_remove = lambda identifier: None
@@ -877,7 +878,7 @@ def test_SR_005_standalone_initial_start_keeps_helper_and_diagnostic_lifecycle(
     run.lock = None
     run.container, run.endpoint, run._helper_state = None, None, None
     docker.records.clear()
-    monkeypatch.setattr(lifecycle.tempfile, 'gettempdir', lambda: str(tmp_path))
+    monkeypatch.setenv('HOME', str(tmp_path))
     monkeypatch.setattr(run, '_capture_configuration', lambda: None)
     started = []
     monkeypatch.setattr(run, 'start_helpers', lambda: started.append(run.lock))
@@ -1037,9 +1038,9 @@ def test_AG_010_mission_mounts_control_only_after_browser_ready(monkeypatch: pyt
     monkeypatch.setattr(host, 'RecoveryServer', Server)
     monkeypatch.setattr(host, 'checked', lambda command, **kwargs: commands.append(command))
     monkeypatch.setattr(host.subprocess, 'Popen', lambda *_args, **_kwargs:
-        SimpleNamespace(stdin=io.StringIO(), wait=lambda **kwargs: 0))
+        SimpleNamespace(stdin=io.StringIO(), communicate=lambda **kwargs: None, returncode=0, wait=lambda **kwargs: 0))
     states = iter([True, False, False])
-    monkeypatch.setattr(owner, '_scout', lambda: {'Id': 'a' * 64,
+    monkeypatch.setattr(owner, '_scout', lambda *_: {'Id': 'a' * 64,
         'State': {'Running': next(states), 'ExitCode': 0}})
     assert owner.run() == 0
     assert events == ['browser-ready', 'server-start', 'server-cancel', 'server-close', 'browser-close']

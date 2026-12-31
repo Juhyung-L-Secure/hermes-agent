@@ -183,11 +183,11 @@ class Evidence:
         self._records.append(_Retained(record, png))
 
     def action(self, identifier: str, action: str, target: dict[str, str], result: "BrowserResult") -> None:
+        key = self._count + 1
+        self.calls[identifier] = key
         if (reports := self.reports) is not None:
-            key = self._count + 1
             reports.observe(event=lambda log: log.action(identifier, action, target, result, key,
                                                          goal=reports.effective_goal))
-            self.calls[identifier] = key
         data = result['data']
         page = data.get('observation')
         screenshot = data.get('screenshot') if action == 'screenshot' else None

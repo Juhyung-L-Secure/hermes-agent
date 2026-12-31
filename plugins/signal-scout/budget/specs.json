@@ -14,7 +14,7 @@
       ],
       "coverage": [],
       "otherCoverage": [],
-      "blocker": "Runtime provider is selected: native Hermes openai-codex using the existing OpenAI subscription, gpt-5.6-luna with low reasoning. An authoritative daily allowance and remaining-usage interface is still unavailable; choose a measurable budget source before implementing percentage enforcement."
+      "blocker": "The improvement worker tracks subscription windows. An unattended mission still needs an authoritative daily allowance and a way to measure Scout's share of usage in that window."
     },
     {
       "id": "BU_027",

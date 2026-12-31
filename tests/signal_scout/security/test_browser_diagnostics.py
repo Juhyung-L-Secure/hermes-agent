@@ -128,7 +128,7 @@ def test_SR_022_actual_gate_phases_preserve_result_and_browser_availability(
     else:
         monkeypatch.setattr(boundary.session, '_execute', session_module.BrowserSession._execute.__get__(boundary.session))
         monkeypatch.setattr(boundary.session, '_frames', lambda _, **kwargs: session_module._FrameScan({
-            'root': SimpleNamespace(parent=None, session='owned', loader='old', document=1)}))
+            'root': session_module._Frame('owned-page', 'owned', 1, 1, 'old', None)}))
         messages = []
         if phase == 'observation':
             messages.append({'id': 3, 'sessionId': 'owned', 'result': {'frameId': 'root'}})
@@ -206,9 +206,11 @@ def test_SR_022_evidence_expected_rejection_does_not_poison_browser(
     assert not browser.failed and [r for r in caplog.records if r.levelno >= logging.ERROR] == []
 
 
-def test_SR_022_invalid_transport_json_keeps_original_parser_error(caplog: pytest.LogCaptureFixture) -> None:
+def test_SR_022_invalid_transport_json_keeps_original_parser_error(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
     cdp, _ = transport()
-    setattr(cdp.connection, 'recv', lambda **_: 'not JSON')
+    monkeypatch.setattr(cdp.connection, 'recv', lambda **_: 'not JSON')
     with caplog.at_level(logging.INFO), pytest.raises(json.JSONDecodeError) as caught:
         cdp.command('Target.getTargets')
     record, = [r for r in caplog.records if r.name == cdp_module.__name__ and r.exc_info]
@@ -219,7 +221,7 @@ def test_SR_022_invalid_transport_json_keeps_original_parser_error(caplog: pytes
 
 @pytest.mark.parametrize('kind', ['blocked','rejected','stale','no_hit'])
 def test_SR_022_expected_rejections_keep_healthy_gate_without_error(
-    boundary: BrowserBoundary, caplog: pytest.LogCaptureFixture, kind: str
+    boundary: BrowserBoundary, caplog: pytest.LogCaptureFixture, kind: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     if kind == 'blocked':
         boundary.session._permissions['navigate'] = 'blocked'
@@ -235,7 +237,7 @@ def test_SR_022_expected_rejections_keep_healthy_gate_without_error(
                 if error.no_hit:
                     raise session_module.ActionRejected('No visible target') from None
                 raise
-        setattr(boundary.session, '_execute', reject)
+        monkeypatch.setattr(boundary.session, '_execute', reject)
     with caplog.at_level(logging.INFO):
         result = boundary.session.dispatch({'action':'navigate','args':{'url':'https://example.test/'},'activity':'Inspect'})
     assert result == {'status':'rejected','reason':'Browser action is blocked.' if kind == 'blocked' else 'Browser context changed.',

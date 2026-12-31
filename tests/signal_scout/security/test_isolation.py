@@ -84,8 +84,7 @@ def test_SR_005_wrong_container_and_run_ownership_reject_cleanup(monkeypatch: py
     info = {'Id': run.container, 'Config': {'Labels': labels}}
     monkeypatch.setattr(lifecycle, 'checked', lambda *_args, **_kw: json.dumps([info]))
     assert run.inspect_owned() == info
-    for key in labels:
-        old = labels[key]
+    for key, old in labels.items():
         labels[key] = 'foreign'
         with pytest.raises(RuntimeError, match='Browser ownership verification failed'):
             run.inspect_owned()
@@ -235,14 +234,14 @@ def test_SR_005_single_claim_fresh_profile_and_ordinary_fatal_teardown(scout_sta
             else:
                 docker('exec', run.container, 'python3', '-c', f"from pathlib import Path; assert not (Path({profile!r})/'fixture-marker').exists()")
             scout_stack.browser_probe(IMPORT + "with Browser(config) as browser: assert browser.command('eval','true')['result'] is True", run=run)
-        assert subprocess.run(['docker', 'inspect', identities[-1]], capture_output=True).returncode != 0
+        assert subprocess.run(['docker', 'inspect', identities[-1]], capture_output=True, check=False).returncode != 0
     assert identities[0] != identities[1] and profiles[0] != profiles[1]
     with pytest.raises(RuntimeError, match='surfaced fatal failure'):
         with scout_stack.browser_run() as run:
             assert isinstance(run.container, str)
             fatal = run.container
             raise RuntimeError('surfaced fatal failure')
-    assert subprocess.run(['docker', 'inspect', fatal], capture_output=True).returncode != 0
+    assert subprocess.run(['docker', 'inspect', fatal], capture_output=True, check=False).returncode != 0
 
 
 def test_SR_004_existing_listener_never_adopted_or_disturbed(scout_stack: ScoutStack) -> None:
@@ -250,7 +249,7 @@ def test_SR_004_existing_listener_never_adopted_or_disturbed(scout_stack: ScoutS
         assert isinstance(run.container, str)
         before = docker('exec', run.container, 'python3', '-m', 'scout_runtime.browser.chromium', '--status')
         rejected = subprocess.run(['docker', 'exec', run.container, 'python3', '-m', 'scout_runtime.browser.chromium'],
-                                  text=True, capture_output=True, timeout=10)
+                                  text=True, capture_output=True, timeout=10, check=False)
         assert rejected.returncode == 1 and rejected.stderr.strip() == 'scout browser operation failed'
         assert docker('exec', run.container, 'python3', '-m', 'scout_runtime.browser.chromium', '--status') == before
         scout_stack.browser_probe(IMPORT + "with Browser(config) as browser: assert browser.command('eval','true')['result'] is True", run=run)
@@ -269,7 +268,7 @@ def test_SR_005_child_exit_closes_relay_and_never_replaces_browser(scout_stack: 
             run.scout_environment()
         assert docker('ps', '-aq', '--filter', 'label=com.docker.compose.service=browser',
                       '--filter', 'label=com.docker.compose.project=' + scout_stack.project) == identity[:12]
-    assert subprocess.run(['docker', 'inspect', identity], capture_output=True).returncode != 0
+    assert subprocess.run(['docker', 'inspect', identity], capture_output=True, check=False).returncode != 0
 
 
 def test_SR_005_stale_endpoint_fails_without_local_fallback(scout_stack: ScoutStack) -> None:
@@ -311,7 +310,7 @@ with Browser(config) as browser:
         raise AssertionError('Failed session resumed')
 """, run=run)
         assert run.container == identity
-    assert subprocess.run(['docker', 'inspect', identity], capture_output=True).returncode != 0
+    assert subprocess.run(['docker', 'inspect', identity], capture_output=True, check=False).returncode != 0
 
 
 def test_SR_005_unavailable_relay_cleans_new_child_only(
@@ -390,6 +389,6 @@ def test_SR_004_BT_004_changed_compose_limits_reach_real_containers(
             finally:
                 docker('stop', '-t', '1', scout)
     finally:
-        lifecycle.checked(scout_stack.compose_command + ['up', '-d', '--wait', '--no-build', '--pull', 'never', '--force-recreate', 'proxy', 'firewall'])
+        scout_stack.recreate_helpers()
 
 from tests.signal_scout.support.browser import assert_SR_004_SR_019_browser_direct_egress_and_unauthorized_control_denied

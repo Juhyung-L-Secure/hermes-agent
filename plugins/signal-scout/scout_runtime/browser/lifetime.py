@@ -123,10 +123,12 @@ class RequestAuthority:
         with self.gate:
             return self.sealed.effects if self.sealed is not None else (self.primary_effects or self.facts())
 
-    def failure(self, kind: str, *, effects: EffectFacts | None = None) -> EffectFacts:
+    def failure(self, kind: str | None = None, *, effects: EffectFacts | None = None) -> EffectFacts:
         with self.gate:
+            if self.primary_kind is None:
+                self.primary_kind = kind
             if self.primary_effects is None:
-                self.primary_kind, self.primary_effects = kind, effects or self.facts()
+                self.primary_effects = effects or self.facts()
             return self.primary_effects
 
     def note(self, kind: str) -> None:
@@ -729,7 +731,7 @@ class BrowserRequests:
                     if not self.closed and not authority.revoked.is_set() and not failed_at_detach:
                         if crash and result['status'] != 'success':
                             self.crash_notice = CrashNotice.after(result, self.crash_notice)
-                            monitor.control.accept(result)
+                            monitor.record(result)
                             _log(logging.WARNING, 'Scout tab crash recovery: %s', self.crash_notice.message)
                         elif proposal is PAGE_OBSERVATION and self.crash_notice:
                             result['data']['crash_notice'] = self.crash_notice.message
@@ -1051,8 +1053,9 @@ class BrowserRequests:
             if response['status'] == 'busy':
                 return private._result('incomplete', 'Owned browser repair remains in progress.', data={
                     'recovery': {'kind': 'busy', 'action_replayed': False}, 'capture': {'state': 'unavailable'}})
-            return private._result('incomplete', 'Browser owner unavailable.', data={'recovery': {
-                'kind': 'failed', 'reason': response['reason']}})
+            return private._result('incomplete', 'Browser owner unavailable.', data={
+                'failure': {'kind': 'owner_check_failed'},
+                'recovery': {'kind': 'failed', 'reason': response['reason']}})
         except (OwnershipFailure, ControlUnavailable, TimeoutError):
             _log(logging.ERROR, 'Browser owner status failed', exc_info=True)
             authority.note('ownership')
@@ -1152,6 +1155,10 @@ class BrowserRequests:
                             proof['owner'] = response
                             return None
                         descriptor = response['owned']
+                    if descriptor.generation <= candidate._browser.generation:
+                        if descriptor.endpoint != candidate._browser.endpoint:
+                            raise OwnershipFailure('Browser endpoint changed without owned generation transition.')
+                        raise ControlUnavailable('Browser replacement did not advance the generation.')
                     proof['descriptor'] = descriptor
                     child.generation = descriptor.generation
                     candidate._browser.endpoint = descriptor.endpoint

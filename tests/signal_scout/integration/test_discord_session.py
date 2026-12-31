@@ -14,7 +14,7 @@ from multiprocessing.connection import Connection
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, TypeAlias, cast
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 import pytest_asyncio
@@ -55,8 +55,8 @@ def _offline_launcher(pipe: Connection, settings: DiscordSettings, goal: str, co
                 self.pipe.recv()
                 return 130
 
-    setattr(discord_session, "MissionRun", OfflineMission)
-    discord_session._launch(cast("ScoutEnvironment", pipe), settings, goal, control)
+    with patch.object(discord_session, "MissionRun", OfflineMission):
+        discord_session._launch(cast("ScoutEnvironment", pipe), settings, goal, control)
 
 
 @pytest_asyncio.fixture
@@ -225,8 +225,10 @@ async def test_MI_043_MI_044_RP_041_changes_follow_acknowledgements_and_tasks_fo
     assert await asyncio.wait_for(reader.read(), timeout=5) == b""
     writer.close()
     assert controller.view.active and controller.view.rejected and not controller.view.pending
+    assert controller.view.phase == "finishing" and views[-1] == controller.view
     assert controller.change("late", run=run, revision=1) == "Cannot change this mission. Check Scout status."
     assert controller.start("late", run=run) == "Cannot start a mission. Check Scout status."
+    assert controller.stop(run=run) == "Cannot stop this mission. Check Scout status."
     peer.send(1)
     await async_wait_until(lambda: not controller.view.active)
     assert controller.view == discord_session.View("incomplete", "Only Friday.\n雪", run=run, revision=1, rejected=True)
@@ -314,10 +316,10 @@ def test_MI_043_RP_039_RP_040_only_controlled_scout_gets_private_socket_and_atta
     command, attach = Mock(), Mock()
     monkeypatch.setattr(mission_run, "checked", command)
     monkeypatch.setattr(mission_run.subprocess, "Popen", attach)
-    attach.return_value.wait.return_value = 0
+    attach.return_value.returncode = 0
     owner = mission_run.MissionRun(mission_run.MissionRequest("Read the timetable"))
     states = iter([True, False])
-    monkeypatch.setattr(owner, "_scout", lambda: {
+    monkeypatch.setattr(owner, "_scout", lambda *_: {
         "Id": "owned", "State": {"Running": next(states), "ExitCode": 0}, "Image": "sha256:" + "e" * 64,
         "Mounts": [{"Type": "volume", "Destination": "/var/lib/scout", "Name": "fixture_run-auth"}]})
     monkeypatch.setattr(owner, "close", Mock(side_effect=RuntimeError() if failed_cleanup else None))
@@ -330,7 +332,7 @@ def test_MI_043_RP_039_RP_040_only_controlled_scout_gets_private_socket_and_atta
         "/private:/tmp/scout-recovery:ro", *([f"{mount}:/tmp/scout-control:ro"] if controlled else [])]
     assert attach.call_args.args[0] == ["docker", "attach", "--sig-proxy=false", "owned"]
     assert SETTINGS.token not in str(argv) and "a" * 32 not in str(argv) and "b" * 32 not in str(argv)
-    payload = json.loads(attach.return_value.stdin.write.call_args.args[0])
+    payload = json.loads(attach.return_value.communicate.call_args.kwargs["input"])
     assert payload["discord"].pop("expires_at") > 0
     assert payload == {"text": "Read the timetable", "discord": {"channel": "123456789", "token": "offline-test-token"},
                        **({"control": "a" * 32, "mission_id": "b" * 32} if controlled else {})}

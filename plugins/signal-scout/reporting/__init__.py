@@ -4,7 +4,7 @@ from collections import defaultdict
 from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 import json
 import logging
 from pathlib import Path
@@ -17,7 +17,7 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Literal, NotRequired, Protocol, Self, TypedDict, cast
 import uuid
 
-from .events import Event, Recorder
+from .events import Event, Recorder, TokenCounts, token_counts
 
 if TYPE_CHECKING:
     from ..missions.console import MissionConsole
@@ -31,8 +31,8 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
-_TOKEN_SCOPE = ('Token totals include observed research and completion review responses. '
-                'They exclude unreported usage and account quota.')
+_TOKEN_SCOPE = ('Token totals include observed research and completion review responses, finalization '
+                'and compression attributed to this mission. They exclude unreported usage and account quota.')
 
 _GUARDRAIL_SUFFIX = re.compile(
     r'(?:\n\n\[Tool loop (?:warning|hard stop): \w+; count=\d+; [^\]\r\n]+\])?'
@@ -41,7 +41,7 @@ _GUARDRAIL_SUFFIX = re.compile(
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 class _ObservedPage(TypedDict):
@@ -80,10 +80,6 @@ def tool_result(value: object) -> _ToolResult:
         pass
     logger.warning('Scout report tool result unavailable')
     return {}
-
-
-class _Usage(TypedDict):
-    total_tokens: int
 
 
 class _Measurement(TypedDict):
@@ -144,14 +140,20 @@ class FinalReport(TypedDict):
 class _ModelFact:
     key: "AttemptKey"
     state: str
-    usage: _Usage | None = None
+    usage: TokenCounts | None = None
+    phase: str = 'research'
 
 
 @dataclass(frozen=True)
 class _ToolFact:
     key: str
-    action: str
+    tool: str
     result: _ToolResult | None = None
+
+
+@dataclass(frozen=True)
+class _IdleCrash:
+    recovery: str
 
 
 @dataclass(frozen=True)
@@ -181,12 +183,12 @@ class _Final:
     answer: str | None
 
 
-_Fact = _ModelFact | _ToolFact | _Blocker | _TaskList | _Review
+_Fact = _ModelFact | _ToolFact | _IdleCrash | _Blocker | _TaskList | _Review
 
 
 @dataclass
 class _Attempt:
-    usage: _Usage | None = None
+    usage: TokenCounts | None = None
     failed: bool = False
     finished: bool = False
 
@@ -198,6 +200,7 @@ class _State:
     interval: set["AttemptKey"] = field(default_factory=set)
     checkpoint_tokens: int = 0
     errors: set[tuple[str, "AttemptKey | str"]] = field(default_factory=set)
+    idle_crashes: int = 0
     blockers: dict[tuple[str, str], str] = field(default_factory=dict)
     reviews: list[_Review] = field(default_factory=list)
     tasks: _TaskList = _TaskList(-1, ())
@@ -209,22 +212,23 @@ class _State:
                 return
             entry = self.attempts.setdefault(fact.key, _Attempt())
             self.interval.add(fact.key)
-            if fact.state == 'started':
-                self.phase = 'Waiting for model'
-            else:
+            if fact.phase != 'compression':
+                self.phase = 'Waiting for model' if fact.state == 'started' else 'Running'
+            if fact.state != 'started':
                 entry.finished = True
                 entry.failed |= fact.state == 'failed'
                 if fact.usage is not None and entry.usage is None:
                     entry.usage = fact.usage
                 if entry.failed:
                     self.errors.add(('model', fact.key))
-                self.phase = 'Running'
         elif isinstance(fact, _Review):
             self.reviews.append(fact)
+        elif isinstance(fact, _IdleCrash):
+            self.idle_crashes += 1
         elif isinstance(fact, _ToolFact):
             if fact.result is None:
                 self.phase = {'scout_report_blocker': 'Updating blockers', 'todo_list': 'Updating task list'}.get(
-                    fact.action, 'Working in browser')
+                    fact.tool, 'Working in browser')
                 return
             self.phase = 'Running'
             data = fact.result.get('data', {})
@@ -254,8 +258,9 @@ class _State:
     @staticmethod
     def measurement(entries: Iterable[_Attempt], *, empty_known: bool = False) -> _Measurement:
         entries = list(entries)
-        known = [value.usage['total_tokens'] for value in entries if value.usage is not None]
-        unknown = any(value.usage is None or value.failed or not value.finished for value in entries)
+        known = [count for value in entries if value.usage is not None and (count := value.usage.reported) is not None]
+        unknown = any(value.usage is None or value.usage.total_tokens is None or value.failed or not value.finished
+                      for value in entries)
         total = sum(known) if known else (0 if empty_known and not entries else None)
         return {'reported_tokens': total, 'status': 'unavailable' if total is None else 'partial' if unknown else 'reported'}
 
@@ -264,17 +269,18 @@ class _State:
         for session, request, _attempt in self.attempts:
             requests[(session, request)] += 1
         pending = {key for key, value in self.attempts.items() if not value.finished}
+        mission = self.measurement(self.attempts.values())
         interval = self.measurement((self.attempts[key] for key in self.interval | pending),
                                    empty_known=bool(self.attempts))
         if interval['reported_tokens'] is not None:
-            interval['reported_tokens'] = sum(value.usage['total_tokens'] for value in self.attempts.values()
-                if value.usage is not None) - self.checkpoint_tokens
+            interval['reported_tokens'] = (mission['reported_tokens'] or 0) - self.checkpoint_tokens
         dashboard: Dashboard = {
             'current_page': self.page.copy(),
             'operational_health': {'state': self.phase, 'model_calls': len(self.attempts),
-                'technical_errors': len(self.errors), 'retries': sum(max(0, count - 1) for count in requests.values())},
+                'technical_errors': len(self.errors) + self.idle_crashes,
+                'retries': sum(max(0, count - 1) for count in requests.values())},
             'token_usage': {'interval': interval,
-                'mission': self.measurement(self.attempts.values()),
+                'mission': mission,
                 'scope': _TOKEN_SCOPE,
                 'interval_started_at': started_at, 'observed_at': generated_at},
             'blockers': [{'origin': origin, 'id': key, 'message': message}
@@ -331,6 +337,7 @@ class MissionReports:
         self.directory = get_hermes_home() / 'signal-scout' / 'missions' / (mission_id or uuid.uuid4().hex)
         self._controlled_id = mission_id
         self._recorder: Recorder | None = None
+        self._counts: dict[AttemptKey, TokenCounts] = {}
         self._queue: queue.Queue[_Fact | _Final | bytes] = queue.Queue()
         self._lock = threading.Lock()
         self._closing = threading.Event()
@@ -367,22 +374,35 @@ class MissionReports:
                 self._queue.put(fact)
             return True
 
+    def reported(self, key: "AttemptKey", response: object) -> None:
+        # Native post-request hooks fill missing counters with zeroes.
+        usage = getattr(response, 'usage', None)
+        if usage is not None:
+            counts = token_counts(usage)
+            with self._lock:
+                self._counts[key] = counts
+
     def model(
         self, key: "AttemptKey", state: str, usage: object = None, *, phase: str = 'research',
         observations: tuple[tuple[int, bool], ...] = (), proposed_revision: int | None = None,
         failure: str | None = None, retryable: bool | None = None,
     ) -> None:
-        total = usage.get('total_tokens') if isinstance(usage, dict) else None
-        measured: _Usage | None = {'total_tokens': total} if type(total) is int and total >= 0 else None
-        fact = _ModelFact(key, state, measured)
         if state == 'started':
-            self.observe(fact, event=lambda log: log.dispatch(key, phase, observations, proposed_revision))
+            self.observe(_ModelFact(key, state, phase=phase),
+                         event=lambda log: log.dispatch(key, phase, observations, proposed_revision))
         else:
-            self.observe(fact, event=lambda log: log.response(key, state, usage, failure, retryable))
+            with self._lock:
+                counts = self._counts.pop(key, None)
+            measured = counts if counts is not None else token_counts(usage)
+            self.observe(_ModelFact(key, state, measured, phase),
+                         event=lambda log: log.response(key, state, measured, failure, retryable))
 
     def dispatch_failed(self, key: "AttemptKey") -> None:
         # The native error hook supplies the retry classification after the transport raises.
         self.observe(_ModelFact(key, 'failed'))
+
+    def idle_crash(self, recovery: str) -> None:
+        self.observe(_IdleCrash(recovery), event=lambda log: log.idle_crash(recovery))
 
     def interrupted(self, session: str, identifier: str, status: str) -> None:
         if self._agent is not None and session == self._agent.session_id:
@@ -409,7 +429,7 @@ class MissionReports:
                 tasks = _TaskList(value['revision'], tuple(item.copy() for item in value['todos']))
                 self.observe(tasks, event=lambda log: log.tasks(identifier, tasks.revision, tasks.items))
             else:
-                self.observe(_ToolFact(identifier, args.get('action', tool_name), value))
+                self.observe(_ToolFact(identifier, tool_name, value))
             if tool_name != 'todo_list':
                 if value is None:
                     return original(identifier, tool_name, args)
@@ -573,8 +593,7 @@ class MissionReports:
                     if self._documents(f'periodic/{sequence + 1:06d}', dashboard, text):
                         sequence += 1
                         state.interval.clear()
-                        state.checkpoint_tokens = sum(entry.usage['total_tokens'] for entry in state.attempts.values()
-                                                     if entry.usage is not None)
+                        state.checkpoint_tokens = dashboard['token_usage']['mission']['reported_tokens'] or 0
                         interval_started = generated
                     self.console.progress('%s', text)
                 deadline = time.monotonic() + self.settings['interval_seconds']
@@ -607,5 +626,27 @@ def _blocker(args: object, *, session_id: str = '', **_: object) -> str:
         'reason': None if accepted else 'Scout reporting has closed.'})
 
 
+def _compression(
+    *, aux_task: str, session_id: str, api_request_id: str, retry_count: int,
+    outcome: str | None = None, usage: Mapping[str, object] | None = None, **_: object,
+) -> None:
+    if aux_task != 'compression' or not session_id or not api_request_id:
+        return
+    with _binding_lock:
+        reports = _binding
+        if reports is None or reports._agent is None or session_id != reports._agent.session_id:
+            return
+    key = (session_id, api_request_id, retry_count + 1)
+    if outcome is None:
+        reports.model(key, 'started', phase='compression')
+        return
+    # Auxiliary hooks expose normalized counters only. A zero may stand for a missing field.
+    counters = {name: value for name, value in (usage or {}).items()
+                if name in {'prompt_tokens', 'output_tokens', 'cache_read_tokens'} and value}
+    reports.model(key, 'completed' if outcome == 'success' else 'failed', counters, phase='compression')
+
+
 def register(ctx: "PluginContext") -> None:
     ctx.register_tool(name='scout_report_blocker', toolset='signal_scout_reporting', schema=_SCHEMA, handler=_blocker)
+    ctx.register_hook('pre_auxiliary_call', _compression)
+    ctx.register_hook('post_auxiliary_call', _compression)

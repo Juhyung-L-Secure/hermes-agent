@@ -29,18 +29,10 @@ _Result = TypeVar("_Result")
 _SCHEMA = {
     "name": "browser_scout",
     "description": (
-        "Use the run-owned browser with the exact args shown. To search, use type {ref,text} "
-        "to replace a field's contents, then keypress {key} with Enter while it has focus. "
-        "Use click {ref} for links and controls, navigate {url} for known URLs, "
-        "scroll {direction:up|down} to move the viewport, "
-        "and switch_tab {target_id} to select an existing tab. "
-        "Use {} for back, reload, snapshot, screenshot, get_images, list_tabs, close and restart. "
-        "Prefer element refs. For vision actions use the latest viewport PNG and its view ID. "
-        "Use mouse_move_xy, mouse_click_xy or mouse_down {view,x,y} in zero-based PNG pixels. "
-        "Add {to_x,to_y} for mouse_drag_xy or signed CSS pixels {delta_x,delta_y} for mouse_wheel. "
-        "Use strings for all args. One gesture per PNG. During a hold use mouse_move_xy and mouse_up {view}. "
-        "Optional activity describes browsing progress. "
-        "Use exact references from the current snapshot or live page updates and IDs from list_tabs. "
+        "Use the run-owned browser. Follow the action reference for exact args. "
+        "Use string values, or {} for actions without arguments. Optional activity describes progress. "
+        "Use current references from snapshots or live updates and tab IDs from list_tabs. "
+        "Vision actions require the latest viewport PNG and its view ID. One gesture per PNG. "
         "Rejected actions did not execute. Fatal outcomes stop the run. "
         "Navigation success confirms execution, even on an error page. Check data.observation.url "
         "and the snapshot for the actual destination and content. Incomplete navigation can still "
@@ -86,6 +78,7 @@ class _Binding:
     active: bool = True
     stopped: bool = False
     sequence: int = 0
+    stale_reply: tuple[str, str, str] | None = None
     control: "MissionControl | None" = None
     evidence: "Evidence | None" = None
 
@@ -147,7 +140,7 @@ def _post_call(
 def load_action_reference() -> str:
     """Load the complete required reference before starting a research run."""
     try:
-        reference = Path(__file__).with_name("action-reference.md").read_text(encoding="utf-8")
+        reference = Path(__file__).with_name("action-reference.md").read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError) as error:
         raise RuntimeError("Scout browser action reference unavailable or empty.") from error
     if not reference.strip():
@@ -179,6 +172,8 @@ def bind_browser(
         _binding = binding
     if control is not None:
         control.browser = session
+        if evidence is not None and evidence.reports is not None:
+            control.on_idle_crash = evidence.reports.idle_crash
     try:
         if control is not None and control.check() == 'research':
             session.watch_crashes(control, lambda authority: _stop(binding, binding.sequence, None, authority))
@@ -198,10 +193,11 @@ def bind_browser(
                     _binding = None
             if control is not None:
                 control.browser = None
+                control.on_idle_crash = None
 
 
-def _unavailable(status: "BrowserStatus", reason: str, *, started: bool = False) -> str:
-    return json.dumps({"status": status, "reason": reason, "execution_started": started, "data": {}})
+def _unavailable(status: "BrowserStatus", reason: str, *, started: bool = False) -> "BrowserResult":
+    return {"status": status, "reason": reason, "execution_started": started, "data": {}}
 
 
 def _format_result(result: "BrowserResult", action: str | None) -> "str | MultimodalResult":
@@ -244,31 +240,39 @@ def _stop(
 
 def _handle(args: object, **_context: object) -> "str | MultimodalResult":
     invocation = _invocation.get()
+    reply = invocation.key[:3] if invocation and invocation.key[2] else None
     with _binding_lock:
         binding = invocation.binding if invocation is not None else _binding
         if binding is None or binding is not _binding or not binding.active or invocation is not None and invocation.revoked:
-            return _unavailable("rejected", "Scout browser is not bound to a run.")
+            return json.dumps(_unavailable("rejected", "Scout browser is not bound to a run."))
         if binding.stopped:
-            return _unavailable("fatal", "Scout browser run has stopped.")
+            return json.dumps(_unavailable("fatal", "Scout browser run has stopped."))
         binding.sequence += 1
         sequence = binding.sequence
-    result: BrowserResult
+        stale = reply is not None and binding.stale_reply == reply
     if binding.control is not None and binding.control.check() != 'research':
-        result = binding.control.feedback()
-        if result['status'] == 'fatal':
+        feedback = binding.control.feedback()
+        if feedback['status'] == 'fatal':
             _stop(binding, sequence, invocation)
-        return _format_result(result, None)
+        return _format_result(feedback, None)
     call_id = invocation.key[-1] if invocation is not None else ''
-    result = binding.session.request(args, call_id=call_id,
-        on_terminal=lambda authority: _stop(binding, sequence, invocation, authority))
-    with _binding_lock:
-        revoked = not binding.active or binding.sequence != sequence or invocation is not None and invocation.revoked
     action = args.get('action') if isinstance(args, dict) else None
     name = action if isinstance(action, str) and action in ACTION_FIELDS else 'unknown'
+    result: BrowserResult
+    if stale and name not in {'snapshot', 'screenshot', 'list_tabs', 'get_images', 'unknown'}:
+        result = _unavailable('rejected', 'Recovery changed the selected page. Choose an action for the new page.')
+    else:
+        result = binding.session.request(args, call_id=call_id,
+            on_terminal=lambda authority: _stop(binding, sequence, invocation, authority))
+    with _binding_lock:
+        revoked = not binding.active or binding.sequence != sequence or invocation is not None and invocation.revoked
+        if not revoked and result['data'].get('recovery', {}).get('kind') in {'fresh_tab', 'restarted'}:
+            binding.stale_reply = reply
     if revoked:
         if binding.evidence is not None and binding.evidence.reports is not None:
             binding.evidence.reports.observe(event=lambda log: log.action(call_id, name, {}, result, None))
-        return _unavailable('incomplete', 'Browser request authority revoked.', started=result['execution_started'])
+        return json.dumps(_unavailable('incomplete', 'Browser request authority revoked.',
+                                       started=result['execution_started']))
     if result["data"].get("error", {}).get("kind") == "request_format":
         result = {
             **result,

@@ -1,6 +1,6 @@
 from collections import deque
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import hashlib
 import json
 import logging
@@ -34,6 +34,7 @@ _FIELDS = {
     'action': ('call_id action observation_id target ref_id page_id status started effect failure recovery '
                'snapshot image_captured navigation navigation_match duration_ms'),
     'observation': 'observation_id page_id snapshot changes refs image_captured status failure recovery',
+    'idle_crash': 'failure recovery',
     'dispatch': ('request_id attempt phase review_round task_revision task_ids observation_ids image_ids '
                  'replay_ids omitted_ids proposed_revision'),
     'response': ('request_id attempt phase review_round status duration_ms failure retryable input_tokens '
@@ -48,7 +49,7 @@ _FLAGS = frozenset({'applied', 'started', 'snapshot', 'image_captured', 'retryab
 _LABELS = {
     'tool': {'browser_scout', 'todo_list', 'skills_list', 'skill_view', 'scout_report_blocker', 'unknown'},
     'action': {'unknown', *ACTION_FIELDS},
-    'phase': {'research', 'review', 'report_only'},
+    'phase': {'research', 'review', 'report_only', 'compression'},
     'decision': {'complete', 'continue', 'partial'},
     'lead': {'other_source', 'submit_search', 'inspect_control', 'verify_result', 'reconcile_tasks', 'correct_draft'},
     'outcome': {'completed', 'failed', 'incomplete', 'cancelled'},
@@ -63,7 +64,7 @@ _LABELS = {
                  'failed', 'pending', 'exhausted', 'unknown'},
     'failure': {'unknown', 'rejected', 'request_format', 'point_unavailable', 'worker_timeout',
                 'command_timeout', 'context_changed', 'frame_unavailable', 'inspection_failed',
-                'cleanup_unavailable', 'control_lost', 'renderer_crash', 'ownership', 'protection',
+                'cleanup_unavailable', 'control_lost', 'owner_check_failed', 'renderer_crash', 'ownership', 'protection',
                 'observation_timeout', 'loading_error', 'download_denied', 'timeout', 'cancelled',
                 'revoked', 'provider', 'auth', 'auth_permanent', 'billing', 'rate_limit',
                 'upstream_rate_limit', 'overloaded', 'server_error', 'context_overflow', 'payload_too_large',
@@ -109,7 +110,8 @@ def _label(name: str, value: object) -> str:
 def _failure(reason: str | None) -> str | None:
     if not reason:
         return None
-    return _label('failure', reason.removeprefix('provider ').lower().replace(' ', '_'))
+    category = reason.lower().replace(' ', '_')
+    return category if category in _LABELS['failure'] else _label('failure', category.removeprefix('provider_'))
 
 
 def _in_request(goal: str, fingerprint: bytes) -> bool:
@@ -126,7 +128,21 @@ def _in_request(goal: str, fingerprint: bytes) -> bool:
     return False
 
 
-def _counts(usage: object) -> dict[str, int]:
+@dataclass(frozen=True)
+class TokenCounts:
+    input_tokens: int | None = None
+    cached_input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
+
+    @property
+    def reported(self) -> int | None:
+        if self.total_tokens is not None:
+            return self.total_tokens
+        return self.input_tokens if self.input_tokens is not None else self.output_tokens
+
+
+def token_counts(usage: object) -> TokenCounts:
     def read(value: object, key: str) -> object:
         return value.get(key) if isinstance(value, Mapping) else getattr(value, key, None)
 
@@ -139,15 +155,15 @@ def _counts(usage: object) -> dict[str, int]:
                 return value
         return None
 
-    fields = {
-        'input_tokens': count('prompt_tokens', 'input_tokens'),
-        'cached_input_tokens': count('input_tokens_details.cached_tokens', 'prompt_tokens_details.cached_tokens',
-                                     'cache_read_input_tokens', 'prompt_cache_hit_tokens', 'cached_tokens',
-                                     'cache_read_tokens', 'cached_input_tokens'),
-        'output_tokens': count('output_tokens', 'completion_tokens'),
-        'total_tokens': count('total_tokens'),
-    }
-    return {name: value for name, value in fields.items() if value is not None}
+    incoming = count('prompt_tokens', 'input_tokens')
+    outgoing = count('output_tokens', 'completion_tokens')
+    total = count('total_tokens')
+    if total is None and incoming is not None and outgoing is not None and _number(incoming + outgoing):
+        total = incoming + outgoing
+    cached = count('input_tokens_details.cached_tokens', 'prompt_tokens_details.cached_tokens',
+                   'cache_read_input_tokens', 'prompt_cache_hit_tokens', 'cached_tokens',
+                   'cache_read_tokens', 'cached_input_tokens')
+    return TokenCounts(incoming, cached, outgoing, total)
 
 
 @dataclass
@@ -167,7 +183,6 @@ class _Dispatch:
     phase: str
     started: int
     review: int | None
-    counts: dict[str, int] | None = None
 
 
 Payload = dict[str, object]
@@ -284,12 +299,13 @@ class Recorder:
         if result is not None:
             call.finished = True
             status = _label('status', result.get('status'))
-            if type(result.get('success')) is bool:
-                status = 'success' if result['success'] else 'failed'
-            elif tool == 'todo_list' and 'todos' in result:
-                status = 'success'
-            elif result.get('error'):
-                status = 'failed'
+            if status == 'unknown':
+                if type(result.get('success')) is bool:
+                    status = 'success' if result['success'] else 'failed'
+                elif tool == 'todo_list' and 'todos' in result:
+                    status = 'success'
+                elif result.get('error'):
+                    status = 'failed'
             if status == 'rejected':
                 call.effect = 'not_started'
             fields.update(kind='tool_result', status=status,
@@ -349,6 +365,9 @@ class Recorder:
                     navigation_match=match,
                     duration_ms=self._elapsed - call.start if call.start is not None else None)
 
+    def idle_crash(self, recovery: str) -> Payload:
+        return dict(kind='idle_crash', failure='renderer_crash', recovery=_label('recovery', recovery))
+
     def observation(self, key: int, page: "PageObservation", status: str) -> Payload:
         self._observed.add(key)
         if status == 'success':
@@ -372,10 +391,12 @@ class Recorder:
         review = phase == 'review'
         if review:
             self._review_request = request
-        else:
+        elif phase != 'compression':
             self._current = request, key[2]
         attempt = _Dispatch(request, phase, self._elapsed, self._review_round + 1 if review else None)
         self._attempts[key] = attempt
+        if phase == 'compression':
+            return dict(kind='dispatch', request_id=request, attempt=key[2], phase=phase)
         ids = [item for item, _ in observations]
         replay = [item for item in ids if item in self._sent[review]]
         self._sent[review].update(ids)
@@ -384,13 +405,8 @@ class Recorder:
                     observation_ids=ids, image_ids=[item for item, image in observations if image],
                     replay_ids=replay, omitted_ids=sorted(self._observed.difference(ids)))
 
-    def reported(self, key: "AttemptKey", response: object) -> None:
-        # The native usage hook synthesizes zeroes and totals for missing counters.
-        if attempt := self._attempts.get(key):
-            attempt.counts = _counts(getattr(response, 'usage', None))
-
     def response(
-        self, key: "AttemptKey", status: str, usage: object, failure: str | None, retryable: bool | None,
+        self, key: "AttemptKey", status: str, usage: TokenCounts, failure: str | None, retryable: bool | None,
     ) -> Payload | None:
         attempt = self._attempts.pop(key, None)
         if attempt is None:
@@ -398,7 +414,7 @@ class Recorder:
         fields: Payload = dict(kind='response', request_id=attempt.request, attempt=key[2], phase=attempt.phase,
                                review_round=attempt.review, status=status, duration_ms=self._elapsed - attempt.started,
                                failure=_failure(failure), retryable=retryable)
-        fields.update(attempt.counts if attempt.counts is not None else _counts(usage))
+        fields.update(asdict(usage))
         return fields
 
     def review(

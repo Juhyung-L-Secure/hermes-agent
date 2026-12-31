@@ -25,7 +25,7 @@ else:
         raise ImportError("Could not load Scout browser lifecycle.")
     lifecycle = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(lifecycle)
-from environment import ScoutEnvironment
+from environment import ScoutEnvironment, locked
 
 
 class Container(TypedDict):
@@ -65,7 +65,6 @@ class _Receipt(Provenance):
     elapsed_seconds: NotRequired[float]
     after: NotRequired[list[Container]]
     cleanup_checks: NotRequired[dict[str, bool]]
-    stopped_helper_ids: NotRequired[list[str]]
     verified: NotRequired[bool]
     failure: NotRequired[str | None]
 
@@ -92,7 +91,7 @@ def volumes(project: str) -> list[str]:
 
 
 def check_locks(environment: ScoutEnvironment, *, own_test_lock: bool = False) -> None:
-    paths = [Path(tempfile.gettempdir()) / (environment.project + ".browser.lock")]
+    paths = [environment.browser_lock]
     if not own_test_lock:
         paths.append(environment.test_lock)
     for path in paths:
@@ -150,17 +149,14 @@ def prove(args: argparse.Namespace, environment: ScoutEnvironment) -> int:
     if any(directory.iterdir()):
         raise RuntimeError("Evidence directory must be empty; existing proof will not be overwritten.")
     print("Evidence: " + str(directory), flush=True)
-    lock_path = environment.test_lock
-    with lock_path.open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with locked(environment.test_lock, blocking=False):
         preflight = doctor(environment, own_test_lock=True)
         save(directory / "doctor.json", preflight)
-        run = lifecycle.BrowserRun(environment=environment)
-        config = lifecycle.settings.load_settings(environment.config_path)
+        project = preflight["project"]
         before = preflight["containers"]
-        original_volumes = volumes(run.project)
+        original_volumes = volumes(project)
         python = Path(sys.executable)
-        operation = ([str(python), str(root / "docker/signal-scout/browser_smoke.py"),
+        operation = ([str(python), str(root / "docker/signal-scout/browser_smoke.py"), "--restore-helpers",
                       *(["--environment", str(environment.path)] if environment.path else []), args.url]
                      if args.action == "smoke" else environment.compose + ["run", "--rm", "--no-deps", "-T", "scout", "status"])
         receipt: _Receipt = {
@@ -173,7 +169,8 @@ def prove(args: argparse.Namespace, environment: ScoutEnvironment) -> int:
         failure = None
         try:
             with (directory / "command.stdout.txt").open("w") as stdout, (directory / "command.stderr.txt").open("w") as stderr:
-                result = subprocess.run(operation, cwd=root, stdout=stdout, stderr=stderr)
+                # health: allow HX006 -- Status has its own alarm. Killing the bounded smoke owner could skip helper restoration.
+                result = subprocess.run(operation, cwd=root, stdout=stdout, stderr=stderr, check=False)
             receipt["exit_code"] = result.returncode
             if result.returncode:
                 raise RuntimeError("Operator journey failed; inspect captured output.")
@@ -191,22 +188,14 @@ def prove(args: argparse.Namespace, environment: ScoutEnvironment) -> int:
         finally:
             receipt["elapsed_seconds"] = round(time.monotonic() - started, 3)
             try:
-                after = inventory(run.project)
+                after = inventory(project)
                 running_before = {item["service"] for item in before if item["running"]}
-                stopped = []
-                for item in after:
-                    if item["service"] in {"proxy", "firewall"} and item["service"] not in running_before and item["running"]:
-                        grace = config["scout_lifecycle"]["shutdown_timeout"]
-                        command(["docker", "stop", "-t", str(grace), item["id"]],
-                                timeout=grace + lifecycle.DOCKER_COMMAND_TIMEOUT)
-                        stopped.append(item["id"])
-                after = inventory(run.project)
                 checks = {"no_new_scout_or_browser": not any(item["service"] in {"scout", "browser"} for item in after),
-                          "original_volumes_retained": set(original_volumes).issubset(volumes(run.project)),
+                          "original_volumes_retained": set(original_volumes).issubset(volumes(project)),
                           "helper_running_state_restored": {item["service"] for item in after if item["running"]} == running_before,
                           "evidence_retained": all((directory / name).is_file() for name in (
                               "receipt.json", "doctor.json", "command.stdout.txt", "command.stderr.txt"))}
-                receipt.update(after=after, cleanup_checks=checks, stopped_helper_ids=stopped)
+                receipt.update(after=after, cleanup_checks=checks)
                 if not all(checks.values()):
                     failure = failure or "Cleanup/evidence check failed; inspect exact owners."
             except Exception as exc:

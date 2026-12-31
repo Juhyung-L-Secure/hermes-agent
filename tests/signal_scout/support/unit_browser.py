@@ -59,7 +59,7 @@ def boundary(monkeypatch: pytest.MonkeyPatch) -> Iterator[BrowserBoundary]:
     monkeypatch.setenv('BROWSER_CDP_URL', browser.endpoint)
     calls, effects, closed = [], [], []
     session = session_module.BrowserSession(browser)
-    session._cdp = SimpleNamespace(capture_deadline=None)
+    session._cdp, _ = transport()
     session._tabs = lambda: [{'target_id': 'owned-page'}]
     session._run = lambda operation: operation()
     session._snapshot = lambda tab, scan: session._inspect_snapshot(tab)

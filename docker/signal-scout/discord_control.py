@@ -89,8 +89,8 @@ class _Controls(ui.View):
 
     def update(self, view: View) -> None:
         self.start.disabled = view.active
-        self.change.disabled = view.phase not in ("running", "reviewing") or view.pending
-        self.stop_mission.disabled = not view.active or view.phase == "stopping"
+        self.change.disabled = not view.can_change
+        self.stop_mission.disabled = not view.can_stop
 
     @ui.button(label="Start", style=discord.ButtonStyle.success)
     async def start(self, interaction: discord.Interaction["ScoutClient"], button: ui.Button[Self]) -> None:

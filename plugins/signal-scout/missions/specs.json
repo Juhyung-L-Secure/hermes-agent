@@ -77,6 +77,16 @@
           "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_triage_integration.py",
           "test": "test_AG_005_MI_032_MI_035_native_failure_cap_reports_effective_permission_immediately"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_005_AG_010_MI_032_failed_owner_checks_reach_partial_report"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_MI_032_MI_035_RP_034_last_report_tool_request_ends_without_native_summary"
         }
       ],
       "otherCoverage": [],
@@ -194,7 +204,7 @@
       "id": "MI_035",
       "subfeature": "foreground-cli",
       "title": "Foreground termination after recoverable and terminal failures",
-      "contract": "Success requires a completed, nonfailed, noninterrupted native answer approved by the completion check while research remains successful. Contained browser failures preserve inference. Browser exhaustion/permanent failure or research limits enter code-enforced report-only with bounded remaining logical model requests and time; print available partial answer with nonzero outcome, or deterministic truthful summary when model cannot answer. Two reserved logical requests allow denied browser work then answer without rewriting past context or tools. Operator cancellation exits130 with no further model calls. Agent/runtime loss, absolute research-plus-finalization host lifetime or uncontained execution stops work and triggers existing bounded exact teardown. Remove only owned Scout/browser resources, preserve auth/log volumes/helper state; no host-death watchdog. Initial finalization reserve is two logical model requests and 60 seconds; an in-flight reporting request is bounded by its remaining reserve, without claiming provider-thread termination.",
+      "contract": "Success requires a completed, uninterrupted native answer approved by the completion check during successful research. Contained browser failures preserve inference. When browser recovery or research reaches a limit, Scout allows only reporting within the configured request and time reserves. A tool request on the last allowed response cannot trigger another inference. Return an available partial answer with a nonzero outcome or a truthful fallback when the model cannot answer. Preserve prior context and the tool definitions. Operator cancellation exits with status 130 and allows no further model calls. The host lifetime covers startup, research and finalization. Do not dispatch work after expiry. Bound the wait for an in-flight request by the time remaining. This does not guarantee termination of the provider thread. Expiry, agent loss and uncontained errors stop work and trigger bounded teardown of owned Scout and browser resources. Preserve credentials, log volumes and prior helper state. Host process death is outside this guarantee.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -289,6 +299,21 @@
           "layer": "e2e",
           "file": "tests/signal_scout/browser_tools/test_recovery_integration.py",
           "test": "test_BR_003_AG_005_AG_006_MI_035_native_completed_close_allows_final_answer"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_MI_032_MI_035_RP_034_last_report_tool_request_ends_without_native_summary"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_cli.py",
+          "test": "test_MI_035_host_attach_stalled_input_expires_and_reaps_child"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_cli.py",
+          "test": "test_IM_003_expiry_during_creation_cancels_before_more_work"
         }
       ],
       "otherCoverage": [],
@@ -419,6 +444,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/missions/test_cli_integration.py",
           "test": "test_MI_036_actual_cli_mixed_invalid_response_uses_six_native_attempts"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_research_context_delivery.py",
+          "test": "test_MI_036_BR_009_image_fallback_stops_at_one_retry_and_respects_the_attempt_budget"
         }
       ],
       "otherCoverage": [],
@@ -542,6 +572,11 @@
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_039_MI_040_MI_041_RP_038_unavailable_guidance_preserves_draft_without_retry"
+        },
         {
           "layer": "unit",
           "file": "tests/signal_scout/missions/test_completion.py",
@@ -720,12 +755,22 @@
       "id": "MI_040",
       "subfeature": "completion-review",
       "title": "Reopen research only for a specific, actionable gap",
-      "contract": "Return an approved answer unchanged. A continuation names an unresolved part of the active goal and suggests a safe direction without passing through new reviewer instructions. When the reviewer asks Scout to verify an unsupported claim, identify it to the researcher with an exact excerpt from the current draft. Reject invented or missing excerpts for that request. A missing item can still be flagged without quoting a claim. A new screenshot showing different content can supply fresh evidence even if the page text stays the same. Changing the excerpt or replaying an existing screenshot does not count as new evidence. Keep the same research agent, task store, browser, tool permissions and goal through correction and compaction. Only an accepted operator change under MI_044 can replace that goal. The researcher owns one task per independently useful outcome when planning helps. Review each new proposal. Allow two extra research rounds by default. scout_mission.max_review_rounds accepts a nonnegative integer, including zero for review without continuation. Stop on a repeated gap without new evidence, a real blocker, exhausted allowances or unavailable review. Label unverified drafts, retain available findings and return a nonzero partial outcome. Each correction asks for a self-contained answer to the full active request, retaining supported findings and distinguishing gaps. A presentation omission can be corrected from existing evidence without repeating browser actions.",
+      "contract": "Return an approved answer unchanged. A continuation names an unresolved part of the active goal and suggests a safe direction without passing through new reviewer instructions. When the reviewer asks Scout to verify an unsupported claim, identify it to the researcher with an exact excerpt from the current draft. Reject invented or missing excerpts for that request. A missing item can still be flagged without quoting a claim. A new screenshot showing different content can supply fresh evidence even if the page text stays the same. Changing the excerpt or replaying an existing screenshot does not count as new evidence. Keep the same research agent, task store, browser, tool permissions and goal through correction and compaction. Only an accepted operator change under MI_044 can replace that goal. The researcher owns one task per independently useful outcome when planning helps. Review each new proposal. Allow two extra research rounds by default. scout_mission.max_review_rounds accepts a nonnegative integer, including zero for review without continuation. Stop on a repeated gap without new evidence, a real blocker, exhausted allowances or unavailable review. Label unverified drafts, retain available findings and return a nonzero partial outcome. Each correction asks for a self-contained answer to the full active request, retaining supported findings and distinguishing gaps. A presentation omission can be corrected from existing evidence without repeating browser actions. Give the researcher only the selected direction. If the instructions needed for review or correction are unavailable, preserve the unverified draft and stop without retrying the model or starting another research round.",
       "requiredCoverage": [
         "unit",
         "e2e"
       ],
       "coverage": [
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/missions/test_completion.py",
+          "test": "test_MI_040_only_the_selected_correction_reaches_the_researcher"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_039_MI_040_MI_041_RP_038_unavailable_guidance_preserves_draft_without_retry"
+        },
         {
           "layer": "unit",
           "file": "tests/signal_scout/missions/test_completion.py",
@@ -831,6 +876,11 @@
       ],
       "coverage": [
         {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_review_failures.py",
+          "test": "test_MI_039_MI_040_MI_041_RP_038_unavailable_guidance_preserves_draft_without_retry"
+        },
+        {
           "layer": "unit",
           "file": "tests/signal_scout/missions/test_completion.py",
           "test": "test_MI_041_expiry_revokes_review_retry_without_spending_report_allowance"
@@ -914,6 +964,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_controlled_research.py",
           "test": "test_MI_039_MI_041_MI_044_replaced_goal_cannot_replay_an_earlier_capture"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_041_MI_044_change_during_evidence_collection_spends_only_dispatched_reviews"
         }
       ],
       "otherCoverage": [],
@@ -963,6 +1018,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/reporting/test_discord_control_integration.py",
           "test": "test_MI_042_MI_043_MI_044_RP_030_RP_039_RP_040_RP_041_RP_042_change_then_stop"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_MI_042_MI_043_RP_042_finishing_board_allows_only_status"
         }
       ],
       "otherCoverage": [],
@@ -1042,6 +1102,11 @@
           "layer": "unit",
           "file": "tests/signal_scout/reporting/test_discord_control.py",
           "test": "test_MI_043_RP_042_shutdown_finishes_the_board_or_leaves_a_stalled_upload"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/reporting/test_discord_control.py",
+          "test": "test_MI_042_MI_043_RP_042_finishing_board_allows_only_status"
         }
       ],
       "otherCoverage": [],
@@ -1051,7 +1116,7 @@
       "id": "MI_044",
       "subfeature": "discord-control",
       "title": "Apply a revised research goal to the same mission",
-      "contract": "An operator can replace the research goal while Scout is working. Distinguish a queued change from one received by the researcher. Apply the new request at a safe opportunity between tool batches or turns, without cancelling an in-flight browser action. Preserve the browser, history, tasks, text evidence and cumulative limits. A new goal cannot request screenshots retained for an earlier goal. Once a replacement is queued, do not retry the previous review or start its image follow-up. Compaction and completion review use the active request. An earlier answer or review cannot settle a superseding request. Report changes that cannot take effect. Saved final reports retain the original and latest applied requests when they differ.",
+      "contract": "An operator can replace the research goal while Scout is working. Distinguish a queued change from one received by the researcher. Apply the new request at a safe opportunity between tool batches or turns, without cancelling an in-flight browser action. Preserve the browser, history, tasks, text evidence and cumulative limits. A new goal cannot request screenshots retained for an earlier goal. Once a replacement is queued, do not dispatch or retry a review of the previous goal or start its image follow-up. Charge only reviews that reached dispatch. Compaction and completion review use the active request. An earlier answer or review cannot settle a superseding request. Report changes that cannot take effect. Saved final reports retain the original and latest applied requests when they differ.",
       "requiredCoverage": [
         "unit",
         "e2e"
@@ -1106,6 +1171,11 @@
           "layer": "e2e",
           "file": "tests/signal_scout/integration/test_controlled_research.py",
           "test": "test_MI_039_MI_041_MI_044_replaced_goal_cannot_replay_an_earlier_capture"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/signal_scout/integration/test_controlled_research.py",
+          "test": "test_MI_041_MI_044_change_during_evidence_collection_spends_only_dispatched_reviews"
         }
       ],
       "otherCoverage": [],
@@ -1115,7 +1185,7 @@
       "id": "MI_045",
       "subfeature": "research-context",
       "title": "Find and read guidance for a task or website obstacle",
-      "contract": "At the first research request and after compaction, Hermes shows the researcher the names and descriptions of Scout's available skills. The browser-research guide remains preloaded. Scout can list skills and read a matching guide on demand without loading all the other procedures into every request. It cannot create, edit or delete skills. Scout can choose guides for image editing, comparing products and checking claims in articles or reference material. When controls are unfamiliar, guidance directs Scout to try reversible actions within the user's request, inspect the result and use what it learns to choose another approach. If no safe action would reveal more, leave the task open and report the obstacle. Cookie guidance directs Scout to reject optional cookies. Required sign-in stays with the user on the site. For real or uncertain CAPTCHA access checks, the guide directs Scout to leave, try another permitted source or report the block without attempting verification or asking a person to do so. Only when the user explicitly requests a standalone public practice form does the guidance allow attempts. Scout reads the CAPTCHA guide first. The guide identifies text, image grid, single-image click and rotation exercises. Scout can read the matching reference on demand without loading the others, including after compaction. It stops on success or uncertainty and reports each outcome accurately. Only confirmed success counts as completion. These instructions grant no new site permissions.",
+      "contract": "At the first research request and after compaction, Hermes shows the researcher the names and descriptions of Scout's available skills. The browser-research guide remains preloaded. Scout can list skills and read a matching guide on demand without loading all the other procedures into every request. The catalog describes available read operations. It gives no instructions to modify skills. Scout cannot create, edit or delete skills. Scout can choose guides for image editing, comparing products and checking claims in articles or reference material. When controls are unfamiliar, guidance directs Scout to try reversible actions within the user's request, inspect the result and use what it learns to choose another approach. If no safe action would reveal more, leave the task open and report the obstacle. Cookie guidance directs Scout to reject optional cookies. Required sign-in stays with the user on the site. For real or uncertain CAPTCHA access checks, the guide directs Scout to leave, try another permitted source or report the block without attempting verification or asking a person to do so. Only when the user explicitly requests a standalone public practice form does the guidance allow attempts. Scout reads the CAPTCHA guide first. The guide identifies text, image grid, single-image click and rotation exercises. Scout can read the matching reference on demand without loading the others, including after compaction. It stops on success or uncertainty and reports each outcome accurately. Only confirmed success counts as completion. These instructions grant no new site permissions.",
       "requiredCoverage": [
         "unit",
         "e2e"

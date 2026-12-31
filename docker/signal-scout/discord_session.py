@@ -42,7 +42,15 @@ class View:
 
     @property
     def active(self) -> bool:
-        return self.phase in ("starting", *_RESEARCH, "stopping", "disconnected")
+        return self.phase in ("starting", *_RESEARCH, "stopping", "finishing", "disconnected")
+
+    @property
+    def can_change(self) -> bool:
+        return self.phase in _RESEARCH and not self.pending
+
+    @property
+    def can_stop(self) -> bool:
+        return self.active and self.phase not in ("stopping", "finishing")
 
 
 def _launch(environment: "ScoutEnvironment", settings: "DiscordSettings", goal: str, control: ControlSocket) -> Never:
@@ -128,8 +136,7 @@ class Controller:
     def change(self, goal: str, *, run: str, revision: int) -> str:
         view = self.view
         if (run != view.run or type(revision) is not int or revision != view.revision
-                or view.phase not in _RESEARCH or view.pending or self._writer is None
-                or self._writer.is_closing() or self._terminal):
+                or not view.can_change or self._writer is None or self._writer.is_closing()):
             return "Cannot change this mission. Check Scout status."
         if not _text(goal):
             return "Enter a revised research request."
@@ -142,8 +149,7 @@ class Controller:
         return "Goal change queued."
 
     def stop(self, *, run: str) -> str:
-        if (run != self.view.run or not self.view.active or self.view.phase == "stopping"
-                or self._terminal):
+        if run != self.view.run or not self.view.can_stop:
             return "Cannot stop this mission. Check Scout status."
         self._publish(replace(self.view, phase="stopping"))
         if self._child is not None:
@@ -248,6 +254,8 @@ class Controller:
                 self._report_ready = True
             case {"phase": str() as phase} if len(event) == 1 and phase in _TERMINAL:
                 self._terminal = phase
+                if view.phase != "stopping":
+                    self._publish(replace(view, phase="finishing"))
             case {"phase": str() as phase} if len(event) == 1 and phase in _RESEARCH:
                 if view.phase != "stopping":
                     self._publish(replace(view, phase=phase))

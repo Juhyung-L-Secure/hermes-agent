@@ -9,7 +9,7 @@ from copy import deepcopy
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, TypeAlias, Unpack
+from typing import TYPE_CHECKING, TypeAlias, Unpack, cast
 from unittest.mock import patch
 
 import httpx
@@ -46,18 +46,21 @@ def native_research(
     native_compaction: bool = False, database_fault: bool | None = None,
     observe_page: Callable[[], PageObservation | None] | None = None, vision: bool = False,
     reports: MissionReports | None = None, threshold_tokens: int = 60000,
-    review_limits: dict[str, int] | None = None,
+    review_limits: dict[str, int] | None = None, mission_limits: dict[str, int] | None = None,
+    max_attempts: int = 6,
 ) -> Generator[ResearchRun, None, None]:
     config = yaml.safe_load((Path(__file__).resolve().parents[3] / 'docker/signal-scout/config.yaml').read_text())
     config['model']['context_length'] = 64000
     provider = 'openai-codex' if mode == 'codex_responses' else 'openrouter'
     config['model']['provider'] = provider
+    config['agent']['api_max_retries'] = max_attempts
     config.setdefault('auxiliary', {}).setdefault('title_generation', {})['model_upgrade_enabled'] = False
     if vision:
         config['model']['supports_vision'] = True
     config['compression'].update(threshold_tokens=threshold_tokens, threshold=0.95, protect_first_n=1,
                                  protect_last_n=2, in_place=in_place, codex_responses_native=native_compaction)
     config['scout_mission'].update(research_model_requests=60, max_review_rounds=2)
+    config['scout_mission'].update(mission_limits or {})
     if review_limits:
         config['scout_review'].update(review_limits)
     home = tmp_path / 'native-home'
@@ -153,17 +156,18 @@ def native_research(
                 monkeypatch.setattr(db.messages, 'compact', fail_write)
             else:
                 monkeypatch.setattr(db.lineage, 'publish_compression_child', fail_write)
+        mission = plugin.research_context.__package__ + '.mission'
+        settings = runner.load_settings(home / 'config.yaml')
+        control = importlib.import_module(mission).MissionControl(settings['scout_mission'])
         agent = runner.research_agent(api_key='e30.eyJleHAiOjQxMDI0NDQ4MDB9.offline',
             base_url='https://chatgpt.com/backend-api/codex' if mode == 'codex_responses' else 'https://openrouter.ai/api/v1',
             provider=provider, requested_provider=provider, api_mode=mode, model='gpt-5.6-luna',
-            max_iterations=35, fallback_model=[], quiet_mode=True,
+            max_iterations=control.native_iterations,
+            fallback_model=[], quiet_mode=True,
             save_trajectories=False, skip_context_files=True, skip_memory=True, skip_background_review=True,
             tool_start_callback=reports.callback('tool_start') if reports else None,
             tool_complete_callback=reports.callback('tool_complete') if reports else None,
             event_callback=event, persistence=db)
-        mission = plugin.research_context.__package__ + '.mission'
-        settings = runner.load_settings(home / 'config.yaml')
-        control = importlib.import_module(mission).MissionControl(settings['scout_mission'])
 
         class Browser(FakeSession):
             def request(self, proposal: JsonObject, **_: object) -> JsonObject | BrowserResult:
@@ -175,7 +179,7 @@ def native_research(
 
         browser = Browser()
         try:
-            with research.bind(agent, max_attempts=6, control=control, observe_page=observe_page, reports=reports,
+            with research.bind(agent, max_attempts=max_attempts, control=control, observe_page=observe_page, reports=reports,
                                review_settings=settings['scout_review']), \
                  plugin.browser_tools.bind_browser(browser, on_fatal=lambda: agent.interrupt(hard_cancel=True),
                                                    action_reference=lambda: research.action_reference, control=control,
@@ -190,10 +194,40 @@ def content(request: JsonObject, mode: str) -> list[JsonObject]:
 
 
 @pytest.mark.parametrize('mode', ['codex_responses', 'chat_completions'])
+def test_MI_032_MI_035_RP_034_last_report_tool_request_ends_without_native_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, capsys: pytest.CaptureFixture[str],
+) -> None:
+    proposal = {'action': 'snapshot', 'args': {}}
+
+    def plan(index: int, _: JsonObject) -> PlanReply:
+        return proposal if index <= 2 else 'Unbudgeted native summary.'
+
+    limits = {'research_model_requests': 1, 'finalization_model_requests': 1}
+    reporting = importlib.import_module('plugins.signal-scout.reporting')
+    with reporting.MissionReports('Inspect page.', report_settings(), Console()) as reports, \
+         native_research(tmp_path, monkeypatch, plan, mode=mode, reports=reports, mission_limits=limits) as (
+            research, _, wires, _, _, control):
+        result = research.resolve('Inspect page.')
+        assert isinstance(control.browser, FakeSession) and control.browser.requests == [proposal]
+        assert reports.finish('incomplete', answer=result['final_response'])
+    assert len(wires) == 2
+    assert [row['phase'] for row in timeline(reports.directory) if row['kind'] == 'dispatch'] == [
+        'research', 'report_only']
+    assert result['scout_incomplete'] and result['final_response'] == (
+        'Partial research report\n\nNo completed findings available.\n\n'
+        'Research incomplete. Research model request allowance reached.')
+    output = capsys.readouterr()
+    assert 'Invalid API response' not in output.out + output.err
+    assert not result.get('error')
+
+
+@pytest.mark.parametrize('mode', ['codex_responses', 'chat_completions'])
 @pytest.mark.parametrize('in_place', [True, False])
 def test_MI_037_MI_038_native_mid_tool_compaction_keeps_complete_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, in_place: bool
 ) -> None:
+    from session_rules.turns import SUMMARY_PREFIX, _SUMMARY_END_MARKER
+
     boundaries = []
 
     def plan(index: int, _body: JsonObject) -> PlanReply:
@@ -220,10 +254,13 @@ def test_MI_037_MI_038_native_mid_tool_compaction_keeps_complete_context(
         for request in wires:
             assert_tool_pairs(request, mode)
             assert request['tools'] == wires[0]['tools']
-            assert sum(value.count(guide) for role, _, value in research_texts(request, mode) if role == 'user') == 1
-            active = next(value for role, _, value in research_texts(request, mode) if role == 'user' and guide in value)
-            assert '\n\nResearch native sources.' in active
-            assert active.count('Active user request copied verbatim.') <= 1
+            users = '\n'.join(value for role, _, value in research_texts(request, mode) if role == 'user')
+            assert users.count(guide) == 1
+            # Hermes quotes earlier requests verbatim inside the historical summary.
+            before, summary, handoff = users.partition(SUMMARY_PREFIX)
+            if summary:
+                assert _SUMMARY_END_MARKER in handoff and 'Research native sources.' not in before
+            assert users.rpartition(_SUMMARY_END_MARKER)[2].count('Research native sources.') == 1
             assert sum(value.count(reference) for _, _, value in research_texts(request, mode)) == 1
             system = request.get('instructions', '') or request['messages'][0]['content']
             assert research.role in system and guide not in system and reference not in system
@@ -281,24 +318,28 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(
 ) -> None:
     root = Path(__file__).resolve().parents[3] / 'plugins/signal-scout/skills'
     paths = ('references/text.md', 'references/image-grid.md', 'references/image-click.md', 'references/rotation.md')
-    references = {path: (root / 'captcha' / path).read_text().strip() for path in paths}
     selected = 'references/image-grid.md'
-    optional = [
+    required_guides = (
         'signal-scout:cookie-consent', 'signal-scout:login-required', 'signal-scout:captcha',
         'signal-scout:image-editors', 'signal-scout:online-shopping', 'signal-scout:articles-and-reference',
         'signal-scout:unfamiliar-site',
-    ]
+    )
+    preloaded = 'signal-scout:browser-research'
     descriptions, bodies = {}, {}
-    for name in ['signal-scout:browser-research', *optional]:
-        source = (root / name.split(':')[1] / 'SKILL.md').read_text()
-        _, header, body = source.split('---', 2)
+    for source in root.glob('*/SKILL.md'):
+        name = f'signal-scout:{source.parent.name}'
+        _, header, body = source.read_text().split('---', 2)
         descriptions[name] = yaml.safe_load(header)['description']
         bodies[name] = body.strip()
         assert descriptions[name] and bodies[name]
+
+    references = {path: (root / 'captcha' / path).read_text().strip() for path in paths}
+    deferred = [body for name, body in bodies.items() if name != preloaded]
+    deferred.extend(references.values())
     boundaries = []
     calls = [
         ('skills_list', {}),
-        *(('skill_view', {'name': name}) for name in optional),
+        *(('skill_view', {'name': name}) for name in required_guides),
         ('skill_view', {'name': 'signal-scout:captcha', 'file_path': selected}),
         ('skill_manage', {'action': 'create', 'name': 'unrequested', 'content': 'Unexpected guide.'}),
     ]
@@ -329,17 +370,18 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(
         assert wire['tools'] == wires[0]['tools']
     for wire in (wires[0], wires[boundary]):
         system = wire.get('instructions') or wire['messages'][0]['content']
+        assert 'signal-scout:captcha' in research.role and research.role in system
+        assert 'skill_manage' not in system and 'MUST load it with skill_view' not in system
         index = system.partition('<available_skills>')[2].partition('</available_skills>')[0]
         for name, description in descriptions.items():
             assert f'{name}: {description}' in index
         users = [text for role, _, text in research_texts(wire, mode) if role == 'user']
+        assert bodies[preloaded] in research._good.guide
         assert sum(text.count(research._good.guide) for text in users) == 1
         assert sum(text.count(research.action_reference) for text in users) == 1
-        assert any('signal-scout:captcha' in text for text in users)
         wire_text = json.dumps(wire, ensure_ascii=False)
-        for name in optional:
-            assert bodies[name].splitlines()[0] not in wire_text
-        assert all(body.splitlines()[0] not in wire_text for body in references.values())
+        for body in deferred:
+            assert json.dumps(body, ensure_ascii=False)[1:-1] not in wire_text
 
     def reply(number: int) -> str:
         item = content(wires[number], mode)[-1]
@@ -352,13 +394,12 @@ def test_MI_045_BR_001_native_read_only_skills_survive_compaction(
         assert listing['success']
         catalog = {row['name']: row['description'] for row in listing['skills']}
         assert descriptions.items() <= catalog.items()
-        for number, name in enumerate(optional, start=start + 2):
+        for number, name in enumerate(required_guides, start=start + 2):
             view, _ = json.JSONDecoder().raw_decode(reply(number))
             assert view['success'] and view['name'] == name and bodies[name] in view['content']
-            assert all(bodies[other] not in view['content'] for other in optional if other != name)
+            assert all(body not in view['content'] for body in deferred if body not in bodies[name])
             if name == 'signal-scout:captcha':
                 assert references.keys() <= set(view['linked_files']['references'])
-                assert all(body not in view['content'] for body in references.values())
         reference, _ = json.JSONDecoder().raw_decode(reply(start + len(calls) - 1))
         assert reference['success'] and reference['file'] == selected
         assert reference['content'].strip() == references[selected]
@@ -481,6 +522,38 @@ def test_RP_043_reporting_without_page_reader_keeps_admitted_research_request(
 
 
 @pytest.mark.parametrize('mode', ['codex_responses', 'chat_completions'])
+def test_RP_043_pruned_tool_result_keeps_its_call_id_without_claiming_full_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    from agent.context_compressor import ContextCompressor
+
+    def plan(index: int, _: JsonObject) -> PlanReply:
+        return {'action': 'snapshot', 'args': {}} if index == 1 else 'Checked.'
+
+    reporting = importlib.import_module('plugins.signal-scout.reporting')
+    with reporting.MissionReports('Inspect page.', report_settings(), Console()) as reports, \
+         native_research(tmp_path, monkeypatch, plan, mode=mode, reports=reports, observe_page=lambda: None) as (
+            research, agent, wires, _, _, _):
+        result = research.turn('Inspect page.')
+        history = deepcopy(result['messages'])
+        index = next(i for i, row in enumerate(history) if row['role'] == 'tool')
+        call = history[index]['tool_call_id']
+        assert ContextCompressor._demote_tool_result_at(cast('list[JsonObject]', history), index,
+                                                        {call: ('browser_scout', '{}')}, 40)
+        answer = agent.run_conversation('Summarize.', system_message=research.role, conversation_history=history)
+        assert answer['completed'] and answer['final_response'] == 'Checked.'
+        assert reports.finish('completed', answer=answer['final_response'])
+    _, full, shortened = wires
+    assert 'source observation' in json.dumps(full) and 'source observation' not in json.dumps(shortened)
+    assert any(row.get('call_id', row.get('tool_call_id')) == call
+               for row in content(shortened, mode) if row.get('type') == 'function_call_output' or row.get('role') == 'tool')
+    events = timeline(reports.directory)
+    assert [(row['observation_ids'], row['omitted_ids']) for row in events if row['kind'] == 'dispatch'] == [
+        ([], []), ([1], []), ([], [1])]
+    assert 'source observation' not in json.dumps(events)
+
+
+@pytest.mark.parametrize('mode', ['codex_responses', 'chat_completions'])
 @pytest.mark.parametrize(('status', 'error'), [
     (400, 'Tool message content must be a string'),
     (400, 'Image content is not supported'),
@@ -528,6 +601,87 @@ def test_AG_011_stripped_screenshot_retry_withholds_view(
     assert [(row['observation_ids'], row['image_ids']) for row in events if row['kind'] == 'dispatch'] == [
         ([], []), ([1], [1]), ([1], [])]
     assert image not in json.dumps(events) and viewport['view'] not in json.dumps(events)
+
+
+@pytest.mark.parametrize('mode', ['codex_responses', 'chat_completions'])
+@pytest.mark.parametrize('mixed', [False, True], ids=['automatic', 'both'])
+@pytest.mark.parametrize('status', [400, 413])
+def test_AG_011_BR_009_RP_043_automatic_image_retry_keeps_text_and_omits_rejected_views(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, mixed: bool, status: int,
+) -> None:
+    Page = importlib.import_module('plugins.signal-scout.scout_runtime.browser.observation').PageObservation
+    image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jKkkAAAAASUVORK5CYII='
+    viewport = {'view': '@v0123456789abcdef', 'width': 1, 'height': 1}
+    proposal = {'action': 'screenshot' if mixed else 'snapshot', 'args': {}}
+    original = Page(snapshot='Exhibit hours <|end|>', changes=('Added opening day',), png=b64decode(image), viewport=viewport)
+    pending = iter([None, original, Page(changes=('Next page update',))])
+
+    def browser(_: JsonObject) -> JsonObject:
+        data: JsonObject = {'target_id': 'museum', 'snapshot': 'Ticket details'}
+        if mixed:
+            data.update(viewport={**viewport, 'view': '@vfedcba9876543210'},
+                        screenshot={'bytes': b64decode(image), 'mime_type': 'image/png'})
+        return {'status': 'success', 'reason': None, 'execution_started': False, 'data': data}
+
+    def plan(index: int, _: JsonObject) -> PlanReply:
+        if index == 1:
+            return proposal
+        if index == 2:
+            message = 'Image content is not supported' if status == 400 else 'Request payload too large'
+            return httpx.Response(status, json={'error': {'message': message, 'type': 'invalid_request_error'}})
+        return 'Read the schedule.'
+
+    reporting = importlib.import_module('plugins.signal-scout.reporting')
+    with reporting.MissionReports('Check schedule.', report_settings(), Console()) as reports, \
+         native_research(tmp_path, monkeypatch, plan, mode=mode, vision=True, reports=reports,
+                         browser_result=browser, observe_page=lambda: next(pending)) as (
+            research, _, wires, _, _, control):
+        result = research.turn('Check schedule.')
+        assert result['completed'] and result['final_response'] == 'Read the schedule.'
+        assert research.turn('Check the next update.')['completed']
+        assert isinstance(control.browser, FakeSession) and control.browser.requests == [proposal]
+        assert len(control.requests) == 3
+        assert reports.finish('completed', answer=result['final_response'])
+    initial, attempt, retry, following = [content(wire, mode) for wire in wires]
+    assert json.dumps(attempt).count(image) == (2 if mixed else 1)
+    assert viewport['view'] in json.dumps(attempt)
+    assert attempt[:len(initial)] == retry[:len(initial)] == initial
+    token = '<\uff5cend\uff5c>' if mode == 'codex_responses' else '<|end|>'
+    for delivery in (attempt, retry):
+        assert 'Exhibit hours ' + token in json.dumps(delivery, ensure_ascii=False)
+    assert following[:len(retry)] == retry
+    text = json.dumps(retry)
+    assert image not in text and '@v0123456789abcdef' not in text and '@vfedcba9876543210' not in text
+    assert 'Exhibit hours' in text and 'Added opening day' in text and 'Ticket details' in text
+    assert 'Next page update' not in text and 'Next page update' in json.dumps(following)
+    events = timeline(reports.directory)
+    _, failed, recovered, _ = [row for row in events if row['kind'] == 'dispatch']
+    assert failed['request_id'] == recovered['request_id'] and recovered['attempt'] == 2
+    assert failed['image_ids'] == ([1, 2] if mixed else [2])
+    assert recovered['observation_ids'] == [1, 2] and recovered['image_ids'] == []
+    assert image not in json.dumps(events) and 'Exhibit hours' not in json.dumps(events)
+
+
+@pytest.mark.parametrize(('attempts', 'status', 'sends'), [(1, 413, 1), (6, 413, 2), (6, 400, 1)])
+def test_MI_036_BR_009_image_fallback_stops_at_one_retry_and_respects_the_attempt_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, attempts: int, status: int, sends: int,
+) -> None:
+    Page = importlib.import_module('plugins.signal-scout.scout_runtime.browser.observation').PageObservation
+    page = Page(snapshot='Schedule', png=b64decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jKkkAAAAASUVORK5CYII='))
+    observations = iter([page])
+
+    def reject(_: int, __: JsonObject) -> PlanReply:
+        error = 'Request payload too large' if status == 413 else 'Invalid request parameter: tools'
+        return httpx.Response(status, json={'error': {'message': error, 'type': 'invalid_request_error'}})
+
+    with native_research(tmp_path, monkeypatch, reject, vision=True, max_attempts=attempts,
+                         observe_page=lambda: next(observations)) as (research, _, wires, _, _, control):
+        result = research.resolve('Read schedule.')
+        assert result['scout_incomplete'] and not result['completed']
+        assert len(wires) == sends and len(control.requests) == 1
+        assert ['data:image/png' in json.dumps(wire) for wire in wires] == [True] + [False] * (sends - 1)
+        assert all('Schedule' in json.dumps(wire) for wire in wires)
 
 
 def test_codex_incomplete_provider_items_preserve_pending_page_changes_until_tool_result(

@@ -33,9 +33,12 @@ from unittest.mock import patch
 from websockets.sync.client import connect
 
 mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
+attempted = set()
 crashes = []
 
 def crash(target, *, blank=False):
+    # A recovery snapshot can request the same frame tree before Chrome reports the crash.
+    attempted.add(target)
     with connect(browser.endpoint, proxy=None, open_timeout=5, close_timeout=1) as observer:
         deadline = time.monotonic() + 10
         events = []
@@ -77,6 +80,7 @@ def crash(target, *, blank=False):
                 break
             assert time.monotonic() < deadline, ('Page never became ready', target, state)
             time.sleep(.02)
+        deadline = time.monotonic() + config['scout_recovery']['attempt_timeout']
         command('Page.crash', session=sid)
 
 def action(name, **args):
@@ -96,7 +100,7 @@ with Browser(config) as browser:
     created, effects = [], []
     original = g._CDP.command
     def command(self, method, params=None, session=None, **kwargs):
-        if outcome != 'healthy-sibling' and not crashes and method == 'Page.getFrameTree' and kwargs.get('root_target') == tab:
+        if outcome != 'healthy-sibling' and tab not in attempted and method == 'Page.getFrameTree' and kwargs.get('root_target') == tab:
             crash(tab)
         if method.startswith('Input.'):
             effects.append(params.get('type', method))

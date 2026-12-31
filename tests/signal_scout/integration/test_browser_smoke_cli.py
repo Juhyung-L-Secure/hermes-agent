@@ -49,8 +49,9 @@ def test_SR_005_operator_smoke_uses_owned_run_and_cleans_up(
     )
 
     class OwnedRun:
-        def __init__(self, *, environment: ScoutEnvironment) -> None:
+        def __init__(self, *, environment: ScoutEnvironment, restore_helpers: bool) -> None:
             assert environment.path == smoke_environment
+            assert restore_helpers is False
 
         def __enter__(self) -> SimpleNamespace:
             state.append('entered')
@@ -93,7 +94,7 @@ def test_SR_005_operator_smoke_parses_args_from_another_directory(
     tmp_path: Path, args: list[str], code: int
 ) -> None:
     result = subprocess.run([sys.executable, str(ENTRY), *args], cwd=tmp_path,
-                            capture_output=True, text=True, timeout=20)
+                            capture_output=True, text=True, timeout=20, check=False)
     assert result.returncode == code
     if code == 0:
         assert result.stdout.startswith(f'usage: {ENTRY.name} [-h] [--environment ENVIRONMENT] url\n')
@@ -113,7 +114,7 @@ def test_SR_005_operator_smoke_runtime_failure_keeps_generic_exit(
                              'https://example.com'], cwd=tmp_path,
                             env={**os.environ, 'PATH': str(tmp_path), 'HOME': str(tmp_path),
                                  'HERMES_HOME': str(tmp_path)},
-                            capture_output=True, text=True, timeout=20)
+                            capture_output=True, text=True, timeout=20, check=False)
     assert result.returncode == 1
     assert (tmp_path / 'docker-command').read_text().strip() == 'info'
     assert result.stdout == ''

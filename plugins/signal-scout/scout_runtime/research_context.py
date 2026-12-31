@@ -3,7 +3,7 @@ from collections import Counter
 from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import logging
@@ -30,11 +30,12 @@ _ItemKey = tuple[tuple[str, str | bytes], int]
 
 logger = logging.getLogger(__name__)
 _ROLE = Path(__file__).resolve().parents[1] / 'ROLE.md'
+_BROWSER_RESULT = '<untrusted_tool_result source="browser_scout">'
 
 
 def _role() -> str:
     try:
-        role = _ROLE.read_text(encoding='utf-8')
+        role = _ROLE.read_text(encoding='utf-8-sig')
     except (OSError, UnicodeError) as error:
         raise RuntimeError('Scout research role unavailable or empty.') from error
     if not role.strip():
@@ -50,8 +51,6 @@ class _Guidance:
     def render(self) -> str:
         return ('<scout-research-guidance>\n'
                 'Active browsing guidance. The actual user messages define the task and may override browsing preferences.\n\n'
-                'Always skip real or uncertain human verification and access checks. '
-                'For standalone public CAPTCHA practice forms explicitly requested by the user, read signal-scout:captcha first.\n\n'
                 + self.guide + '\n\nBrowser action reference:\n' + self.reference
                 + '\n</scout-research-guidance>\n\n')
 
@@ -82,6 +81,7 @@ class _Carrier:
 class _Generation:
     rendered: str
     carrier: _Carrier
+    restored: str = ''
 
 
 @dataclass
@@ -176,7 +176,7 @@ def _observation_parts(page: "PageObservation", agent: "NativeAgent") -> "list[C
 
 def _without_view(text: object) -> str | None:
     # Hermes can salvage the image caption verbatim instead of using text_summary on retry.
-    if not isinstance(text, str) or not text.startswith('<untrusted_tool_result source="browser_scout">'):
+    if not isinstance(text, str) or not text.startswith(_BROWSER_RESULT):
         return None
     start = text.find('{')
     if start < 0 or '"viewport"' not in text:
@@ -192,17 +192,28 @@ def _without_view(text: object) -> str | None:
     return None
 
 
-def _withhold_stripped_view(item: "Message") -> None:
+def _withhold_stripped_view(item: "Message", *, drop_image: bool = False) -> None:
     field = 'output' if item.get('type') == 'function_call_output' else 'content'
     content = item[field]
+    if drop_image and isinstance(content, list):
+        content = item[field] = '\n\n'.join(part['text'] for part in content if 'text' in part)
     if isinstance(content, list):
         if any(part.get('type') in {'image_url', 'input_image'} for part in content):
             return
-        for part in content:
+        for index, part in enumerate(content):
             if (changed := _without_view(part.get('text'))) is not None:
-                part['text'] = changed
+                content = content.copy()
+                content[index] = {**part, 'text': changed}
+                item[field] = content
     elif (changed := _without_view(content)) is not None:
         item[field] = changed
+
+
+def _has_browser_result(content: "str | list[ContentPart] | None") -> bool:
+    # Hermes keeps the call ID when it demotes a result to a short summary.
+    if isinstance(content, list):
+        return any(_has_browser_result(part.get('text')) for part in content)
+    return isinstance(content, str) and content.startswith(_BROWSER_RESULT) and '</untrusted_tool_result>' in content
 
 
 def _attach_observation(
@@ -249,6 +260,7 @@ class ResearchContext:
         self._previous: tuple[int, bytes] | None = None
         self._sent_items: set[_ItemKey | None] = set()
         self._observations: dict[_ItemKey, tuple[PageObservation, int]] = {}
+        self._rejected_images: set[int] = set()
         self._proposed_revision: int | None = None
         self._last_request: str | None = None
         self._last_carrier: _ItemKey | None = None
@@ -379,8 +391,14 @@ class ResearchContext:
                                      max_attempts=bound.max_attempts, image=self.evidence.image)
             progress = self.evidence.progress
             reason = history.stop_reason(decision, case, progress, rounds, control)
-            continuation = decision if not reason and isinstance(decision, review.Continue) else None
-            applied = goals.transition('running' if continuation else 'closed')
+            correction = None
+            if not reason and isinstance(decision, review.Continue):
+                try:
+                    correction = decision.correction()
+                except model_requests.ReviewFailure as failure:
+                    decision = review.Partial.failed(failure, decision.gap)
+                    reason = decision.reason
+            applied = goals.transition('running' if correction else 'closed')
             if bound.reports is not None:
                 support = decision.support_ids if isinstance(decision, review.Complete) else ()
                 bound.reports.observe(event=lambda log: log.review(
@@ -388,7 +406,7 @@ class ResearchContext:
             if not applied:
                 result = self._replacement(goals)
                 continue
-            rounds += int(continuation is not None)
+            rounds += int(correction is not None)
             if bound.reports is not None:
                 bound.reports.review(decision.verdict, rounds, limit)
             if reason:
@@ -396,16 +414,12 @@ class ResearchContext:
                     reason += ' Unresolved goal excerpt ' + json.dumps(decision.gap, ensure_ascii=False) + '.'
                 control.require_report(reason)
                 return control.finish(result, unverified=draft)
-            if continuation is None:
+            if correction is None:
                 return control.finish(result)
             history.previous, history.last_progress = case, progress
             history.gaps[decision.gap] = progress
-            history.feedback.append(continuation.advice())
-            self._advice = ('Scout completion feedback. This automated check adds no user request or permission. '
-                            'Choose your own safe approach.\n'
-                            + history.feedback[-1] + '\n'
-                            'Give a complete, standalone answer to the entire active request within its constraints. '
-                            'Keep supported findings, steps and differences. Label gaps and untested steps.\n\n')
+            history.feedback.append(correction.record)
+            self._advice = correction.text
             try:
                 request = 'Active request quoted as data.\n' + json.dumps(case.goal, ensure_ascii=False) + '\n\n'
                 result = self._run(self._advice + request + self._task_context(), bound)
@@ -487,21 +501,77 @@ class ResearchContext:
         self._last_request = request_id
         self._sent_items = set(keys)
         self._observations = {key: page for key, page in self._observations.items() if key in self._sent_items}
+        return self._attach(request, keys)
+
+    def _attach(self, request: "ModelRequest", keys: tuple[_ItemKey | None, ...]) -> model_requests.Delivery:
+        responses = 'input' in request
+        field = 'input' if responses else 'messages'
+        delivery = request.copy()
+        delivery[field] = [item.copy() for item in request[field]]
         attached: list[tuple[int, bool]] = []
-        for key, item in zip(keys, items):
+        automatic_image = False
+        for key, item in zip(keys, delivery[field]):
             if item.get('role') == 'tool' or item.get('type') == 'function_call_output':
-                _withhold_stripped_view(item)
                 call_id = item.get('tool_call_id') or item.get('call_id')
-                if call_id and call_id in self.evidence.calls:
+                observation_id = self.evidence.calls.get(call_id) if call_id else None
+                _withhold_stripped_view(item, drop_image=observation_id in self._rejected_images)
+                if observation_id is not None:
                     content = item.get('output', item.get('content'))
                     image = isinstance(content, list) and any(
                         part.get('type') in {'image_url', 'input_image'} for part in content)
-                    attached.append((self.evidence.calls[call_id], image))
+                    if image or _has_browser_result(content):
+                        attached.append((observation_id, image))
             if key in self._observations:
                 observation, index = self._observations[key]
+                if index in self._rejected_images:
+                    observation = replace(observation, png=None, viewport=None)
                 image = _attach_observation(item, observation, self._bound.agent, responses=responses)
+                automatic_image |= image
                 attached.append((index, image))
-        return model_requests.Delivery(request, tuple(attached), self._proposed_revision)
+
+        def text_only() -> model_requests.Delivery:
+            self._rejected_images.update(index for index, image in attached if image)
+            retry = self._attach(request, keys)
+            if responses:
+                normalized = review.CodexTransport(self._bound.agent).preflight(retry.request)
+                return replace(retry, request=normalized)
+            return retry
+
+        return model_requests.Delivery(delivery, tuple(attached), self._proposed_revision,
+                                       text_only if automatic_image else None)
+
+    def _locate(self, items: "list[Message]", guidance: _Guidance, boundary: bool) -> _Generation:
+        candidates = list(_texts(items, {'user'}))
+        matching = [value for value in candidates if value[2] == self._incoming]
+        if not matching and self._bound.control.goals is not None:
+            matching = [value for value in candidates
+                        if '[OUT-OF-BAND USER MESSAGE' in value[2]
+                        and value[2].endswith('\n' + self._incoming + '\n[/OUT-OF-BAND USER MESSAGE]')]
+        if not matching:
+            matching = [value for value in candidates
+                        if value[2].startswith(self._incoming + '\n\n')
+                        or value[2].endswith('\n\n' + self._incoming)]
+        rendered = guidance.render()
+        if boundary and self._advice:
+            if not any(self._advice in text for _, _, text in candidates):
+                rendered += self._advice
+            rendered += self._task_context()
+        restored = ''
+        if not matching and boundary:
+            from agent.context_compressor import ContextCompressor
+
+            # A native replay separates its header and the exact request with one newline.
+            matching = [value for value in candidates if value[2].endswith('\n' + self._incoming)
+                        and (not ContextCompressor.classify_summary_content(value[2])
+                             or ContextCompressor._has_merged_inflight_replay(items[value[0]]))]
+            if not matching:
+                matching = [value for value in _texts(items, {'user', 'assistant'})
+                            if ContextCompressor.classify_summary_content(value[2])]
+                restored = 'Active user request copied verbatim. Follow any later user instructions.\n\n' + self._incoming
+        if not matching:
+            raise RuntimeError('Scout context cannot locate the actual user text after compaction.')
+        index, part, text = matching[-1]
+        return _Generation(rendered, _Carrier(index, part, len(text), _digest(text)), restored)
 
     def _project(self, request: "ModelRequest") -> "ModelRequest":
         key = 'input' if 'input' in request else 'messages'
@@ -523,34 +593,7 @@ class ResearchContext:
                 except Exception as error:
                     logger.exception('Scout research guidance refresh failed; retaining last complete context')
                     self._bound.control.require_report('Scout research guidance refresh failed. ' + str(error))
-            candidates = list(_texts(items, {'user'}))
-            matching = [value for value in candidates if value[2] == self._incoming]
-            if not matching and self._bound.control.goals is not None:
-                matching = [value for value in candidates
-                            if value[2].startswith('[OUT-OF-BAND USER MESSAGE')
-                            and value[2].partition('\n')[2] == self._incoming + '\n[/OUT-OF-BAND USER MESSAGE]']
-            if not matching:
-                matching = [value for value in candidates
-                            if value[2].startswith(self._incoming + '\n\n')
-                            or value[2].endswith('\n\n' + self._incoming)]
-            rendered = guidance.render()
-            if boundary and self._advice:
-                if not any(self._advice in text for _, _, text in candidates):
-                    rendered += self._advice
-                rendered += self._task_context()
-            if not matching and boundary:
-                from agent.context_compressor import ContextCompressor
-
-                matching = [value for value in _texts(items, {'user', 'assistant'})
-                            if ContextCompressor.classify_summary_content(value[2])]
-                if matching:
-                    rendered += ('Active user request copied verbatim. Follow any later user instructions.\n\n'
-                                 + self._incoming + '\n\n')
-            if not matching:
-                raise RuntimeError('Scout context cannot locate the actual user text after compaction.')
-            index, part, text = matching[-1]
-            carrier = _Carrier(index, part, len(text), _digest(text))
-            self._generation = _Generation(rendered, carrier)
+            self._generation = self._locate(items, guidance, boundary)
             self._good = guidance
         generation = self._generation
         anchor = generation.carrier
@@ -566,14 +609,20 @@ class ResearchContext:
             projected = deepcopy(request)
             target = projected[key][index]
             content = target['content']
-            if isinstance(content, str):
-                target['content'] = generation.rendered + clean
+            suffix = '\n\n' + generation.restored if generation.restored else ''
+            if generation.restored and target['role'] == 'assistant':
+                insert = index + 1
+                while insert < len(items) and items[insert].get('role') == 'tool':
+                    insert += 1
+                projected[key].insert(insert, {'role': 'user', 'content': generation.rendered + generation.restored})
+            elif isinstance(content, str):
+                target['content'] = generation.rendered + clean + suffix
             elif part is None:
                 first = content[0]
                 original = first['text'] if clean == text else first['text'].removeprefix(generation.rendered)
-                first['text'] = generation.rendered + original
+                first['text'] = generation.rendered + original + suffix
             else:
-                content[part]['text'] = generation.rendered + clean
+                content[part]['text'] = generation.rendered + clean + suffix
             self._previous = (len(items), _digest(items))
             return projected
         raise RuntimeError('Scout context user carrier disappeared without an adopted compaction.')

@@ -16,7 +16,6 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
-_Response = TypeVar('_Response')
 _Decision = TypeVar('_Decision')
 AttemptKey = tuple[str, str, int]
 
@@ -26,6 +25,7 @@ class Delivery:
     request: "ModelRequest"
     observations: tuple[tuple[int, bool], ...] = ()
     proposed_revision: int | None = None
+    text_only: "Callable[[], Delivery] | None" = None
 
 
 class _Prepare(Protocol):
@@ -104,9 +104,9 @@ def bind_model_requests(
 
 
 def _execute(
-    *, request: "ModelRequest", next_call: "Callable[[ModelRequest], _Response]",
+    *, request: "ModelRequest", next_call: "Callable[[ModelRequest], object]",
     session_id: str = '', api_request_id: str = '', **context: object,
-) -> _Response | None:
+) -> object:
     _request_attempt.set(None)
     with _binding_lock:
         binding = _binding
@@ -134,26 +134,78 @@ def _execute(
         observed = binding.observe(request, api_request_id=api_request_id, collect=control.mode == 'research')
         if observed is None:
             return None
-        request = observed.request
         if not control.before_model_request(api_request_id, reclassify=True):
             binding.agent.interrupt(hard_cancel=True)
             return None
-    key = (session_id, api_request_id, number)
+    try:
+        return _send(attempt, observed, next_call)
+    except Exception as error:
+        if control is None or observed.text_only is None or not (reason := _image_failure(binding.agent, error)):
+            raise
+        retryable = (number < binding.max_attempts and not binding.agent.is_interrupted
+                     and control.before_model_request(api_request_id, reclassify=True))
+        _report_response(session_id, api_request_id, 'failed', failure=reason, retryable=retryable)
+        if not retryable:
+            control.require_report('Model could not accept the page image.')
+            raise InterruptedError('Scout image retry unavailable.') from None
+    # Hermes allows one next_call per middleware frame. Use its interruptible transport for the retry.
+    retry = replace(attempt, number=number + 1)
+    with _binding_lock:
+        binding.attempts[api_request_id] = retry.number
+    _request_attempt.set(retry)
+    try:
+        return _send(retry, observed.text_only(), binding.agent._interruptible_api_call)
+    except Exception as error:
+        if not (reason := _image_failure(binding.agent, error)):
+            raise
+        _report_response(session_id, api_request_id, 'failed', failure=reason, retryable=False)
+        control.require_report('Model rejected the request without page images.')
+        raise InterruptedError('Scout text-only retry rejected.') from None
 
-    def dispatch() -> _Response:
+
+def _classify(agent: "NativeAgent", error: Exception) -> tuple[str, bool]:
+    from agent.error_classifier import classify_api_error
+
+    failure = classify_api_error(error, provider=agent.provider, model=agent.model)
+    return failure.reason.value, failure.retryable and not failure.is_auth and not isinstance(error, InterruptedError)
+
+
+def _image_failure(agent: "NativeAgent", error: Exception) -> str | None:
+    # Execution middleware wraps downstream errors, while a direct transport raises the provider error.
+    if not hasattr(error, 'status_code') and isinstance(error.__cause__, Exception):
+        error = error.__cause__
+    status = getattr(error, 'status_code', None)
+    if status not in {400, 413, 422}:
+        return None
+    reason, _ = _classify(agent, error)
+    if reason in {'image_too_large', 'image_corrupt', 'multimodal_tool_content_unsupported', 'payload_too_large'}:
+        return reason
+    body = str(getattr(error, 'body', None) or error).lower()
+    if any(phrase in body for phrase in ('image content is not supported', 'image_url is not supported',
+                                         'does not support image', 'multimodal input is not supported')):
+        return reason
+    return None
+
+
+def _send(attempt: _Attempt, observed: Delivery, send: "Callable[[ModelRequest], object]") -> object:
+    binding = attempt.binding
+    control = binding.control
+    key = (attempt.session_id, attempt.api_request_id, attempt.number)
+
+    def dispatch() -> object:
         with _binding_lock:
             binding.dispatched.add(key)
         if binding.reports is not None:
             binding.reports.model(key, 'started', phase=control.mode if control else 'research',
                                   observations=observed.observations, proposed_revision=observed.proposed_revision)
         try:
-            response = next_call(request)
+            response = send(observed.request)
         except Exception:
             if binding.reports is not None:
                 binding.reports.dispatch_failed(key)
             raise
         if binding.reports is not None:
-            binding.reports.observe(event=lambda log: log.reported(key, response))
+            binding.reports.reported(key, response)
         return response
 
     try:
@@ -201,7 +253,7 @@ def _on_error(
 
 def _report_response(
     session_id: str, request_id: str, state: str, usage: object = None, *,
-    failure: str | None = None, retryable: bool | None = None,
+    failure: str | None = None, retryable: bool | None = None, tool_calls: int = 0,
 ) -> None:
     attempt = _request_attempt.get()
     with _binding_lock:
@@ -213,12 +265,18 @@ def _report_response(
             if key in binding.dispatched:
                 if binding.reports is not None:
                     binding.reports.model(key, state, usage, failure=failure, retryable=retryable)
-                if state == 'completed' and binding.control is not None and binding.control.goals is not None:
-                    binding.control.goals.received()
+                if state == 'completed' and binding.control is not None:
+                    if binding.control.goals is not None:
+                        binding.control.goals.received()
+                    if tool_calls and binding.control.stop_if_report_exhausted():
+                        binding.agent.interrupt(hard_cancel=True, tool_reason='Scout finalization allowance reached')
 
 
-def _on_response(*, session_id: str = '', api_request_id: str = '', usage: object = None, **_: object) -> None:
-    _report_response(session_id, api_request_id, 'completed', usage)
+def _on_response(
+    *, session_id: str = '', api_request_id: str = '', usage: object = None,
+    assistant_tool_call_count: int = 0, **_: object,
+) -> None:
+    _report_response(session_id, api_request_id, 'completed', usage, tool_calls=assistant_tool_call_count)
 
 
 def register(ctx: "PluginContext") -> None:
@@ -241,17 +299,15 @@ def _review_call(
     agent: "NativeAgent", control: "MissionControl", request: "ModelRequest", remaining: float,
 ) -> object:
     from agent.deadline import run_bounded_sync
-    from agent.error_classifier import classify_api_error
     from agent.retry_utils import parse_retry_after_seconds
 
     try:
         result = run_bounded_sync(lambda: agent._interruptible_api_call(request), remaining,
                                   label='scout-completion-review')
     except Exception as error:
-        failure = classify_api_error(error, provider=agent.provider, model=agent.model)
-        retryable = failure.retryable and not failure.is_auth and not isinstance(error, InterruptedError)
+        reason, retryable = _classify(agent, error)
         delay = parse_retry_after_seconds(getattr(getattr(error, 'response', None), 'headers', None))
-        raise ReviewFailure('provider ' + failure.reason.value, retryable=retryable, delay=delay) from None
+        raise ReviewFailure('provider ' + reason, retryable=retryable, delay=delay) from None
     if result.timed_out:
         control.require_report('Research time allowance reached during completion review.')
         agent.interrupt(hard_cancel=True)
@@ -273,18 +329,17 @@ def review_response(
 
     for number in range(1, max_attempts + 1):
         remaining = control.remaining_research_seconds()
-        if remaining <= 0 or not can_review():
+        if remaining <= 0 or not can_review() or not control.before_model_request(request_id, research_only=True):
             return None
         key = agent.session_id, request_id, number
         if reports is not None:
             reports.model(key, 'started', phase='review', observations=observations)
-        decision = usage = None
+        decision = None
         cause = retryable = None
         try:
             response = _review_call(agent, control, request, remaining)
             if reports is not None:
-                reports.observe(event=lambda log: log.reported(key, response))
-                usage = agent._usage_summary_for_api_request_hook(response)
+                reports.reported(key, response)
             if not agent._get_transport().validate_response(response):
                 raise ReviewFailure('invalid provider response', retryable=True)
             decision = decode(response)
@@ -298,7 +353,7 @@ def review_response(
             delay = failure.delay
         finally:
             if reports is not None:
-                reports.model(key, 'completed' if decision is not None else 'failed', usage,
+                reports.model(key, 'completed' if decision is not None else 'failed',
                               failure=cause, retryable=retryable)
         if not can_review():
             return None

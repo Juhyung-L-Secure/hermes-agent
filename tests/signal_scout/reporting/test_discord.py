@@ -118,21 +118,21 @@ def test_RP_040_mission_captures_recipient_before_browser_startup(
         clock.monotonic = lambda: 107
 
     browser = SimpleNamespace(project='test', run='owned', compose=['compose'], __enter__=startup,
-        scout_environment=lambda: {}, config={'browser': {'mode': 'headless'},
+        scout_environment=dict, config={'browser': {'mode': 'headless'},
         'scout_mission': {'research_seconds': 20, 'finalization_seconds': 3}})
     monkeypatch.setattr(host, 'BrowserRun', lambda *args, **kwargs: browser)
-    monkeypatch.setattr(host, 'RecoveryServer', lambda _: SimpleNamespace(start=lambda: None, scout_options=lambda: []))
+    monkeypatch.setattr(host, 'RecoveryServer', lambda _: SimpleNamespace(start=lambda: None, scout_options=list))
     states = iter([True, False])
-    monkeypatch.setattr(host.MissionRun, '_scout', lambda _: {
+    monkeypatch.setattr(host.MissionRun, '_scout', lambda *_: {
         'Id': 'a' * 64, 'State': {'Running': next(states), 'ExitCode': 0}})
     monkeypatch.setattr(host.MissionRun, 'close', lambda _: None)
     command, attach = Mock(), Mock()
     monkeypatch.setattr(host, 'checked', command)
     monkeypatch.setattr(host.subprocess, 'Popen', attach)
-    attach.return_value.wait.return_value = 0
+    attach.return_value.returncode = 0
     assert host.main(['--config', 'mission.yaml', 'Research rice.']) == 0
     assert TOKEN not in str(command.call_args) + str(attach.call_args)
-    payload = json.loads(attach.return_value.stdin.write.call_args.args[0])
+    payload = json.loads(attach.return_value.communicate.call_args.kwargs['input'])
     assert payload == {'text': 'Research rice.', 'discord': {'token': TOKEN, 'channel': CHANNEL, 'expires_at': 916}}
 
 
@@ -142,7 +142,7 @@ def test_RP_040_invalid_destination_keeps_research_local_and_unknown_fields_fail
     received = []
     monkeypatch.setattr(runner.os, 'umask', lambda _: None)
     monkeypatch.setattr(runner.signal, 'signal', lambda *_: None)
-    monkeypatch.setattr(runner, 'load_settings', lambda: {})
+    monkeypatch.setattr(runner, 'load_settings', dict)
     monkeypatch.setattr(runner, 'configure_logging', lambda *_: None)
 
     def research(

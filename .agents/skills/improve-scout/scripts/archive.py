@@ -189,7 +189,7 @@ def missions(directory: Path, selector: str, rejected: list[str]) -> list[Missio
 
 
 KINDS = ("goal_applied", "goal_queued", "goal_rejected", "tasks", "tool_start", "tool_result", "action",
-         "observation", "dispatch", "response", "review", "end")
+         "observation", "idle_crash", "dispatch", "response", "review", "end")
 LABELS = ("kind", "phase", "action", "tool", "status", "target", "effect", "failure", "recovery",
           "navigation", "decision", "lead", "outcome")
 LISTS = ("task_ids", "pending", "in_progress", "completed", "cancelled", "refs",
@@ -238,7 +238,8 @@ def timeline(raw: bytes, identifier: str, gaps: list[str]) -> list[Record]:
                 or event.get("status") in ("rejected", "revoked")):
             raise DisplayableError("Invalid navigation match in archive.")
         if event["kind"] == "dispatch" and not all((
-            event.get("request_id"), event.get("attempt"), event.get("phase") in ("research", "review", "report_only"),
+            event.get("request_id"), event.get("attempt"),
+            event.get("phase") in ("research", "review", "report_only", "compression"),
         )):
             gaps.append(f"events.jsonl:{line}")
             break
@@ -359,6 +360,7 @@ def preview(mission: Mission, files: dict[str, bytes], span: list[int] | None) -
     reviews = [e for e in events if e["kind"] == "review"]
     result.update(untrusted_summary=summary, gaps=gaps, step_count=len(dispatches),
                   event_file="events.jsonl", reviews=reviews[-10:], review_count=len(reviews),
+                  idle_crashes=[e for e in events if e["kind"] == "idle_crash"][-10:],
                   event_counts=Counter(e["kind"] for e in events))
     if span:
         start, end = span

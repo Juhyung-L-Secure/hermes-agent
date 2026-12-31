@@ -163,7 +163,7 @@ class FrameWire(Wire):
         if session == 'attached-remote':
             return {'frame': {'id': 'child', 'parentId': 'root', 'loaderId': 'inner'}}
         children = [{'frame': {'id': 'sibling', 'loaderId': 'local'}}]
-        if self.trigger == 'after_child' and self.child:
+        if self.trigger in {'after_child', 'after_ax'} and self.child:
             children.insert(0, {'frame': {'id': 'child', 'loaderId': 'inner'}})
         return {'frame': {'id': 'root', 'loaderId': self.loader}, 'childFrames': children}
 
@@ -212,6 +212,8 @@ class FrameWire(Wire):
         elif method == 'Accessibility.getFullAXTree':
             if session == 'attached-remote':
                 self.captured = True
+            if self.trigger == 'after_ax' and self.captured and params['frameId'] == 'sibling':
+                self.pending.insert(0, {'method': 'Target.detachedFromTarget', 'params': {'sessionId': 'attached-remote'}})
             reply['nodes'] = [{'nodeId': '1', 'frameId': params['frameId'], 'backendDOMNodeId': 2,
                                'role': {'value': 'button'}, 'name': {'value': params['frameId']}}]
         if session == 'attached-remote' and self.child:
@@ -239,6 +241,31 @@ class FrameWire(Wire):
         else:
             return
         self.child = False
+
+
+@pytest.mark.parametrize('trigger', ['Accessibility.getFullAXTree', 'after_ax', 'unrelated'])
+def test_AG_004_AE_007_snapshot_omits_detached_children_without_rescan(
+    boundary: BrowserBoundary, monkeypatch: pytest.MonkeyPatch, trigger: str,
+) -> None:
+    gate = boundary.session
+    del gate._execute, gate._snapshot, gate._run
+    gate._cdp = None
+    wire = FrameWire(trigger)
+    wire.child = True
+    monkeypatch.setattr(cdp_module, 'connect', lambda *args, **kwargs: wire)
+    monkeypatch.setattr(lifetime._RequestBrowser, 'verify_control', lambda _: None)
+    result = gate.request({'action': 'snapshot', 'args': {}})
+    gate._disconnect()
+    assert result['status'] == 'success' and wire.timeouts == 0
+    assert [item['sessionId'] for item in wire.sent if item['method'] == 'Page.getFrameTree'] == [
+        wire.root, 'attached-remote']
+    snapshot = result['data']['snapshot']
+    if trigger == 'unrelated':
+        assert '"child"' in snapshot and 'incomplete' not in snapshot
+    else:
+        assert snapshot == ('[Scout inspection incomplete: 1 unavailable frame branch omitted.]\n'
+                            '- button "root" [@s1]\n- button "sibling" [@s2]')
+        assert {binding.frame for binding in gate._refs.values()} == {'root', 'sibling'}
 
 
 def _observe_action(
@@ -343,7 +370,7 @@ def test_AG_004_AE_007_selected_page_capture_stops_on_detach(
 def test_BR_007_command_timeout_captures_then_discards_before_next_request(
     requests: ReuseFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    gate, wires, owners = requests
+    gate, wires, _ = requests
     original = Wire.recv
     failed = []
     def receive(self: Wire, **kwargs: object) -> str:
@@ -489,7 +516,7 @@ def test_BR_007_discard_thread_start_failure_stops_without_blocking_shutdown(
 def test_BR_007_expired_close_aborts_idle_wire_during_owned_handshake(
     requests: ReuseFixture, monkeypatch: pytest.MonkeyPatch, race: str
 ) -> None:
-    gate, wires, owners = requests
+    gate, wires, _ = requests
     assert gate.request({'action': 'snapshot', 'args': {}})['status'] == 'success'
     gate._browser.settings['browser']['request_timeout'] = 2
     wire = wires[0]
@@ -555,7 +582,7 @@ def test_BR_007_expired_close_aborts_idle_wire_during_owned_handshake(
 def test_BR_007_expiry_before_idle_cleanup_keeps_exact_revoked_owner(
     requests: ReuseFixture, monkeypatch: pytest.MonkeyPatch, position: str
 ) -> None:
-    gate, wires, owners = requests
+    gate, wires, _ = requests
     assert gate.request({'action': 'snapshot', 'args': {}})['status'] == 'success'
     gate._browser.settings['browser']['request_timeout'] = 2
     parked, release, returned = threading.Event(), threading.Event(), threading.Event()

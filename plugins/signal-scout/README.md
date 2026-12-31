@@ -1,6 +1,8 @@
 # Signal Scout
 
-Scout provides native Hermes status bootstrap and separate trusted browser-only foreground research. Bootstrap tool `signal_scout` accepts exactly `{"action": "status"}` and returns discovered manifest version with explicit readiness. Status is ready. `research` and `research_security` readiness remain `not_implemented`. Separate `signal_scout_browser` toolset registers `browser_scout`; bootstrap does not select it.
+Scout runs browser research through the [mission launcher](../../docker/signal-scout/README.md#run-a-foreground-research-mission). The launcher selects the `signal_scout_browser` toolset and binds `browser_scout` to the mission's browser.
+
+The bootstrap tool `signal_scout` accepts only `{"action": "status"}`. It reports the plugin version and the capabilities of that status-only session. Its `research` and `research_security` fields stay `not_implemented` because the bootstrap session has no mission browser.
 
 ## Source and behavioral ownership
 
@@ -58,7 +60,7 @@ Embedded checker, SC_001 through SC_006, and one-off migration helper retired. [
 
 ## Research guidance lifecycle
 
-Foreground research loads Scout's shared [role](ROLE.md), the complete browser-research skill, and the browser action reference before resolving the model provider. The role defines Scout's identity and its browser, task list, and reporting responsibilities. It stays fixed in the system instructions. The research guide and action reference stay in conversation context.
+Before the first model call, Scout loads three documents. The [role](ROLE.md) defines Scout's authority, shared browser habits, task tracking and reporting. It stays fixed in the system instructions. The [research guide](skills/browser-research/SKILL.md) explains how to find and assess sources. The [action reference](browser_tools/action-reference.md) gives the syntax and examples for browser commands. Both stay in conversation context.
 
 Hermes includes the names and descriptions of available skills in the system instructions, including after compaction. Scout can call `skills_list` to see the catalog and `skill_view` with a full name such as `signal-scout:cookie-consent` to read the procedure. It can reopen a guide if the conversation summary omits the details. Scout cannot edit skills.
 
@@ -78,7 +80,7 @@ Scout reads `signal-scout:captcha` before working on a standalone public practic
 
 The guide links to separate notes for [text](skills/captcha/references/text.md), [image grids](skills/captcha/references/image-grid.md), [points within one image](skills/captcha/references/image-click.md) and [rotation](skills/captcha/references/rotation.md). Hermes lists the paths when Scout opens the guide. Scout can read one file with `skill_view(name="signal-scout:captcha", file_path="references/rotation.md")` and reopen it after compaction.
 
-To add a behavior, create `skills/<name>/SKILL.md` with a matching `name` and a short `description` of when to use it. Put the procedure in the body. Rebuild the Scout image and start a new mission. The plugin registers each packaged skill at startup.
+To add an optional behavior that uses existing tools, create `skills/<name>/SKILL.md`. Give it a matching `name` and a short `description` that tells Scout when to open it. Put the procedure in the body. Rebuild the Scout image and start a new mission. The [plugin](__init__.py) registers each packaged skill at startup. Put rules Scout must know before it chooses a guide in the shared role.
 
 The mission enables Hermes's native `todo_list` tool so Scout can maintain its task list. The periodic dashboard and final report show the latest accepted task descriptions and statuses. The optional [Discord controller](../../docker/signal-scout/README.md#control-a-mission-from-discord) also renders changes as a live task board.
 
@@ -93,6 +95,8 @@ The browsing guide normally favors Google query fields and observed links. Direc
 ## How Scout decides when to finish
 
 When Hermes proposes a final answer, Scout asks the configured model to review it in a separate request without tools. The reviewer compares the active request with the draft, the full Hermes task list and observations from the browser. A task marked complete can still lack evidence. For example, finding a filter and clicking it does not establish that the displayed results changed.
+
+The [review criteria](guidance/reviewer/criteria.md) explain how to judge an answer. Scout adds [image selection instructions](guidance/reviewer/select.md) when the reviewer can request a screenshot and [visual checks](guidance/reviewer/visual.md) when it sends that screenshot. These documents stay outside the skill catalog.
 
 Scout records the target from the validated browser request. A navigation contributes the hostname, and typing contributes the field reference. Rejected actions contribute their reason without a target. Scout omits typed arguments.
 
@@ -111,6 +115,8 @@ Changing the goal from Discord keeps the same researcher, browser, history and r
 | Complete | Scout delivers the researcher's answer. |
 | Continue | Hermes receives the missing requirement and a suggested next step. It keeps the browser, conversation and task list. Hermes decides how to investigate and updates its own tasks. |
 | Partial | Scout reports the shortfall and exits with an incomplete result. |
+
+For a correction, Scout sends the researcher the [shared instructions](guidance/corrections/common.md), the relevant excerpt and one [selected direction](guidance/corrections/). For example, edit the review criteria to change when an omission needs a rewrite. Edit [the rewrite instructions](guidance/corrections/correct_draft.md) to change what the researcher does next. Python checks which decisions are allowed and verifies the quoted excerpts. If Scout cannot read the instructions needed for that step, it preserves the draft as unverified.
 
 The reviewer runs only at an attempted finish. Review and follow-up work share the mission's research limits. `scout_mission.max_review_rounds` allows two additional research rounds by default. Set it to zero to review the first answer without reopening research. If the same gap comes back without new evidence, Scout stops. A changed screenshot can supply new evidence even when the text stays the same. Reusing an identical image adds no evidence. A failed review cannot certify an answer. Cancellation and browser containment failures take precedence.
 

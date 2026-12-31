@@ -55,6 +55,11 @@ class CrashMonitor:
         self.thread.start()
         self.subscribed.wait(self.timeout)
 
+    def record(self, result: "BrowserResult") -> None:
+        self.control.accept(result)
+        if report := self.control.on_idle_crash:
+            report(result['data'].get('recovery', {}).get('kind', 'unavailable'))
+
     def stop(self) -> None:
         self.stopped.set()
         if self.thread is not threading.current_thread():

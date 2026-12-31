@@ -28,6 +28,7 @@ mission = importlib.import_module('plugins.signal-scout.scout_runtime.mission')
 settings = importlib.import_module('plugins.signal-scout.scout_runtime.settings')
 observation = importlib.import_module('plugins.signal-scout.scout_runtime.browser.observation')
 CONFIG = Path(__file__).resolve().parents[3] / 'docker/signal-scout/config.yaml'
+LEADS = ('other_source', 'submit_search', 'inspect_control', 'verify_result', 'reconcile_tasks', 'correct_draft')
 
 
 @pytest.fixture
@@ -80,8 +81,31 @@ def test_MI_039_MI_040_verification_quotes_only_the_disputed_draft_claim() -> No
             'verdict': 'continue', 'gap': 'Paper', 'lead': 'verify_result', 'claim': disputed,
         }), case)
         assert isinstance(decision, review.Continue) and decision.gap == 'Paper'
-        advice = decision.advice()
+        advice = decision.correction().text
         assert json.dumps(disputed) in advice and json.dumps(supported) not in advice
+
+
+@pytest.mark.parametrize('lead', LEADS)
+def test_MI_040_only_the_selected_correction_reaches_the_researcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: review.ReviewCase, lead: str,
+) -> None:
+    fields = {'verdict': 'continue', 'gap': 'fee', 'lead': lead}
+    if lead == 'verify_result':
+        fields['claim'] = '$9'
+    decision = review.parse(json.dumps(fields), case)
+    assert isinstance(decision, review.Continue)
+    original = decision.correction()
+    assert lead in original.record and '"fee"' in original.record
+
+    monkeypatch.setattr(review, '_GUIDANCE', tmp_path)
+    corrections = tmp_path / 'corrections'
+    corrections.mkdir()
+    for name in (*LEADS, 'common'):
+        (corrections / f'{name}.md').write_text(f'advice-{name}', encoding='utf-8')
+    correction = decision.correction()
+    assert original.record == correction.record and correction.record in correction.text
+    assert 'advice-common' in correction.text and f'advice-{lead}' in correction.text
+    assert correction.text.count('advice-') == 2
 
 
 @pytest.mark.parametrize('details', [{'reason': 'content_filter'}, SimpleNamespace(reason='content_filter')])
@@ -122,8 +146,9 @@ def test_MI_039_review_only_returns_an_evidence_decision_or_goal_bound_advice(ca
     assert approved.verdict == 'complete'
     missing = review.parse('{"verdict":"continue","gap":"refund policy","lead":"other_source"}', case)
     assert isinstance(missing, review.Continue)
-    assert missing.gap == 'refund policy' and 'accessible public source' in missing.advice()
-    assert 'post a payment' not in missing.advice()
+    advice = missing.correction().text
+    assert missing.gap == 'refund policy' and '"refund policy"' in advice
+    assert 'post a payment' not in advice
     blocked = review.parse('{"verdict":"partial","gap":"refund policy","blocker":"permission"}', case)
     assert isinstance(blocked, review.Partial)
     assert blocked.gap == 'refund policy' and blocked.reason == 'Additional authorization required.'

@@ -4,6 +4,7 @@ import importlib
 import importlib.util
 import ipaddress
 import json
+import os
 import subprocess
 import uuid
 from pathlib import Path
@@ -14,6 +15,8 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
+from discord_session import View
+from mission_archive import Checkout, MissionArchive
 from tests.signal_scout.support.stack import ROOT, ScoutEnvironment, ScoutStack, lifecycle
 
 if TYPE_CHECKING:
@@ -46,16 +49,70 @@ def temporary_worker(tmp_path: Path, name: str, *, object_format: str | None = N
     return descriptor
 
 
-def test_BT_007_allocator_and_real_config_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def offline_engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.delenv('XDG_STATE_HOME', raising=False)
     original_command = environments.command
     def command(argv: list[str], *, cwd: str | Path | None = None, timeout: float = 60) -> str:
         if argv[:2] == ['docker', 'info']:
             return 'fixture-engine'
         return original_command(argv, cwd=cwd, timeout=timeout)
     monkeypatch.setattr(environments, 'command', command)
-    monkeypatch.setattr(environments, 'occupied_networks', lambda: [])
+    monkeypatch.setattr(environments, 'occupied_networks', list)
     monkeypatch.setattr(environments, 'own_network_ids', lambda _: [])
+
+
+@pytest.mark.parametrize('capture_first', [False, True])
+def test_BT_007_clean_home_supports_worker_capture_and_archive(
+    tmp_path: Path, offline_engine: None, capture_first: bool,
+) -> None:
+    descriptor = temporary_worker(tmp_path, 'first')
+    mask = os.umask(0o022)
+    try:
+        if capture_first:
+            default = lifecycle.BrowserRun()
+            default._capture_configuration()
+            default.close()
+        environment = environments.prepare(descriptor)
+        run = lifecycle.BrowserRun(environment=environment)
+        run._capture_configuration()
+        run.close()
+        archive = MissionArchive.begin(environment, View('starting', 'Read the timetable.', run=run.run), Checkout())
+    finally:
+        os.umask(mask)
+    assert archive is not None
+    root = tmp_path / '.local/state/signal-scout'
+    assert root.stat().st_mode & 0o777 == 0o700
+    assert (root / environment.project / 'config.yaml').read_bytes() == environment.config_path.read_bytes()
+    receipt = root / 'mission-reviews' / environment.project / run.run / 'receipt.json'
+    assert json.loads(receipt.read_text())['mission_id'] == run.run
+
+
+def test_BT_007_existing_public_state_is_refused(tmp_path: Path, offline_engine: None) -> None:
+    root = tmp_path / '.local/state/signal-scout'
+    root.mkdir(parents=True)
+    root.chmod(0o755)
+    with pytest.raises(ValueError, match='Unsafe Scout'):
+        environments.prepare(temporary_worker(tmp_path, 'first'))
+    assert root.stat().st_mode & 0o777 == 0o755
+    assert not list(root.iterdir())
+
+
+def test_BT_007_retained_worker_parent_under_private_root(tmp_path: Path, offline_engine: None) -> None:
+    root = tmp_path / '.local/state/signal-scout'
+    root.mkdir(mode=0o700, parents=True)
+    workers = root / 'worker-environments'
+    workers.mkdir()
+    workers.chmod(0o755)
+    descriptor = temporary_worker(tmp_path, 'first')
+    environment = environments.prepare(descriptor)
+    assert environment.config_path.is_relative_to(workers)
+    assert environment.config_path.parent.stat().st_mode & 0o777 == 0o700
+    assert workers.stat().st_mode & 0o777 == 0o755
+
+
+def test_BT_007_allocator_and_real_config_handoff(tmp_path: Path, offline_engine: None, monkeypatch: pytest.MonkeyPatch) -> None:
     first = temporary_worker(tmp_path, 'first')
     second = temporary_worker(tmp_path, 'second')
     root = tmp_path / 'state'
@@ -103,17 +160,12 @@ def test_BT_007_allocator_and_real_config_handoff(tmp_path: Path, monkeypatch: p
 
 
 def test_BT_007_retained_allocation_rejects_foreign_network(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, offline_engine: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv('HOME', str(tmp_path))
-    original_command = environments.command
-    monkeypatch.setattr(environments, 'command', lambda argv, **kwargs: 'fixture-engine' if argv[:2] == ['docker', 'info'] else original_command(argv, **kwargs))
-    monkeypatch.setattr(environments, 'occupied_networks', lambda: [])
-    monkeypatch.setattr(environments, 'own_network_ids', lambda _: [])
     descriptor = temporary_worker(tmp_path, 'worker')
     environment = environments.prepare(descriptor, state_root=tmp_path / 'state')
-    monkeypatch.setattr(environments, 'occupied_networks', lambda: [(ipaddress.ip_network(environment.restricted_subnet), {}, 'foreign')])
-    monkeypatch.setattr(environments, 'own_network_ids', lambda _: [])
+    reserved = ipaddress.ip_network(environment.network['subnet'])
+    monkeypatch.setattr(environments, 'occupied_networks', lambda: [(reserved, {}, 'foreign')])
     with pytest.raises(RuntimeError, match='occupied by another resource'):
         environments.prepare(descriptor, state_root=tmp_path / 'state')
     assert environment.path is not None
@@ -213,12 +265,10 @@ print('worker-settings-readonly')
     stop(peer)
 
 
-def test_BT_007_stop_requires_exact_engine_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_BT_007_stop_requires_exact_engine_owner(
+    tmp_path: Path, offline_engine: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import worker_env
-    original_command = environments.command
-    monkeypatch.setattr(environments, 'command', lambda argv, **kwargs: 'fixture-engine' if argv[:2] == ['docker', 'info'] else original_command(argv, **kwargs))
-    monkeypatch.setattr(environments, 'occupied_networks', lambda: [])
-    monkeypatch.setattr(environments, 'own_network_ids', lambda _: [])
     environment = environments.prepare(temporary_worker(tmp_path, 'worker'), state_root=tmp_path / 'state')
     identity = 'a' * 64
     record = {'Id': identity, 'Config': {'Labels': {'io.signal-scout.worker': environment.worker_id,

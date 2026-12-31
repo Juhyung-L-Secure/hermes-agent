@@ -4,11 +4,13 @@ import importlib
 import json
 import threading
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, TypeAlias
 
 import pytest
 
+from tests.signal_scout.integration.test_research_context_delivery import native_research
 from tests.signal_scout.support.unit_browser import cdp_module
 
 if TYPE_CHECKING:
@@ -16,6 +18,7 @@ if TYPE_CHECKING:
     from scout_runtime.browser.owner import Browser
     from scout_runtime.browser.session import BrowserSession
 
+    from tests.signal_scout.integration.test_research_context_delivery import PlanReply
     from tests.signal_scout.support.model import JsonObject
     from tests.signal_scout.support.unit_browser import BrowserBoundary
 
@@ -253,6 +256,44 @@ def owned(renderer: Renderer, monkeypatch: pytest.MonkeyPatch) -> OwnedRenderer:
 FRESH_ROOT = ('fresh', 'Page.getFrameTree', None)
 
 
+@pytest.mark.parametrize('scenario,target,reloads', [
+    ('healthy', 'owned-page', 2), ('responsive', 'owned-page', 2), ('switch', 'report', 2),
+    ('fresh_tab', 'fresh', 1), ('restarted', 'new', 1),
+])
+def test_AG_004_AG_010_native_batch_respects_recovery_selection(
+    owned: OwnedRenderer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str, target: str, reloads: int,
+) -> None:
+    gate, chrome, host = owned
+    first = {'action': 'snapshot', 'args': {}}
+    if scenario == 'switch':
+        chrome.pages['report'] = 'https://public.test/report'
+        first = {'action': 'switch_tab', 'args': {'target_id': 'report'}}
+    elif scenario == 'restarted':
+        host.status = 'unavailable'
+    elif scenario in {'responsive', 'fresh_tab'}:
+        chrome.missing = [ROOT] if scenario == 'responsive' else [ROOT, ROOT]
+    reload_tab = {'action': 'reload', 'args': {}}
+
+    def plan(index: int, _: JsonObject) -> PlanReply:
+        if index == 1:
+            return [{'type': 'function_call', 'id': f'fc_{i}', 'call_id': f'batch_{i}', 'name': 'browser_scout',
+                     'arguments': json.dumps(action), 'status': 'completed'}
+                    for i, action in enumerate((first, {'action': 'list_tabs', 'args': {}}, reload_tab))]
+        if index == 2:
+            return reload_tab
+        return 'Checked the selected page.'
+
+    with native_research(tmp_path, monkeypatch, plan, browser_result=gate.request) as (research, _, wires, *_):
+        answer = research.turn('Check the selected page.')
+    assert answer['completed'] is True and len(wires) == 3
+    assert [tab for tab, method, _ in chrome.commands if method == 'Page.reload'] == [target] * reloads
+    outputs = [item['output'] for item in wires[1]['input'] if item.get('type') == 'function_call_output']
+    assert '"tabs":' in outputs[1]
+    if reloads == 1:
+        assert f'"kind": "{scenario}"' in outputs[0]
+        assert '"status": "rejected"' in outputs[2] and '"execution_started": false' in outputs[2]
+
+
 @pytest.mark.parametrize('failure', ['host', 'fresh', 'create', 'lost_reply'])
 def test_BR_003_AG_010_SR_005_unusable_browser_gets_one_verified_replacement(
     owned: OwnedRenderer, failure: str
@@ -350,6 +391,54 @@ def test_AG_010_SR_005_no_replacement_from_ambiguous_owner_status(
     result = gate.request({'action': 'snapshot', 'args': {}})
     assert result['status'] == 'incomplete' and result['execution_started'] is False
     assert chrome.effects() == host.restarts == [] and gate._browser.generation == 1
+
+
+def test_AG_005_AG_010_MI_032_failed_owner_checks_reach_partial_report(owned: OwnedRenderer) -> None:
+    gate, chrome, host = owned
+    control = mission.MissionControl(gate._browser.settings['scout_mission'])
+    request = {'action': 'snapshot', 'args': {}}
+    for count in range(1, 6):
+        host.status, host.reason, host.pending = 'busy', 'repair_in_progress', True
+        busy = control.accept(gate.request(request))
+        assert busy['data']['recovery']['kind'] == 'busy' and control.failures == count - 1
+        host.status, host.reason, host.pending = 'failed', 'repair_failed', False
+        result = control.accept(gate.request(request))
+        assert result['status'] == 'incomplete' and result['execution_started'] is False
+        assert control.failures == count
+        assert result['data']['failure']['kind'] == 'owner_check_failed'
+        assert result['data']['triage']['mission'] == ('report_only' if count == 5 else 'continue')
+    assert host.restarts == chrome.effects() == [] and control.mode == 'report_only'
+    report = control.finish()
+    assert report['scout_incomplete'] and 'Consecutive operational failure allowance reached.' in report['final_response']
+
+
+@pytest.mark.parametrize('reply', ['failed', 'unchanged', 'lost'])
+def test_AG_010_SR_005_restart_verifies_only_a_new_generation(
+    owned: OwnedRenderer, monkeypatch: pytest.MonkeyPatch, reply: str,
+) -> None:
+    gate, chrome, host = owned
+    gate._browser.settings['scout_recovery']['restart_attempts'] = 2
+    request = host.request
+    host.lose_reply = reply == 'lost'
+
+    def restart(operation: str, generation: int, authority: RequestAuthority, timeout: float) -> JsonObject:
+        if operation == 'restart' and reply != 'lost':
+            host.restarts.append(generation)
+            if reply == 'failed':
+                return {'status': 'failed', 'generation': generation, 'reason': 'repair_failed'}
+            operation = 'status'
+        return request(operation, generation, authority, timeout)
+
+    monkeypatch.setattr(host, 'request', restart)
+    result = gate.request({'action': 'restart', 'args': {}})
+    assert host.restarts == [1] and result['status'] == 'incomplete'
+    if reply == 'lost':
+        assert gate._browser.generation == 2 and result['data']['recovery']['kind'] == 'restarted'
+        assert chrome.effects() == [('Page.navigate', {'url': 'chrome://sandbox'}),
+                                    ('Page.navigate', {'url': 'about:blank'})]
+    else:
+        assert chrome.effects() == [] and gate._browser.generation == 1
+        assert result['data']['recovery']['kind'] == 'exhausted' and gate._selected == 'owned-page'
 
 
 @pytest.mark.parametrize('lost_during', ['observation', 'navigation', 'ownership_change'])
@@ -510,7 +599,7 @@ def test_AG_010_second_root_document_reply_missing_opens_one_tab(owned: OwnedRen
 def test_AG_010_SR_005_transient_failure_allows_explicit_verified_adoption(
     owned: OwnedRenderer, monkeypatch: pytest.MonkeyPatch, fault: type[Exception]
 ) -> None:
-    gate, chrome, host = owned
+    gate, _, host = owned
     host.status = 'unavailable'
 
     def fail(*args: object, **kwargs: object) -> None:

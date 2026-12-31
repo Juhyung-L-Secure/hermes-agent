@@ -468,6 +468,11 @@
           "layer": "e2e",
           "file": "tests/skills/test_improve_scout_archive.py",
           "test": "test_IM_005_navigation_matches_are_optional_and_validated"
+        },
+        {
+          "layer": "e2e",
+          "file": "tests/skills/test_improve_scout_archive.py",
+          "test": "test_IM_005_idle_recovery_is_visible_outside_tool_steps"
         }
       ],
       "otherCoverage": [],

@@ -85,7 +85,7 @@ def test_MI_032_MI_035_real_native_middleware_short_circuits_denied_nonstreaming
     plugin = get_plugin_manager()._plugins['signal-scout'].module
     assert plugin is not None
     plugin_models = plugin.model_requests
-    with scope['fake_main'](plan, iterations=8) as (agent, requests):
+    with scope['fake_main'](plan, iterations=state.native_iterations) as (agent, requests):
         agent._api_max_retries = max_attempts
         with native_plugin.bind_browser(gate, action_reference=native_plugin.load_action_reference(),
                 on_fatal=partial(agent.interrupt, hard_cancel=True), control=state), \

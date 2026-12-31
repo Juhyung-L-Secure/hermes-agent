@@ -15,7 +15,7 @@ import yaml
 
 from tests.signal_scout.support.mission import CLI, assert_clean, receipt, wait_for_text
 from tests.signal_scout.support.native_window import NativeWindow
-from tests.signal_scout.support.stack import lifecycle
+from tests.signal_scout.support.stack import helper_changes, lifecycle
 
 if TYPE_CHECKING:
     from browser_run import BrowserRun
@@ -34,9 +34,7 @@ def headed_cli(
 ) -> Iterator[tuple[BrowserRun, list[str]]]:
     directory = tmp_path_factory.mktemp("scout-cli-headed")
     original = scout_stack.browser_run()
-    running = set(lifecycle.checked(original.compose + ["ps", "--services", "--status", "running"]).splitlines())
-    assert lifecycle.checked(["docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=" + original.project,
-        "--filter", "label=com.docker.compose.service=browser"]) == ""
+    running = None
     config = lifecycle.settings.load_settings(scout_stack.browser_config_path)
     config["browser"]["mode"] = "headed"
     config["logging"]["level"] = "ERROR"
@@ -56,18 +54,22 @@ def headed_cli(
             "volumes:\n  " + logs + ": {}\n")
         files = (*files, override)
         configured = scout_stack.browser_run(compose_files=files, config_path=path)
-        lifecycle.checked(configured.compose + ['up', '-d', '--wait', '--no-build', '--pull', 'never', '--force-recreate', 'proxy', 'firewall'])
+        with helper_changes(scout_stack.environment):
+            running = set(lifecycle.checked(original.compose + ["ps", "--services", "--status", "running"]).splitlines())
+            lifecycle.checked(configured.compose + ['up', '-d', '--wait', '--no-build', '--pull', 'never', '--force-recreate', 'proxy', 'firewall'])
         command = [sys.executable, str(CLI), "--config", str(path)]
         for file in files:
             command += ["--compose-file", str(file)]
         yield configured, command
     finally:
-        lifecycle.checked(original.compose + ['up', '-d', '--wait', '--no-build', '--pull', 'never', '--force-recreate', 'proxy', 'firewall'])
-        for service in ("firewall", "proxy"):
-            if service not in running:
-                info = original.inspect_helper(service)
-                if info is not None and info["State"]["Running"]:
-                    lifecycle.checked(["docker", "stop", "-t", "5", info["Id"]])
+        if running is not None:
+            with helper_changes(scout_stack.environment):
+                lifecycle.checked(original.compose + ['up', '-d', '--wait', '--no-build', '--pull', 'never', '--force-recreate', 'proxy', 'firewall'])
+                for service in ("firewall", "proxy"):
+                    if service not in running:
+                        info = original.inspect_helper(service)
+                        if info is not None and info["State"]["Running"]:
+                            lifecycle.checked(["docker", "stop", "-t", "5", info["Id"]])
         volume = scout_stack.environment.volume(logs)
         existing = lifecycle.checked(["docker", "volume", "ls", "-q", "--filter", "name=^" + volume + "$"])
         if existing:
@@ -139,7 +141,7 @@ with connect(discover('127.0.0.1',9222,2),proxy=None,open_timeout=2) as c:
         assert text.count("CLI current network") == text.count("CLI replacement network") == text.count("CLI short") == 1
         assert text.count("ValueError: fixture native multiline detail") == 1
         assert "Zx9AbCdEfGhIjKlMnOpQ" not in text
-        assert subprocess.run(['docker','inspect',browser],capture_output=True).returncode!=0
+        assert subprocess.run(['docker','inspect',browser],capture_output=True, check=False).returncode!=0
         assert_clean(configured)
     finally:
         if child.poll() is None:

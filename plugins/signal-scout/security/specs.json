@@ -501,6 +501,11 @@
           "layer": "unit",
           "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
           "test": "test_AG_010_SR_005_last_admission_allows_one_verification_retry"
+        },
+        {
+          "layer": "unit",
+          "file": "tests/signal_scout/browser_tools/test_fresh_tab.py",
+          "test": "test_AG_010_SR_005_restart_verifies_only_a_new_generation"
         }
       ],
       "otherCoverage": [],

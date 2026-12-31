@@ -33,7 +33,7 @@ def register(ctx: "PluginContext") -> None:
         toolset="signal_scout",
         schema={
             "name": "signal_scout",
-            "description": "Read Signal Scout plugin version and bootstrap readiness. Research missions and their security controls are not implemented.",
+            "description": "Read the Signal Scout plugin version and bootstrap status. Start research through the mission launcher.",
             "parameters": {
                 "type": "object",
                 "properties": {"action": {"type": "string", "enum": ["status"]}},

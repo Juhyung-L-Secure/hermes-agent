@@ -34,7 +34,7 @@ def load(loader: str = 'current', **params: object) -> JsonObject:
 
 
 @pytest.mark.parametrize('before', [True, False])
-def test_AG_008_reply_pins_loader_despite_old_same_root_events(before: bool) -> None:
+def test_AG_008_reply_pins_loader_despite_old_same_root_events(before: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     old = [reply(99, loaderId='old'), load('old'),
         {'sessionId':'owned','method':'Page.frameNavigated',
          'params':{'frame':{'id':'root','loaderId':'old'},'type':'BackForwardCacheRestore'}},
@@ -48,7 +48,7 @@ def test_AG_008_reply_pins_loader_despite_old_same_root_events(before: bool) -> 
         assert isinstance(raw, str)
         received.append(json.loads(raw))
         return raw
-    setattr(cdp.connection, 'recv', receive)
+    monkeypatch.setattr(cdp.connection, 'recv', receive)
     assert navigation(cdp, 'http://public.test/original', 'owned', 'root').value == 'ready'
     assert received==messages
     assert sent == [{'id':1,'sessionId':'owned','method':'Page.navigate','params':{'url':'http://public.test/original'}}]
@@ -122,14 +122,14 @@ def test_AG_008_unacknowledged_or_malformed_navigation_has_no_completed_effect(
     assert [item['method'] for item in sent] == ['Page.navigate']
 
 
-def test_AG_008_sequential_attempt_ignores_late_previous_reply_and_load() -> None:
+def test_AG_008_sequential_attempt_ignores_late_previous_reply_and_load(monkeypatch: pytest.MonkeyPatch) -> None:
     cdp, sent = transport([reply(loaderId='old')])
     assert navigation(cdp, 'http://public.test/', 'owned', 'root').value == 'observation_timeout'
     messages=[reply(loaderId='old'),load('old'),reply(2,loaderId='new'),load('old'),load('new')]
     pending = iter(messages);received=[]
     def receive(**_: object) -> str:
         value=next(pending);received.append(value);return json.dumps(value)
-    setattr(cdp.connection, 'recv', receive)
+    monkeypatch.setattr(cdp.connection, 'recv', receive)
     assert navigation(cdp, 'http://public.test/', 'owned', 'root', loader='new').value == 'ready'
     assert received==messages
     assert [item['id'] for item in sent] == [1,2]
@@ -382,6 +382,35 @@ def effect_observation(
         interaction=interaction)
 
 
+@pytest.mark.parametrize('events_first', [False, True])
+@pytest.mark.parametrize('order,expected', [
+    ('start commit history ready', 'ready'),
+    ('start commit ready history', 'ready'),
+    ('start commit history', 'observation_timeout'),
+    ('history', 'same_document'),
+])
+def test_AG_008_history_changes_use_the_selected_documents_readiness(
+    order: str, expected: str, events_first: bool,
+) -> None:
+    events = {
+        'start': {'sessionId': 'owned', 'method': 'Page.frameStartedNavigating',
+                  'params': {'frameId': 'root', 'loaderId': 'current'}},
+        'commit': {'sessionId': 'owned', 'method': 'Page.frameNavigated',
+                   'params': {'frame': {'id': 'root', 'loaderId': 'current'}}},
+        'history': {'sessionId': 'owned', 'method': 'Page.navigatedWithinDocument', 'params': {'frameId': 'root'}},
+        'ready': load(),
+    }
+    packets = [events[name] for name in order.split()]
+    replies = [{'id': i, 'sessionId': 'owned', 'result': {}} for i in (1, 2)]
+    cdp, sent = transport(packets + replies if events_first else replies + packets,
+                          receive_error=AssertionError('Unexpected wait') if order == 'history' else None)
+    key = cdp_module._DocumentKey('owned', 'root', 'baseline', 1) if order == 'history' else None
+    result = effect_observation(cdp, inspect_key=key)
+    assert result.outcome.value == expected
+    assert result.document_relation == ('same' if order == 'history' else 'changed')
+    assert [row['method'] for row in sent] == ['Input.dispatchMouseEvent'] * 2
+
+
 @pytest.mark.parametrize('kind', ['missing','wrong_session','error','duplicate','invalid_result'])
 @pytest.mark.parametrize('method', ['Input.dispatchMouseEvent','Input.dispatchKeyEvent'])
 def test_AG_008_compound_input_requires_every_ack_even_after_ready(kind: str, method: str) -> None:
@@ -420,7 +449,7 @@ def test_AG_008_successor_lineage_and_final_capture_must_match(
     assert result.outcome.value==expected and result.page.key==key(captured)
 
 
-def test_AG_008_interaction_current_page_uses_short_interval_and_never_replays() -> None:
+def test_AG_008_interaction_current_page_uses_short_interval_and_never_replays(monkeypatch: pytest.MonkeyPatch) -> None:
     baseline=cdp_module._DocumentKey('owned','root','baseline',1)
     cdp,sent=transport([{'id':1,'sessionId':'owned','result':{}},{'id':2,'sessionId':'owned','result':{}}])
     waits=[];native=cdp.connection.recv
@@ -429,7 +458,7 @@ def test_AG_008_interaction_current_page_uses_short_interval_and_never_replays()
         raw = native(timeout=timeout)
         assert isinstance(raw, str)
         return raw
-    setattr(cdp.connection, 'recv', receive)
+    monkeypatch.setattr(cdp.connection, 'recv', receive)
     result=effect_observation(cdp,inspect_key=baseline,capture_key=baseline)
     assert result.outcome.value=='current' and 0 < waits[-1] <= .25
     assert len(sent)==2
@@ -458,11 +487,13 @@ def test_AG_008_final_ack_anchors_one_absolute_deadline(monkeypatch: pytest.Monk
     assert result.elapsed==5 and cdp._observation is None
 
 
-def test_AG_008_SR_022_native_metadata_correlates_without_raw_packets(caplog: pytest.LogCaptureFixture) -> None:
+def test_AG_008_SR_022_native_metadata_correlates_without_raw_packets(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
     cdp,_=transport([{'sessionId':'owned','method':'Page.javascriptDialogOpening',
         'params':{'type':'alert','message':'private-dialog-marker'}},reply(loaderId='current'),load()])
-    setattr(cdp.connection, 'local_address', ('172.30.242.3',43210))
-    setattr(cdp.connection, 'remote_address', ('172.30.242.4',9223))
+    monkeypatch.setattr(cdp.connection, 'local_address', ('172.30.242.3',43210), raising=False)
+    monkeypatch.setattr(cdp.connection, 'remote_address', ('172.30.242.4',9223), raising=False)
     with caplog.at_level(logging.INFO):
         assert navigation(cdp).value=='ready'
     for token in ['utc=','43210','9223','id=1','session=owned','frame=root','loader=current','DOMContentLoaded','type=alert']:
@@ -714,7 +745,9 @@ def test_AG_002_AG_008_navigation_requires_selected_page(
 
 
 @pytest.mark.parametrize('when', ['before_reply', 'during_setup', 'after_setup'])
-def test_AG_008_gate_observes_ready_root_without_child_inspection(boundary: BrowserBoundary, when: str) -> None:
+def test_AG_008_gate_observes_ready_root_without_child_inspection(
+    boundary: BrowserBoundary, when: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     gate = boundary.session
     del gate._execute
     messages = [reply(3, loaderId='current'), {'id': 4, 'sessionId': 'owned', 'result': {}},
@@ -728,8 +761,8 @@ def test_AG_008_gate_observes_ready_root_without_child_inspection(boundary: Brow
         assert tab == 'owned-page'
         return session_module._FrameScan({'root': SimpleNamespace(
             parent=None, session='owned', loader='current', document=2)})
-    setattr(gate, '_frames', frames)
-    setattr(gate, '_page', lambda _: cdp_module._Page(cdp_module._DocumentKey('owned', 'root', 'current', 2),
+    monkeypatch.setattr(gate, '_frames', frames)
+    monkeypatch.setattr(gate, '_page', lambda _: cdp_module._Page(cdp_module._DocumentKey('owned', 'root', 'current', 2),
         '- heading "Selected ready document"', 'http://public.test/current', 'interactive'))
     result = gate.dispatch({'action': 'navigate', 'args': args})
     assert result['status'] == 'success' and result['execution_started'] is True
@@ -744,14 +777,16 @@ def test_AG_008_gate_observes_ready_root_without_child_inspection(boundary: Brow
 
 
 @pytest.mark.parametrize('failed', ['Page.enable', 'Page.setLifecycleEventsEnabled'])
-def test_AG_005_AG_008_navigation_setup_failure_preserves_ack(boundary: BrowserBoundary, failed: str) -> None:
+def test_AG_005_AG_008_navigation_setup_failure_preserves_ack(
+    boundary: BrowserBoundary, failed: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     gate = boundary.session
     del gate._execute
     messages = [reply(3, loaderId='current')]
     if failed == 'Page.setLifecycleEventsEnabled':
         messages.append({'id': 4, 'sessionId': 'owned', 'result': {}})
     gate._cdp, sent = page_transport(messages)
-    setattr(gate, '_inspect_snapshot', lambda _: '- heading "Current after setup failure"')
+    monkeypatch.setattr(gate, '_inspect_snapshot', lambda _: '- heading "Current after setup failure"')
     result = gate.dispatch({'action': 'navigate', 'args': {'url': 'http://public.test/current'}})
     assert result['status'] == 'incomplete' and result['execution_started'] is True
     failure = result['data']['failure']
